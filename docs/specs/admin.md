@@ -11,6 +11,7 @@ Chỉ seed lúc startup, không tự register. Không cần Candidate hay Employ
 - Xem chi tiết công ty: hồ sơ, plan/quota, thành viên, job theo trạng thái, review, lịch sử duyệt.
 - Lọc tin theo trạng thái, công ty, nổi bật, đã gỡ.
 - Xem báo cáo theo tháng tại `/admin/reports` và số liệu tổng trên dashboard.
+- Xem danh sách thanh toán (`/admin/payments`), sửa gói dịch vụ (`/admin/plans`), cấp plan/Premium/featured thủ công và thu hồi featured.
 - Duyệt (Approve/Reject) tin tuyển dụng đang chờ. Gỡ tin vi phạm (Remove) kèm lý do. Xóa cứng chỉ cho tin chưa có application.
 - Xem nhật ký thao tác admin tại `/admin/audit-logs`.
 - Xem ModelTrainingLog. Bấm retrain, mỗi lần chạy ghi một log row.
@@ -50,3 +51,7 @@ Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay.
 **Reset mật khẩu:** Admin bấm Reset password trên trang chi tiết user (bấm hai lần để xác nhận). Hệ thống đặt mật khẩu tạm ngẫu nhiên 16 ký tự đạt policy, hiển thị một lần cho admin, thu hồi mọi refresh token (`RevokedReason = PasswordReset`) và đổi security stamp. Audit log ghi hành động nhưng không ghi mật khẩu. Không áp dụng cho chính admin đang thao tác (dùng đổi mật khẩu trong profile) và cho tài khoản Admin khác.
 
 **Báo cáo:** Chọn 3/6/12/24 tháng gần nhất (tối đa 36 qua service), theo UTC, tháng hiện tại tính cả. Mỗi tháng gồm số đơn ứng tuyển (theo `AppliedAt`), user Candidate/Employer mới (theo `CreatedAt` và role), job mới, số payment Paid và doanh thu (chỉ `Status = Paid`, theo `PaidAt`, tách theo `PaymentPurpose`). Tháng không có dữ liệu hiện 0. Kèm top 10 công ty và top 10 tin theo số đơn trong khoảng.
+
+**Gói dịch vụ:** Admin sửa tên, giá (số nguyên VND), số tin, thời hạn, thứ tự hiển thị và trạng thái mở bán. Code và đối tượng (Employer/Candidate) không đổi. Gói FREE luôn giá 0 và luôn mở bán vì mọi công ty quay về gói này khi hết hạn. Không xóa gói, chỉ ngưng bán. Giá mới áp dụng cho checkout mới; payment đang Pending giữ số tiền đã chốt lúc tạo. Trang Premium của ứng viên hiển thị giá và thời hạn từ gói `PREMIUM_MONTHLY`.
+
+**Cấp thủ công:** Admin cấp một kỳ của plan cho công ty, một kỳ Premium cho ứng viên, hoặc featured N ngày (1–365) cho một job đang hoạt động; lý do bắt buộc. Quy tắc cộng hạn giống hệt khi mua qua VNPay: còn hạn cùng gói thì cộng tiếp từ ngày hết hạn, khác gói hoặc đã hết hạn thì tính từ bây giờ. Mỗi lần cấp tạo một payment `Paid` 0 VND với mã `MANUAL-…` và ghi chú "Manual admin grant: <lý do>", nên hiện trong danh sách thanh toán nhưng không làm tăng doanh thu hay số payment đã trả trong báo cáo. Thu hồi featured kết thúc ngay (`FeaturedUntil = now`) và không hoàn tiền. Mọi thao tác ghi audit log vào công ty, user hoặc job tương ứng.

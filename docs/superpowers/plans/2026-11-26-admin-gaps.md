@@ -128,7 +128,12 @@
 
 ---
 
-## Giai đoạn 2 — Back-office thương mại (`sang.md` mục 4)
+## Giai đoạn 2 — Back-office thương mại (`sang.md` mục 4) — ✅ Xong 2026-11-27 trên nhánh `phuong-admin`
+
+> - **A2.1** `IAdminBillingService.ListPaymentsAsync` + `/admin/payments` + `GET /api/admin/billing/payments`. Chỉ đọc.
+> - **A2.2** `UpdatePlanAsync` + `/admin/plans` + `PUT /api/admin/billing/plans/{id}`. Giá phải là số nguyên VND; gói trả phí và gói candidate cần ≥ 1 ngày; FREE không đổi giá, không ngưng bán; không có xóa. Đã xác nhận: checkout lưu `Amount` lúc tạo và callback so với số đó, nên payment Pending giữ giá cũ. `/premium` đọc plan qua `ICandidatePremiumService.GetOfferAsync` (ẩn nút mua nếu gói ngưng bán).
+> - **A2.3** Logic cộng hạn tách khỏi `BillingService` thành `EntitlementGrants` (VNPay và admin dùng chung). Cấp plan (trang công ty), Premium (trang user), Feature/Unfeature (trang jobs). Mỗi lần cấp ghi payment `Amount = 0`, `Status = Paid`, `VnpTxnRef = MANUAL-…`, `Note = "Manual admin grant: <lý do>"`, `PayerUserId` = admin; audit log gắn vào công ty/user/job nên hiện trong lịch sử ở trang chi tiết. Thu hồi featured đặt `FeaturedUntil = now`, không tạo payment. Báo cáo và dashboard không đếm payment 0 VND là "đã trả".
+> - Test mới: `AdminBillingTests` (19 test). Toàn bộ 657 test pass. Chưa xem các trang mới trên trình duyệt.
 
 ### A2.1 Danh sách thanh toán `/admin/payments` (S)
 - Filter: status, purpose, khoảng ngày, tìm theo `VnpTxnRef`/email người trả. Hiển thị plan/job/công ty/candidate liên quan, mã phản hồi VNPay, `Note`.
