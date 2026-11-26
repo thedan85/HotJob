@@ -120,7 +120,7 @@ public sealed class AdminService(
             recentApplications,
             applicationsByStatus,
             paidThisMonth.Sum(),
-            paidThisMonth.Count));
+            paidThisMonth.Count(amount => amount > 0))); // manual admin grants are zero-amount
     }
 
     public Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(

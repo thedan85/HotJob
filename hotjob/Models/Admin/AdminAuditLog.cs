@@ -25,6 +25,11 @@ public static class AuditActions
     public const string SkillCreate = "Skill.Create";
     public const string SkillUpdate = "Skill.Update";
     public const string SkillDelete = "Skill.Delete";
+    public const string PlanUpdate = "Plan.Update";
+    public const string BillingGrantPlan = "Billing.GrantPlan";
+    public const string BillingGrantFeatured = "Billing.GrantFeatured";
+    public const string BillingRevokeFeatured = "Billing.RevokeFeatured";
+    public const string BillingGrantPremium = "Billing.GrantPremium";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -48,7 +53,12 @@ public static class AuditActions
         JobDelete,
         SkillCreate,
         SkillUpdate,
-        SkillDelete
+        SkillDelete,
+        PlanUpdate,
+        BillingGrantPlan,
+        BillingGrantFeatured,
+        BillingRevokeFeatured,
+        BillingGrantPremium
     ];
 }
 
@@ -61,6 +71,7 @@ public static class AuditTargetTypes
     public const string Skill = "Skill";
     public const string Employer = "Employer";
     public const string Review = "Review";
+    public const string Plan = "Plan";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -70,7 +81,8 @@ public static class AuditTargetTypes
         Job,
         Skill,
         Employer,
-        Review
+        Review,
+        Plan
     ];
 }
 

@@ -250,6 +250,7 @@ builder.Services.AddScoped<hotjob.Services.Admin.ICompanyAdminService, hotjob.Se
 builder.Services.AddScoped<hotjob.Services.Admin.IJobAdminService, hotjob.Services.Admin.JobAdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminUserService, hotjob.Services.Admin.AdminUserService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminReportService, hotjob.Services.Admin.AdminReportService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminBillingService, hotjob.Services.Admin.AdminBillingService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Services.Admin.ReviewAdminService>();
 
 var app = builder.Build();

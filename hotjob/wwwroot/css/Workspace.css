@@ -614,3 +614,18 @@
 .admin-chart-value { fill: var(--hj-ink); font-size: 11px; font-weight: 600; }
 .admin-chart-label { fill: var(--hj-muted); font-size: 11px; }
 .admin-chart-grid { display: grid; gap: 24px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+
+/* ---- Admin: compact inputs inside table rows (plans editor) ---- */
+.admin-input {
+    width: 100%;
+    min-width: 72px;
+    min-height: 36px;
+    padding: 6px 10px;
+    border: 1px solid var(--hj-border-strong);
+    border-radius: var(--hj-radius-sm);
+    background: #fff;
+    color: var(--hj-ink);
+    font-size: 14px;
+}
+.admin-input:focus { outline: none; border-color: var(--hj-accent-text); box-shadow: var(--hj-focus); }
+.admin-input:disabled { background: var(--hj-surface-muted); color: var(--hj-muted); }

@@ -6,6 +6,7 @@
 @using hotjob.Services.Common
 @inject IAdminUserService AdminUserService
 @inject IAdminService AdminService
+@inject IAdminBillingService BillingService
 
 <PageTitle>Account detail | HotJob</PageTitle>
 
@@ -86,6 +87,29 @@
                             <div><dt>Premium</dt><dd>@(candidate.IsPremium ? $"Active until {candidate.PremiumUntil:dd MMM yyyy}" : "No")</dd></div>
                             <div><dt>Discoverable by employers</dt><dd>@(candidate.IsDiscoverable ? "Yes" : "No")</dd></div>
                         </dl>
+
+                        @if (premiumPlans.Count > 0)
+                        {
+                            <div class="admin-reject-form">
+                                <label class="workspace-field">
+                                    <span>Grant Premium</span>
+                                    <select @bind="grantPlanCode">
+                                        @foreach (var plan in premiumPlans)
+                                        {
+                                            <option value="@plan.Code">@plan.Name (@plan.DurationDays days)@(plan.IsActive ? string.Empty : " · off sale")</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label class="workspace-field">
+                                    <span>Reason (required)</span>
+                                    <textarea @bind="grantReason" maxlength="300" rows="2" placeholder="e.g. contest prize, support compensation"></textarea>
+                                </label>
+                                <p class="workspace-sub">Adds one period for free, extending any active Premium. Recorded as a zero-amount payment and in the audit log.</p>
+                                <div class="workspace-toolbar-actions">
+                                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="GrantPremiumAsync">Grant Premium</button>
+                                </div>
+                            </div>
+                        }
 
                         <h3>Resumes (@candidate.Resumes.Count)</h3>
                         @if (candidate.Resumes.Count == 0)
@@ -202,6 +226,9 @@
     private string? temporaryPassword;
     private string? currentUserId;
     private string? loadedUserId;
+    private IReadOnlyList<AdminPlanDto> premiumPlans = [];
+    private string? grantPlanCode;
+    private string? grantReason;
 
     private bool IsProtected => detail is not null
         && (detail.UserId == currentUserId || detail.Roles.Contains(AppRoles.Admin));
@@ -237,6 +264,15 @@
 
             errorMessage = null;
             detail = result.Data;
+
+            if (detail.Candidate is not null && premiumPlans.Count == 0)
+            {
+                var plans = await BillingService.ListPlansAsync();
+                premiumPlans = (plans.Data ?? [])
+                    .Where(plan => plan.Audience == nameof(hotjob.Models.Billing.PlanAudience.Candidate) && plan.DurationDays > 0)
+                    .ToList();
+                grantPlanCode ??= premiumPlans.FirstOrDefault()?.Code;
+            }
         }
         catch (Exception ex)
         {
@@ -273,6 +309,32 @@
             temporaryPassword = result.Data?.TemporaryPassword;
             return result;
         }, "Password reset.");
+    }
+
+    private async Task GrantPremiumAsync()
+    {
+        confirmReset = false;
+        var reasonText = grantReason?.Trim();
+        if (string.IsNullOrWhiteSpace(grantPlanCode) || string.IsNullOrWhiteSpace(reasonText))
+        {
+            actionSucceeded = false;
+            actionMessage = "Choose a plan and enter a reason.";
+            return;
+        }
+
+        DateTime? expires = null;
+        await RunAsync(async () =>
+        {
+            var result = await BillingService.GrantCandidatePremiumAsync(UserId, grantPlanCode, reasonText);
+            expires = result.Data?.ExpiresAt;
+            return result;
+        }, "Premium granted.");
+
+        if (actionSucceeded)
+        {
+            actionMessage = expires is { } until ? $"Premium granted until {until:dd MMM yyyy}." : "Premium granted.";
+            grantReason = null;
+        }
     }
 
     private async Task RunAsync(Func<Task<ServiceResult>> write, string successMessage)

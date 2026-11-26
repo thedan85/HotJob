@@ -25,14 +25,16 @@
                 </p>
                 <h1 id="premium-title">Candidate <span class="premium-title-accent">Premium</span> plan</h1>
                 <p class="premium-lede">
-                    Advanced match scoring, a premium profile badge and a profile boost —
-                    30 days for 99.000đ, paid by VNPay sandbox.
+                    Advanced match scoring, a premium profile badge and a profile boost@(offer is null ? "." : $" — {TermText} for {PriceText}, paid by VNPay sandbox.")
                 </p>
-                <ul class="premium-hero-meta" aria-label="Plan summary">
-                    <li><span>Term</span><strong>30 days</strong></li>
-                    <li><span>Price</span><strong>99.000đ</strong></li>
-                    <li><span>Payment</span><strong>VNPay sandbox</strong></li>
-                </ul>
+                @if (offer is not null)
+                {
+                    <ul class="premium-hero-meta" aria-label="Plan summary">
+                        <li><span>Term</span><strong>@TermText</strong></li>
+                        <li><span>Price</span><strong>@PriceText</strong></li>
+                        <li><span>Payment</span><strong>VNPay sandbox</strong></li>
+                    </ul>
+                }
             </section>
 
             @if (isLoading)
@@ -65,7 +67,11 @@
                     </div>
 
                     <div class="premium-status-actions">
-                        @if (status.IsPremium)
+                        @if (offer is null)
+                        {
+                            <p class="workspace-sub">Premium is not on sale right now.</p>
+                        }
+                        else if (status.IsPremium)
                         {
                             <button class="workspace-btn workspace-btn-primary" type="button"
                                     disabled="@isBuying"
@@ -78,7 +84,7 @@
                             <button class="workspace-btn workspace-btn-primary" type="button"
                                     disabled="@isBuying"
                                     @onclick="BuyAsync">
-                                @(isBuying ? "Subscribing…" : "Subscribe to Premium — 99.000đ")
+                                @(isBuying ? "Subscribing…" : $"Subscribe to Premium — {PriceText}")
                             </button>
                         }
                     </div>
@@ -90,11 +96,14 @@
                 }
             }
 
-            <section class="workspace-card premium-plan-card" aria-label="Premium Monthly plan">
+            <section class="workspace-card premium-plan-card" aria-label="@(offer?.Name ?? "Premium") plan">
                 <div class="workspace-section-head">
                     <div>
-                        <h2>Premium Monthly</h2>
-                        <p class="workspace-sub">99.000đ per 30 days. Your benefits run until the end of the period you paid for.</p>
+                        <h2>@(offer?.Name ?? "Premium")</h2>
+                        @if (offer is not null)
+                        {
+                            <p class="workspace-sub">@PriceText per @TermText. Your benefits run until the end of the period you paid for.</p>
+                        }
                     </div>
                 </div>
                 <ul class="premium-plan-features">
@@ -102,10 +111,13 @@
                     <li><span><strong>Premium badge:</strong> a verified badge on your profile so employers spot you at a glance.</span></li>
                     <li><span><strong>Profile boost:</strong> your profile is shown to employers first while boosted.</span></li>
                 </ul>
-                <div class="premium-plain-price">
-                    <strong>99.000đ</strong> <span>/ 30 days</span>
-                    <p class="workspace-hint">Paid by VNPay sandbox. Your entitlement is active as soon as the gateway confirms the payment.</p>
-                </div>
+                @if (offer is not null)
+                {
+                    <div class="premium-plain-price">
+                        <strong>@PriceText</strong> <span>/ @TermText</span>
+                        <p class="workspace-hint">Paid by VNPay sandbox. Your entitlement is active as soon as the gateway confirms the payment.</p>
+                    </div>
+                }
             </section>
 
             @if (!string.IsNullOrWhiteSpace(actionMessage))
@@ -134,6 +146,14 @@
 
 @code {
     private CandidatePremiumStatus? status;
+    private PremiumOffer? offer;
+
+    // Vietnamese thousands separator, e.g. 99.000đ, as the page showed before prices became editable.
+    private string PriceText => offer is null
+        ? string.Empty
+        : offer.Price.ToString("N0", System.Globalization.CultureInfo.InvariantCulture).Replace(",", ".", StringComparison.Ordinal) + "đ";
+
+    private string TermText => offer is null ? string.Empty : $"{offer.DurationDays} day{(offer.DurationDays == 1 ? string.Empty : "s")}";
     private bool isLoading = true;
     private bool hasLoadedOnce;
     private bool isBuying;
@@ -186,6 +206,7 @@
         {
             var userId = await GetUserIdAsync();
             status = await PremiumService.GetStatusAsync(userId);
+            offer = await PremiumService.GetOfferAsync();
         }
         catch (Exception exception)
         {
@@ -205,7 +226,7 @@
         try
         {
             var result = await BillingService.CreateCandidatePremiumCheckoutAsync(
-                await GetUserIdAsync(), Plan.PremiumMonthlyCode, "127.0.0.1");
+                await GetUserIdAsync(), offer?.Code ?? Plan.PremiumMonthlyCode, "127.0.0.1");
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the payment.";

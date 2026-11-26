@@ -6,6 +6,7 @@
 @using hotjob.Services.Admin
 @using hotjob.Services.Common
 @inject ICompanyAdminService CompanyAdminService
+@inject IAdminBillingService BillingService
 @inject AuthenticationStateProvider AuthenticationStateProvider
 
 <PageTitle>Company detail | HotJob</PageTitle>
@@ -117,6 +118,40 @@
                     @if (!string.IsNullOrWhiteSpace(profile.Description))
                     {
                         <p class="workspace-sub">@profile.Description</p>
+                    }
+                </section>
+
+                <section class="workspace-card" aria-labelledby="company-grant-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="company-grant-heading">Grant a plan</h2>
+                            <p class="workspace-sub">Adds one period of the plan for free, stacking the same way as a purchase. Recorded as a zero-amount payment and in the audit log.</p>
+                        </div>
+                    </div>
+                    @if (grantablePlans.Count == 0)
+                    {
+                        <p class="workspace-sub">No paid employer plans exist.</p>
+                    }
+                    else
+                    {
+                        <div class="admin-reject-form">
+                            <label class="workspace-field">
+                                <span>Plan</span>
+                                <select @bind="grantPlanCode">
+                                    @foreach (var option in grantablePlans)
+                                    {
+                                        <option value="@option.Code">@option.Name (@option.JobQuota jobs, @option.DurationDays days)@(option.IsActive ? string.Empty : " · off sale")</option>
+                                    }
+                                </select>
+                            </label>
+                            <label class="workspace-field">
+                                <span>Reason (required)</span>
+                                <textarea @bind="grantReason" maxlength="300" rows="2" placeholder="e.g. partner promotion, compensation for downtime"></textarea>
+                            </label>
+                            <div class="workspace-toolbar-actions">
+                                <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="GrantPlanAsync">Grant plan</button>
+                            </div>
+                        </div>
                     }
                 </section>
 
@@ -246,6 +281,9 @@
     private string? reasonAction;
     private string? reason;
     private int? loadedId;
+    private IReadOnlyList<AdminPlanDto> grantablePlans = [];
+    private string? grantPlanCode;
+    private string? grantReason;
 
     protected override async Task OnParametersSetAsync()
     {
@@ -271,6 +309,15 @@
 
             errorMessage = null;
             overview = result.Data;
+
+            if (grantablePlans.Count == 0)
+            {
+                var plans = await BillingService.ListPlansAsync();
+                grantablePlans = (plans.Data ?? [])
+                    .Where(plan => plan.Audience == nameof(hotjob.Models.Billing.PlanAudience.Employer) && plan.Price > 0)
+                    .ToList();
+                grantPlanCode ??= grantablePlans.FirstOrDefault()?.Code;
+            }
         }
         catch (Exception ex)
         {
@@ -287,6 +334,31 @@
 
     private Task ReactivateAsync() =>
         RunAsync(adminId => CompanyAdminService.ReactivateAsync(CompanyId, adminId), "Company reactivated. Its members were notified.");
+
+    private async Task GrantPlanAsync()
+    {
+        var reasonText = grantReason?.Trim();
+        if (string.IsNullOrWhiteSpace(grantPlanCode) || string.IsNullOrWhiteSpace(reasonText))
+        {
+            actionSucceeded = false;
+            actionMessage = "Choose a plan and enter a reason.";
+            return;
+        }
+
+        DateTime? expires = null;
+        await RunAsync(async _ =>
+        {
+            var result = await BillingService.GrantCompanyPlanAsync(CompanyId, grantPlanCode, reasonText);
+            expires = result.Data?.ExpiresAt;
+            return result;
+        }, "Plan granted.");
+
+        if (actionSucceeded)
+        {
+            actionMessage = expires is { } until ? $"Plan granted until {until:dd MMM yyyy}." : "Plan granted.";
+            grantReason = null;
+        }
+    }
 
     private void BeginReason(string action)
     {

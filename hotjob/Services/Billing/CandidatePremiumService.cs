@@ -10,6 +10,9 @@ public sealed record CandidatePremiumStatus(
     DateTime? PremiumUntil,
     DateTime? BoostUntil);
 
+/// <summary>The Premium plan currently on sale, as priced in the plan catalogue.</summary>
+public sealed record PremiumOffer(string Code, string Name, decimal Price, int DurationDays);
+
 /// <summary>Reads the candidate Premium gate used by premium-only features.</summary>
 public interface ICandidatePremiumService
 {
@@ -20,6 +23,9 @@ public interface ICandidatePremiumService
     Task<CandidatePremiumStatus?> GetStatusAsync(
         string? userId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>The monthly Premium plan if it is active and priced; null when it is not on sale.</summary>
+    Task<PremiumOffer?> GetOfferAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>Premium gate: membership is derived from the candidate row, never from client state.</summary>
@@ -61,4 +67,14 @@ public sealed class CandidatePremiumService(ApplicationDbContext dbContext, Time
             candidate.PremiumUntil,
             candidate.BoostUntil);
     }
+
+    public Task<PremiumOffer?> GetOfferAsync(CancellationToken cancellationToken = default) =>
+        dbContext.Plans
+            .AsNoTracking()
+            .Where(plan => plan.Code == Models.Billing.Plan.PremiumMonthlyCode
+                && plan.Audience == Models.Billing.PlanAudience.Candidate
+                && plan.IsActive
+                && plan.Price > 0)
+            .Select(plan => new PremiumOffer(plan.Code, plan.Name, plan.Price, plan.DurationDays))
+            .FirstOrDefaultAsync(cancellationToken);
 }

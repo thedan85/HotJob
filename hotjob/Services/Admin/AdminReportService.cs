@@ -74,7 +74,7 @@ public sealed class AdminReportService(
                 CountFor(candidateRows, year, number),
                 CountFor(employerRows, year, number),
                 CountFor(jobRows, year, number),
-                monthPayments.Count,
+                monthPayments.Count(p => p.Amount > 0), // manual admin grants are zero-amount
                 monthPayments.Sum(p => p.Amount),
                 byPurpose));
         }

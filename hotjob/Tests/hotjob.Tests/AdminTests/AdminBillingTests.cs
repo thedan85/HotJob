@@ -1,0 +1,410 @@
+using hotjob.Data;
+using hotjob.DTOs.Admin;
+using hotjob.Models.Admin;
+using hotjob.Models.Billing;
+using hotjob.Models.Job;
+using hotjob.Models.Users;
+using hotjob.Services.Admin;
+using hotjob.Services.Billing;
+using hotjob.Services.Common;
+using hotjob.Tests.Support;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+
+namespace hotjob.Tests.AdminTests;
+
+/// <summary>Admin phase 2: payment list, plan catalogue editing and manual grants.</summary>
+public sealed class AdminBillingTests
+{
+    private const string AdminEmail = "moderator@example.com";
+    private const string Secret = "test-hash-secret";
+    private static readonly DateTimeOffset Now = new(2026, 11, 27, 8, 0, 0, TimeSpan.Zero);
+    private static DateTime NowUtc => Now.UtcDateTime;
+
+    private sealed record Harness(TestFixture Fx, FakeTimeProvider Clock, AdminBillingService Service, string AdminId) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => Fx.DisposeAsync();
+    }
+
+    private static async Task<Harness> CreateAsync()
+    {
+        var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+        var admin = await fx.SeedUserAsync(AdminEmail, role: AppRoles.Admin);
+        fx.SignInAdminOnCircuit(admin.Id, AdminEmail);
+        var clock = new FakeTimeProvider(Now);
+        var service = new AdminBillingService(
+            fx.Db,
+            fx.CreateAuditService(),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            NullLogger<AdminBillingService>.Instance,
+            clock);
+        return new Harness(fx, clock, service, admin.Id);
+    }
+
+    private static Task<Plan> PlanAsync(TestFixture fx, string code) =>
+        fx.Db.Plans.AsNoTracking().SingleAsync(plan => plan.Code == code);
+
+    private static UpdatePlanRequest RequestFrom(Plan plan) => new()
+    {
+        Name = plan.Name,
+        Price = plan.Price,
+        JobQuota = plan.JobQuota,
+        DurationDays = plan.DurationDays,
+        IsActive = plan.IsActive,
+        SortOrder = plan.SortOrder
+    };
+
+    // ------------------------------------------------------------------ A2.1 payments
+
+    [Fact]
+    public async Task ListPayments_FiltersAndShowsRelatedRecords()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var owner = await MatchTestData.CreateEmployerAsync(fx, company.Id, "owner@acme.test");
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Backend");
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var premium = await PlanAsync(fx, Plan.PremiumMonthlyCode);
+        fx.Db.Payments.AddRange(
+            new Payment { PayerUserId = owner.UserId, CompanyProfileId = company.Id, PlanId = starter.Id, Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Paid, CreatedAt = NowUtc.AddDays(-10), PaidAt = NowUtc.AddDays(-10), VnpTxnRef = "HJPLAN0001", VnpResponseCode = "00" },
+            new Payment { PayerUserId = owner.UserId, CompanyProfileId = company.Id, JobPostingId = job.Id, Purpose = PaymentPurpose.EmployerFeatured, Amount = 200_000, Status = PaymentStatus.Failed, CreatedAt = NowUtc.AddDays(-2), VnpTxnRef = "HJFEAT0001", VnpResponseCode = "24" },
+            new Payment { PayerUserId = candidate.UserId, CandidateId = candidate.Id, PlanId = premium.Id, Purpose = PaymentPurpose.CandidatePremium, Amount = 99_000, Status = PaymentStatus.Pending, CreatedAt = NowUtc.AddDays(-1), VnpTxnRef = "HJPREM0001" });
+        await fx.Db.SaveChangesAsync();
+
+        async Task<string[]> RefsAsync(AdminPaymentQuery query) =>
+            (await h.Service.ListPaymentsAsync(query)).Data!.Items.Select(p => p.VnpTxnRef).ToArray();
+
+        Assert.Equal(["HJPREM0001", "HJFEAT0001", "HJPLAN0001"], await RefsAsync(new AdminPaymentQuery()));
+        Assert.Equal(["HJFEAT0001"], await RefsAsync(new AdminPaymentQuery { Status = PaymentStatus.Failed }));
+        Assert.Equal(["HJPREM0001"], await RefsAsync(new AdminPaymentQuery { Purpose = PaymentPurpose.CandidatePremium }));
+        Assert.Equal(["HJFEAT0001"], await RefsAsync(new AdminPaymentQuery { FromUtc = NowUtc.AddDays(-3), ToUtc = NowUtc.AddDays(-1) }));
+        Assert.Equal(["HJPLAN0001"], await RefsAsync(new AdminPaymentQuery { Search = "plan0001" }));
+        Assert.Equal(["HJPREM0001"], await RefsAsync(new AdminPaymentQuery { Search = "CAND@" }));
+
+        var rows = (await h.Service.ListPaymentsAsync(new AdminPaymentQuery())).Data!.Items;
+        var featured = rows.Single(p => p.VnpTxnRef == "HJFEAT0001");
+        Assert.Equal(("Backend", company.CompanyName, "24", "owner@acme.test"), (featured.JobTitle, featured.CompanyName, featured.VnpResponseCode, featured.PayerEmail));
+        var premiumRow = rows.Single(p => p.VnpTxnRef == "HJPREM0001");
+        Assert.Equal((premium.Name, candidate.FullName, candidate.UserId), (premiumRow.PlanName, premiumRow.CandidateName, premiumRow.CandidateUserId));
+        Assert.All(rows, row => Assert.False(row.IsManualGrant));
+    }
+
+    // ------------------------------------------------------------------ A2.2 plans
+
+    [Fact]
+    public async Task UpdatePlan_ChangesEditableFields_AndAudits()
+    {
+        await using var h = await CreateAsync();
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+
+        var result = await h.Service.UpdatePlanAsync(starter.Id, new UpdatePlanRequest
+        {
+            Name = "  Starter Plus ",
+            Price = 650_000,
+            JobQuota = 8,
+            DurationDays = 45,
+            IsActive = true,
+            SortOrder = 3
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var updated = await PlanAsync(h.Fx, Plan.StarterCode);
+        Assert.Equal(("Starter Plus", 650_000m, 8, 45, 3), (updated.Name, updated.Price, updated.JobQuota, updated.DurationDays, updated.SortOrder));
+        Assert.Equal(Plan.StarterCode, updated.Code);
+        Assert.Equal(PlanAudience.Employer, updated.Audience);
+
+        var log = await h.Fx.Db.AdminAuditLogs.AsNoTracking().SingleAsync();
+        Assert.Equal(AuditActions.PlanUpdate, log.Action);
+        Assert.Equal(AuditTargetTypes.Plan, log.TargetType);
+        Assert.Contains("price 500000", log.Detail);
+        Assert.Contains("price 650000", log.Detail);
+    }
+
+    [Theory]
+    [InlineData(-1, 5, 30, "Price")]
+    [InlineData(1000.5, 5, 30, "Price")]
+    [InlineData(500000, 1001, 30, "quota")]
+    [InlineData(500000, 5, 0, "duration")]
+    [InlineData(500000, 5, 4000, "Duration")]
+    public async Task UpdatePlan_RejectsInvalidValues(double price, int quota, int days, string expected)
+    {
+        await using var h = await CreateAsync();
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+        var request = RequestFrom(starter);
+        request.Price = (decimal)price;
+        request.JobQuota = quota;
+        request.DurationDays = days;
+
+        var result = await h.Service.UpdatePlanAsync(starter.Id, request);
+
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains(result.Errors, error => error.Contains(expected, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(500_000m, (await PlanAsync(h.Fx, Plan.StarterCode)).Price);
+        Assert.Empty(await h.Fx.Db.AdminAuditLogs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task UpdatePlan_FreePlanStaysFreeAndOnSale()
+    {
+        await using var h = await CreateAsync();
+        var free = await PlanAsync(h.Fx, Plan.FreeCode);
+
+        var priced = RequestFrom(free);
+        priced.Price = 10_000;
+        priced.DurationDays = 30;
+        var deactivated = RequestFrom(free);
+        deactivated.IsActive = false;
+        var renamed = RequestFrom(free);
+        renamed.JobQuota = 2;
+
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.UpdatePlanAsync(free.Id, priced)).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.UpdatePlanAsync(free.Id, deactivated)).ErrorType);
+        Assert.True((await h.Service.UpdatePlanAsync(free.Id, renamed)).Success);
+        Assert.Equal(2, (await PlanAsync(h.Fx, Plan.FreeCode)).JobQuota);
+        Assert.Equal(ServiceErrorType.NotFound, (await h.Service.UpdatePlanAsync(9999, renamed)).ErrorType);
+    }
+
+    [Fact]
+    public async Task UpdatePlan_NewCheckoutsUseNewPrice_PendingPaymentsKeepTheirs()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var owner = await MatchTestData.CreateEmployerAsync(fx, company.Id, "owner@acme.test");
+        var vnPay = new VnPayService(Options.Create(new VnPayOptions
+        {
+            TmnCode = "TESTCODE",
+            HashSecret = Secret,
+            BaseUrl = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html",
+            ReturnUrl = "https://localhost:5001/api/vnpay/return"
+        }));
+        var billing = new BillingService(fx.Db, vnPay, Options.Create(new BillingOptions()), h.Clock, NullLogger<BillingService>.Instance);
+
+        var before = await billing.CreateEmployerPlanCheckoutAsync(owner.UserId, Plan.StarterCode, "127.0.0.1");
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var request = RequestFrom(starter);
+        request.Price = 650_000;
+        Assert.True((await h.Service.UpdatePlanAsync(starter.Id, request)).Success);
+        var after = await billing.CreateEmployerPlanCheckoutAsync(owner.UserId, Plan.StarterCode, "127.0.0.1");
+
+        Assert.Equal(500_000m, before.Data!.Amount);
+        Assert.Equal(650_000m, after.Data!.Amount);
+        Assert.Equal(500_000m, (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.VnpTxnRef == before.Data.TxnRef)).Amount);
+
+        request.IsActive = false;
+        Assert.True((await h.Service.UpdatePlanAsync(starter.Id, request)).Success);
+        var inactive = await billing.CreateEmployerPlanCheckoutAsync(owner.UserId, Plan.StarterCode, "127.0.0.1");
+        Assert.Equal(ServiceErrorType.Validation, inactive.ErrorType);
+    }
+
+    [Fact]
+    public async Task PremiumOffer_ReadsThePlanCatalogue()
+    {
+        await using var h = await CreateAsync();
+        var premiumService = new CandidatePremiumService(h.Fx.Db, h.Clock);
+        var plan = await PlanAsync(h.Fx, Plan.PremiumMonthlyCode);
+        var request = RequestFrom(plan);
+        request.Price = 120_000;
+        request.DurationDays = 31;
+        Assert.True((await h.Service.UpdatePlanAsync(plan.Id, request)).Success);
+
+        var offer = await premiumService.GetOfferAsync();
+        Assert.Equal((120_000m, 31), (offer!.Price, offer.DurationDays));
+
+        request.IsActive = false;
+        Assert.True((await h.Service.UpdatePlanAsync(plan.Id, request)).Success);
+        Assert.Null(await premiumService.GetOfferAsync());
+    }
+
+    [Fact]
+    public async Task ListPlans_EmployerFirst_WithPaidCounts()
+    {
+        await using var h = await CreateAsync();
+        var plans = (await h.Service.ListPlansAsync()).Data!;
+
+        Assert.Equal(
+            [Plan.FreeCode, Plan.StarterCode, Plan.GrowthCode, Plan.PremiumMonthlyCode],
+            plans.Select(plan => plan.Code).ToArray());
+        Assert.All(plans, plan => Assert.Equal(0, plan.PaidPaymentCount));
+    }
+
+    // ------------------------------------------------------------------ A2.3 manual grants
+
+    private static async Task AssertManualPaymentAsync(TestFixture fx, int paymentId, PaymentPurpose purpose, string adminId)
+    {
+        var payment = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == paymentId);
+        Assert.Equal(purpose, payment.Purpose);
+        Assert.Equal(0m, payment.Amount);
+        Assert.Equal(PaymentStatus.Paid, payment.Status);
+        Assert.Equal(NowUtc, payment.PaidAt);
+        Assert.Equal(adminId, payment.PayerUserId);
+        Assert.StartsWith("MANUAL-", payment.VnpTxnRef);
+        Assert.StartsWith(AdminBillingService.ManualGrantNotePrefix, payment.Note);
+    }
+
+    [Fact]
+    public async Task GrantPlan_StacksLikeAPurchase_AndRecordsZeroPayment()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var growth = await PlanAsync(fx, Plan.GrowthCode);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        company.PlanId = starter.Id;
+        company.PlanStartedAt = NowUtc.AddDays(-20);
+        company.PlanExpiresAt = NowUtc.AddDays(10);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var same = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "  Partner promotion ");
+
+        Assert.True(same.Success, string.Join("; ", same.Errors));
+        Assert.Equal(NowUtc.AddDays(40), same.Data!.ExpiresAt); // 10 days left + 30
+        var reloaded = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        Assert.Equal(NowUtc.AddDays(-20), reloaded.PlanStartedAt);
+        await AssertManualPaymentAsync(fx, same.Data.PaymentId!.Value, PaymentPurpose.EmployerPlan, h.AdminId);
+
+        fx.Db.ChangeTracker.Clear();
+        var other = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.GrowthCode, "Upgrade");
+        reloaded = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        Assert.Equal(growth.Id, reloaded.PlanId);
+        Assert.Equal(NowUtc, reloaded.PlanStartedAt);
+        Assert.Equal(NowUtc.AddDays(30), other.Data!.ExpiresAt);
+
+        var logs = await fx.Db.AdminAuditLogs.AsNoTracking().OrderBy(l => l.Id).ToListAsync();
+        Assert.Equal([AuditActions.BillingGrantPlan, AuditActions.BillingGrantPlan], logs.Select(l => l.Action).ToArray());
+        Assert.All(logs, log => Assert.Equal((AuditTargetTypes.Company, company.Id.ToString()), (log.TargetType, log.TargetId)));
+        Assert.Contains("Partner promotion", logs[0].Detail);
+    }
+
+    [Fact]
+    public async Task GrantPlan_RejectsFreeCandidatePlansMissingReasonAndUnknownCompany()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantCompanyPlanAsync(company.Id, Plan.FreeCode, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantCompanyPlanAsync(company.Id, Plan.PremiumMonthlyCode, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, " ")).ErrorType);
+        Assert.Equal(ServiceErrorType.NotFound, (await h.Service.GrantCompanyPlanAsync(9999, Plan.StarterCode, "x")).ErrorType);
+        Assert.Empty(await h.Fx.Db.Payments.ToListAsync());
+        Assert.Empty(await h.Fx.Db.AdminAuditLogs.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Featured_GrantExtendsWindow_RevokeEndsItNow()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        job.FeaturedUntil = NowUtc.AddDays(2);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var granted = await h.Service.GrantFeaturedAsync(job.Id, 5, "Launch week");
+
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+        Assert.Equal(NowUtc.AddDays(7), granted.Data!.ExpiresAt);
+        await AssertManualPaymentAsync(fx, granted.Data.PaymentId!.Value, PaymentPurpose.EmployerFeatured, h.AdminId);
+
+        fx.Db.ChangeTracker.Clear();
+        var revoked = await h.Service.RevokeFeaturedAsync(job.Id, "Complaint");
+        Assert.True(revoked.Success, string.Join("; ", revoked.Errors));
+        Assert.Equal(NowUtc, (await fx.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == job.Id)).FeaturedUntil);
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.RevokeFeaturedAsync(job.Id, "Again")).ErrorType);
+        Assert.Equal(
+            [AuditActions.BillingGrantFeatured, AuditActions.BillingRevokeFeatured],
+            await fx.Db.AdminAuditLogs.AsNoTracking().OrderBy(l => l.Id).Select(l => l.Action).ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task Featured_RefusesInactiveOrRemovedJobsAndBadDays()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+        var closed = await MatchTestData.CreateJobAsync(h.Fx, company.Id, [], status: JobStatus.Closed);
+        var removed = await MatchTestData.CreateJobAsync(h.Fx, company.Id, []);
+        removed.ModeratedAt = NowUtc;
+        var open = await MatchTestData.CreateJobAsync(h.Fx, company.Id, []);
+        await h.Fx.Db.SaveChangesAsync();
+
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(closed.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(removed.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantFeaturedAsync(open.Id, 0, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantFeaturedAsync(open.Id, 366, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.NotFound, (await h.Service.GrantFeaturedAsync(9999, 7, "x")).ErrorType);
+        Assert.Empty(await h.Fx.Db.Payments.ToListAsync());
+    }
+
+    [Fact]
+    public async Task GrantPremium_StacksAndTargetsTheUser()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+        candidate.PremiumUntil = NowUtc.AddDays(5);
+        candidate.PremiumStartedAt = NowUtc.AddDays(-25);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Contest winner");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(NowUtc.AddDays(35), result.Data!.ExpiresAt);
+        var reloaded = await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id);
+        Assert.Equal(reloaded.PremiumUntil, reloaded.BoostUntil);
+        Assert.Equal(NowUtc.AddDays(-25), reloaded.PremiumStartedAt);
+        await AssertManualPaymentAsync(fx, result.Data.PaymentId!.Value, PaymentPurpose.CandidatePremium, h.AdminId);
+        var log = await fx.Db.AdminAuditLogs.AsNoTracking().SingleAsync();
+        Assert.Equal((AuditActions.BillingGrantPremium, AuditTargetTypes.User, candidate.UserId), (log.Action, log.TargetType, log.TargetId));
+    }
+
+    [Fact]
+    public async Task GrantPremium_RejectsNonCandidatesAndEmployerPlans()
+    {
+        await using var h = await CreateAsync();
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(h.Fx, "cand@example.com");
+
+        Assert.Equal(ServiceErrorType.NotFound, (await h.Service.GrantCandidatePremiumAsync(h.AdminId, Plan.PremiumMonthlyCode, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.StarterCode, "x")).ErrorType);
+    }
+
+    [Fact]
+    public async Task Grants_WithoutSignedInAdmin_Throw_AndChangeNothing()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+        h.Fx.AuthStateProvider.SignIn(new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity()));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "x"));
+
+        Assert.Empty(await h.Fx.Db.Payments.ToListAsync());
+        Assert.Null((await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task ManualGrants_AppearInPayments_ButNotInRevenueOrPaidCounts()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+        Assert.True((await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo")).Success);
+
+        var listed = Assert.Single((await h.Service.ListPaymentsAsync(new AdminPaymentQuery())).Data!.Items);
+        Assert.True(listed.IsManualGrant);
+        Assert.Equal(1, (await h.Service.ListPlansAsync()).Data!.Single(p => p.Code == Plan.StarterCode).PaidPaymentCount);
+
+        var report = (await new AdminReportService(h.Fx.Db, h.Clock).GetReportAsync(1)).Data!;
+        Assert.Equal(0m, report.TotalRevenue);
+        Assert.Equal(0, report.Months.Single().PaidPayments);
+
+        var dashboard = (await new AdminService(h.Fx.Db, h.Fx.UserManager, h.Fx.RoleManager, h.Fx.CreateAuditService(), h.Clock).GetDashboardAsync()).Data!;
+        Assert.Equal(0, dashboard.PaidPaymentsThisMonth);
+    }
+}
