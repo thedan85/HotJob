@@ -47,7 +47,7 @@ Lưu ý: chưa chạy kiểm thử E2E trên trình duyệt. Kết luận dựa 
 | CÓ | Xem chi tiết người dùng (Profile, CV, applications) | `/admin/accounts/{id}`: tài khoản, roles, hồ sơ candidate (CV, Premium, 20 đơn gần nhất), membership employer, lịch sử thao tác admin. |
 | CÓ | Khóa/Mở khóa tài khoản | `AdminService.ToggleUserActiveAsync`: thu hồi refresh token, chặn tự khóa và khóa tài khoản Admin, có audit log. |
 | CÓ | Reset password | `AdminUserService.ResetPasswordAsync`: mật khẩu tạm ngẫu nhiên hiển thị một lần, thu hồi refresh token, audit không chứa mật khẩu; không áp dụng cho chính mình và admin khác. |
-| CÓ | Liệt kê tất cả tin tuyển dụng | Có paging. |
+| CÓ | Liệt kê tất cả tin tuyển dụng | `/admin/jobs`: paging, tìm tiêu đề/công ty, lọc trạng thái; tên tin Published link sang trang public, tên công ty link sang trang admin công ty, số đơn link sang danh sách hồ sơ của tin. |
 | CÓ | Filter tin theo công ty/trạng thái | `/admin/jobs`: trạng thái, tìm kiếm, `?companyId=`, nổi bật, đã gỡ (`ListAsync(AdminJobQuery)`; API nhận cùng tham số). |
 | CÓ | Hủy bỏ tin vi phạm | `JobAdminService.RemoveAsync` (2026-11-26): Closed + lý do/người gỡ/thời gian, giữ application/history, reject application đang mở và thông báo candidate + employer; employer không mở lại được. Hard delete chỉ cho tin chưa có application. |
 | CÓ | Cấp/gia hạn/thu hồi tin nổi bật | `/admin/jobs`: Feature (số ngày + lý do, cộng dồn như mua) và Unfeature (kết thúc ngay). Có audit log. |
@@ -63,17 +63,38 @@ Lưu ý: chưa chạy kiểm thử E2E trên trình duyệt. Kết luận dựa 
 | CÓ | Dashboard | Thêm tổng đơn, đơn theo trạng thái, đơn 30 ngày, doanh thu và số payment Paid tháng này; link tới công ty Pending và Reports. |
 | CÓ | Nhật ký thao tác admin | `AdminAuditLog` + `/admin/audit-logs`, ghi cùng transaction với thao tác admin. |
 | CÓ | Gửi thông báo cho người dùng (tất cả/nhóm) | `/admin/broadcast`: tất cả, ứng viên, nhà tuyển dụng hoặc thành viên một công ty; xem trước số người nhận, chỉ tài khoản active, chèn theo lô 500, Kind `Broadcast`, audit kèm số người nhận. |
+| CÓ | Duyệt/từ chối tin tuyển dụng | `/admin/jobs` lọc PendingApproval; `JobAdminService.ApproveAsync/RejectAsync`, lý do bắt buộc khi từ chối (≤ 500 ký tự); employer chỉ Publish được tin đã duyệt; có audit log. |
+| CÓ | Quản lý thành viên nhà tuyển dụng | `/admin/employers` (`EmployerAdminService`): danh sách và hàng chờ, duyệt/từ chối membership, tạm ngưng/mở lại; có audit log. |
+| CÓ | Kiểm duyệt đánh giá công ty | `/admin/reviews` (`ReviewAdminService`): danh sách, chi tiết, xem báo cáo vi phạm, ẩn review (xóa mềm kèm lý do) hoặc bác báo cáo; có audit log. |
+| CÓ | Lịch sử huấn luyện và retrain ML | `/admin/model`: số bản ghi, accuracy, người train, thời gian, model path; nút retrain gọi `MatchScoreService.TrainAsync`, mỗi lần ghi một `ModelTrainingLog`. |
+| CÓ | API quản trị | `api/admin/*` (`Controllers/Admin/`): companies, employers, jobs, reviews, billing, categories, broadcasts, applications, users/{id}/anonymize, cùng `api/admin/skills`. Chỉ JWT + role Admin; admin thực hiện được lấy từ token, không nhận từ body. |
+
+### Giới hạn còn lại
+
+- Hoàn tiền và đánh dấu đã trả thủ công chưa có (cần API refund VNPay); `/admin/payments` chỉ đọc.
+- Xem hồ sơ ứng tuyển không ghi audit log; chỉ thao tác ghi mới được ghi.
+- Thông báo employer gửi ứng viên không lưu job id, nên trang tranh chấp khớp theo tên job trong nội dung; hai job trùng tên có thể lẫn.
+- Seeder chỉ nạp catalog category/skill khi bảng rỗng; DB đang chạy không tự nhận mục catalog mới thêm trong code.
+- Xóa dữ liệu ứng viên không xóa file ảnh đại diện (chỉ xóa đường dẫn) và từ chối tài khoản đang là thành viên công ty.
+- Các trang admin được kiểm bằng test tự động và render biểu đồ, chưa chạy E2E trên trình duyệt với dữ liệu thật.
 
 ### Bằng chứng chính
 
-- `hotjob/Services/Admin/AdminService.cs`
-- `hotjob/Services/Admin/IAdminService.cs`
-- `hotjob/DTOs/Admin/AdminDtos.cs`
-- `hotjob/Components/Pages/Admin/AdminAccounts.razor`
-- `hotjob/Components/Pages/Admin/AdminCompanies.razor`
-- `hotjob/Components/Pages/Admin/AdminJobs.razor`
-- `hotjob/Components/Pages/Admin/AdminDashboard.razor`
-- `hotjob/Controllers/AdminSkillsController.cs`
+**Service** (`hotjob/Services/Admin/`)
+- Tài khoản: `AdminService.cs` (danh sách, khóa/mở, dashboard, skill), `AdminUserService.cs` (chi tiết, reset mật khẩu), `AdminPrivacyService.cs` (xóa dữ liệu ứng viên)
+- Công ty, thành viên, tin, review: `CompanyAdminService.cs`, `CompanyMemberNotifier.cs`, `EmployerAdminService.cs`, `JobAdminService.cs`, `ReviewAdminService.cs`, `AdminApplicationService.cs`
+- Thương mại và báo cáo: `AdminBillingService.cs`, `AdminReportService.cs`, `hotjob/Services/Billing/EntitlementGrants.cs`
+- Danh mục và vận hành: `CategoryAdminService.cs`, `AdminBroadcastService.cs`, `AdminAuditService.cs`, `AdminWriteTransaction.cs`
+- Dùng chung: `hotjob/Services/Job/JobClosure.cs`, `hotjob/Models/Job/JobVisibility.cs`, `hotjob/Models/Admin/AdminAuditLog.cs`
+
+**Trang Blazor** (`hotjob/Components/Pages/Admin/`)
+- `AdminDashboard`, `AdminAccounts`, `AdminUserDetail`, `AdminCompanies`, `AdminCompanyDetail`, `AdminEmployers`, `AdminJobs`, `AdminApplications`, `AdminApplicationDetail`, `AdminReviews`, `AdminPayments`, `AdminPlans`, `AdminReports` (+ `AdminColumnChart`), `AdminSkills`, `AdminCategories`, `AdminBroadcast`, `AdminAuditLogs`, `AdminModel`
+
+**API** (`hotjob/Controllers/Admin/` và `hotjob/Controllers/AdminSkillsController.cs`)
+- `AdminControllerBase`, `CompanyAdminController`, `EmployerAdminController`, `JobAdminController`, `ReviewAdminController`, `BillingAdminController`, `CategoryAdminController`, `BroadcastAdminController`, `ApplicationAdminController`, `AdminStatusController`
+
+**Test** (`hotjob/Tests/hotjob.Tests/AdminTests/`)
+- `AdminModerationTests`, `AdminAuthorizationTests`, `AccountLockSafetyTests`, `AdminAuditHooksTests`, `AdminAuditServiceTests`, `AdminNotificationAndRemovalTests`, `AdminUserManagementTests`, `AdminCompanyOverviewTests`, `AdminJobFilterTests`, `AdminReportTests`, `AdminColumnChartTests`, `AdminBillingTests`, `AdminCatalogAndBroadcastTests`, `AdminApplicationAndPrivacyTests`, `AdminSkillServiceTests`, `AdminSkillsControllerTests`, `AdminTrainingLogTests`, `AdminListPagingTests`
 
 ---
 
@@ -209,3 +230,4 @@ Cập nhật 2026-11-25: toàn bộ chức năng employer đã hoàn thiện. Ba
 - 2026-11-27 (nhánh `phuong-admin`, admin giai đoạn 2): danh sách thanh toán, sửa gói, cấp plan/featured/Premium thủ công; 657 test pass.
 - 2026-11-28 (nhánh `phuong-admin`, admin giai đoạn 3): trang Skills, CRUD Category, gửi thông báo hàng loạt; seeder chỉ nạp catalog vào bảng rỗng; 674 test pass.
 - 2026-11-28 (nhánh `phuong-admin`): xem hồ sơ ứng tuyển khi tranh chấp, xóa/ẩn danh dữ liệu ứng viên; 682 test pass.
+- 2026-11-28: đối chiếu lại toàn bộ mục I với code nhánh `phuong-admin`; bổ sung 5 chức năng đã có nhưng chưa ghi (duyệt tin, thành viên employer, kiểm duyệt review, ML, API), mục giới hạn và danh sách bằng chứng mới.
