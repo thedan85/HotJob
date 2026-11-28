@@ -110,6 +110,15 @@ public sealed class AdminConsoleCssTests
         Assert.Contains("min-height: 44px", rule);
     }
 
+    [Fact]
+    public void AdminTables_DoNotForcePageHorizontalScroll()
+    {
+        var css = ReadSource("hotjob/wwwroot/css/AdminConsole.css");
+
+        Assert.Contains(".admin-content .workspace > *", css);
+        Assert.Contains("min-width: 0", css);
+    }
+
     private static string ReadSource(string relativePath)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

@@ -240,6 +240,12 @@
     text-align: center;
 }
 
+/* A wide data table must scroll inside its region, not widen the whole page. */
+.admin-content .workspace > *,
+.admin-table-region {
+    min-width: 0;
+}
+
 .admin-table-region {
     overflow-x: auto;
     border: 1px solid var(--hj-border);
