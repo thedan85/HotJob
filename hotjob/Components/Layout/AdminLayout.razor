@@ -1,0 +1,20 @@
+@inherits LayoutComponentBase
+
+<div class="admin-shell">
+    <a class="skip-link" href="#main-content">Skip to content</a>
+    <AdminNav />
+
+    <main id="main-content" class="admin-main">
+        <div class="admin-content">
+            @Body
+        </div>
+    </main>
+
+    <footer class="admin-footer">HotJob. All rights reserved.</footer>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
