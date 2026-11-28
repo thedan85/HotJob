@@ -81,6 +81,35 @@ public sealed class AdminConsoleCssTests
         }
     }
 
+    [Fact]
+    public void MobileSidebar_HidesContentWhenClosed()
+    {
+        var css = ReadSource("hotjob/wwwroot/css/AdminConsole.css");
+        var start = css.IndexOf("@media (max-width: 1024px)", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = css.IndexOf("\n}", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var media = css[start..end];
+
+        Assert.Contains(".admin-sidebar {", media);
+        Assert.Contains("visibility: hidden", media);
+        Assert.Contains(".admin-sidebar.is-open {", media);
+        Assert.Contains("visibility: visible", media);
+    }
+
+    [Fact]
+    public void SignOutRetry_HasTouchTargetSize()
+    {
+        var css = ReadSource("hotjob/wwwroot/css/AdminConsole.css");
+        var start = css.IndexOf(".admin-sign-out-retry {", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = css.IndexOf('}', start);
+        Assert.True(end > start);
+        var rule = css[start..end];
+
+        Assert.Contains("min-height: 44px", rule);
+    }
+
     private static string ReadSource(string relativePath)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

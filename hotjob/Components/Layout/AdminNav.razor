@@ -9,13 +9,13 @@
 @using hotjob.Services.Authentication
 @using Microsoft.JSInterop
 
-<aside class="admin-sidebar @(menuOpen ? "is-open" : string.Empty)">
-    <button class="admin-nav-toggle" type="button" @onclick="ToggleMenu"
-            aria-expanded="@(menuOpen ? "true" : "false")" aria-controls="admin-menu"
-            aria-label="@(menuOpen ? "Close navigation" : "Open navigation")">
-        <span></span><span></span><span></span>
-    </button>
+<button class="admin-nav-toggle" type="button" @onclick="ToggleMenu"
+        aria-expanded="@(menuOpen ? "true" : "false")" aria-controls="admin-menu"
+        aria-label="@(menuOpen ? "Close navigation" : "Open navigation")">
+    <span></span><span></span><span></span>
+</button>
 
+<aside class="admin-sidebar @(menuOpen ? "is-open" : string.Empty)">
     <div class="admin-sidebar-head">
         <a class="admin-brand" href="/" aria-label="HotJob home">
             <span class="admin-brand-hot">hot</span>job

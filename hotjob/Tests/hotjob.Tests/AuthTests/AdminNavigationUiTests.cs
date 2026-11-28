@@ -142,4 +142,36 @@ public sealed class AdminNavigationUiTests
         await ui.InvokeAsync(component, "ToggleMenu");
         Assert.Contains("aria-expanded=\"true\"", await ui.HtmlAsync());
     }
+
+    [Fact]
+    public async Task AdminNav_AriaControlsTargetsRenderedMenu()
+    {
+        var (ui, _) = await RenderNavAsync(roles: ["Admin"]);
+        await using var context = ui;
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("aria-controls=\"admin-menu\"", html);
+        Assert.Contains("id=\"admin-menu\"", html);
+    }
+
+    [Fact]
+    public void MobileToggle_IsRenderedOutsideSidebar()
+    {
+        var razor = ReadSource("hotjob/Components/Layout/AdminNav.razor");
+        var asideStart = razor.IndexOf("<aside", StringComparison.Ordinal);
+        var asideEnd = razor.IndexOf("</aside>", StringComparison.Ordinal);
+        Assert.True(asideStart >= 0 && asideEnd > asideStart);
+
+        Assert.DoesNotContain("admin-nav-toggle", razor[asideStart..asideEnd]);
+        Assert.Contains("class=\"admin-nav-toggle\"", razor[..asideStart]);
+    }
+
+    private static string ReadSource(string relativePath)
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "hotjob.slnx")))
+            directory = directory.Parent;
+        Assert.NotNull(directory);
+        return File.ReadAllText(Path.Combine(directory.FullName, relativePath));
+    }
 }
