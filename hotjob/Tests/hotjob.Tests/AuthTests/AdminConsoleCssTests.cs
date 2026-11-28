@@ -34,6 +34,53 @@ public sealed class AdminConsoleCssTests
         Assert.Contains("overflow-x: auto", css);
     }
 
+    private static readonly string[] TablePages =
+    [
+        "AdminAccounts.razor", "AdminCompanies.razor", "AdminEmployers.razor",
+        "AdminJobs.razor", "AdminReviews.razor", "AdminAuditLogs.razor", "AdminModel.razor"
+    ];
+
+    private static readonly string[] PagedPages =
+    [
+        "AdminAccounts.razor", "AdminCompanies.razor", "AdminEmployers.razor",
+        "AdminJobs.razor", "AdminReviews.razor", "AdminAuditLogs.razor"
+    ];
+
+    [Fact]
+    public void EveryAdminTable_HasKeyboardScrollRegion()
+    {
+        foreach (var page in TablePages)
+        {
+            var source = ReadSource($"hotjob/Components/Pages/Admin/{page}");
+            Assert.Contains("class=\"admin-table-region\"", source);
+            Assert.Contains("role=\"region\"", source);
+            Assert.Contains("tabindex=\"0\"", source);
+            Assert.Contains("aria-label=", source);
+            Assert.DoesNotContain("style=\"overflow-x:auto\"", source);
+        }
+    }
+
+    [Fact]
+    public void EveryAdminTable_HasEmptyStateRow()
+    {
+        foreach (var page in TablePages)
+        {
+            var source = ReadSource($"hotjob/Components/Pages/Admin/{page}");
+            Assert.Contains("admin-empty-row", source);
+        }
+    }
+
+    [Fact]
+    public void AdminPaging_MarksCurrentPage()
+    {
+        foreach (var page in PagedPages)
+        {
+            var source = ReadSource($"hotjob/Components/Pages/Admin/{page}");
+            Assert.Contains("aria-current=\"page\"", source);
+            Assert.Contains("disabled=\"@(", source);
+        }
+    }
+
     private static string ReadSource(string relativePath)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

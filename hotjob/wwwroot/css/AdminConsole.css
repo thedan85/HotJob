@@ -246,6 +246,13 @@
     border-radius: var(--hj-radius-md);
 }
 
+.admin-empty-row {
+    color: var(--hj-muted);
+    font-family: var(--hj-font-mono);
+    font-size: 12px;
+    text-align: center;
+}
+
 .admin-empty-row td {
     padding: 32px 16px !important;
     color: var(--hj-muted);

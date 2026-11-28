@@ -65,7 +65,7 @@
                             <p class="workspace-sub">@paged.TotalCount total · page @paged.Page of @Math.Max(paged.TotalPages, 1)</p>
                         </div>
                     </div>
-                    <div style="overflow-x:auto">
+                    <div class="admin-table-region" role="region" aria-label="Job posting records" tabindex="0">
                         <table class="admin-table">
                             <thead>
                                 <tr>
@@ -130,6 +130,10 @@
                                         </tr>
                                     }
                                 }
+                            @if (paged.Items.Count == 0)
+                                {
+                                    <tr class="admin-empty-row"><td colspan="7">No matching records.</td></tr>
+                                }
                             </tbody>
                         </table>
                     </div>
@@ -138,7 +142,7 @@
                         <nav class="jobs-pager" aria-label="Job posting pages">
                             <button type="button" class="page-btn" disabled="@(paged.Page <= 1)"
                                     @onclick="() => LoadAsync(paged.Page - 1)">← Prev</button>
-                            <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount postings</span>
+                            <span class="page-info" aria-current="page">Page @paged.Page of @paged.TotalPages · @paged.TotalCount postings</span>
                             <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)"
                                     @onclick="() => LoadAsync(paged.Page + 1)">Next →</button>
                         </nav>

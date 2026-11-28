@@ -42,7 +42,7 @@
                     {
                         <div class="workspace-alert" role="alert">@actionError</div>
                     }
-                    <div style="overflow-x:auto">
+                    <div class="admin-table-region" role="region" aria-label="Account records" tabindex="0">
                         <table class="admin-table">
                             <thead>
                                 <tr>
@@ -87,6 +87,10 @@
                                         </td>
                                     </tr>
                                 }
+                            @if (paged.Items.Count == 0)
+                                            {
+                                                <tr class="admin-empty-row"><td colspan="7">No matching records.</td></tr>
+                                            }
                             </tbody>
                         </table>
                     </div>
@@ -95,7 +99,7 @@
                         <nav class="jobs-pager" aria-label="Account pages">
                             <button type="button" class="page-btn" disabled="@(paged.Page <= 1)"
                                     @onclick="() => LoadAsyncAsync(paged.Page - 1)">← Prev</button>
-                            <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount accounts</span>
+                            <span class="page-info" aria-current="page">Page @paged.Page of @paged.TotalPages · @paged.TotalCount accounts</span>
                             <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)"
                                     @onclick="() => LoadAsyncAsync(paged.Page + 1)">Next →</button>
                         </nav>
