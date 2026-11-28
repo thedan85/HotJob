@@ -52,8 +52,8 @@ Lưu ý: chưa chạy kiểm thử E2E trên trình duyệt. Kết luận dựa 
 | CÓ | Hủy bỏ tin vi phạm | `JobAdminService.RemoveAsync` (2026-11-26): Closed + lý do/người gỡ/thời gian, giữ application/history, reject application đang mở và thông báo candidate + employer; employer không mở lại được. Hard delete chỉ cho tin chưa có application. |
 | CÓ | Cấp/gia hạn/thu hồi tin nổi bật | `/admin/jobs`: Feature (số ngày + lý do, cộng dồn như mua) và Unfeature (kết thúc ngay). Có audit log. |
 | CÓ | Thống kê ứng tuyển theo tin, công ty, tháng | `/admin/reports`: đơn theo tháng, top 10 công ty và top 10 tin theo số đơn. |
-| KHÔNG | Xem hồ sơ ứng tuyển khi có tranh chấp | Không có màn hình admin xem application detail. |
-| KHÔNG | Xóa/Ẩn danh theo yêu cầu ứng viên | Không có chức năng xóa dữ liệu hoặc anonymize. |
+| CÓ | Xem hồ sơ ứng tuyển khi có tranh chấp | `/admin/applications` (lọc ứng viên/email/job/công ty/trạng thái) và `/admin/applications/{id}`: CV đã đóng băng lúc nộp, thư xin việc, lịch sử trạng thái kèm người đổi, phỏng vấn, thông báo ứng viên đã nhận về job đó. Chỉ đọc. |
+| CÓ | Xóa/Ẩn danh theo yêu cầu ứng viên | Trang chi tiết user → "Erase personal data" (`AdminPrivacyService`): chỉ tài khoản ứng viên, gõ lại email để xác nhận, bắt buộc lý do. Xóa hồ sơ, nội dung/file CV, thư xin việc, snapshot, việc đã lưu, hộp thư; khóa tài khoản dưới email `deleted-<id>@deleted.invalid`; xóa email cũ khỏi audit log. Giữ đơn ứng tuyển (trạng thái/lịch sử/phỏng vấn), điểm review và thanh toán. |
 | CÓ | Quản lý Category của Job | `/admin/categories` + `api/admin/categories`: thêm/sửa/xóa, tên duy nhất (không phân biệt hoa thường), chặn xóa khi còn job dùng; có audit log. |
 | CÓ | Quản lý Skills | `/admin/skills` trên service CRUD sẵn có: tìm, lọc category, thêm/sửa, chặn xóa khi skill còn được dùng; có audit log. |
 | CÓ | Quản lý gói dịch vụ (giá, số tin, thời hạn) | `/admin/plans`: sửa tên, giá, quota, thời hạn, thứ tự, mở/ngưng bán; Code/Audience cố định, FREE luôn miễn phí và mở bán, không xóa plan. Trang `/premium` đọc giá từ plan. |
@@ -208,3 +208,4 @@ Cập nhật 2026-11-25: toàn bộ chức năng employer đã hoàn thiện. Ba
 - 2026-11-26 (nhánh `phuong-admin`, admin giai đoạn 1): tìm/lọc tài khoản, trang chi tiết user, reset mật khẩu, trang chi tiết công ty, lọc tin, báo cáo + dashboard mở rộng; 627 test pass.
 - 2026-11-27 (nhánh `phuong-admin`, admin giai đoạn 2): danh sách thanh toán, sửa gói, cấp plan/featured/Premium thủ công; 657 test pass.
 - 2026-11-28 (nhánh `phuong-admin`, admin giai đoạn 3): trang Skills, CRUD Category, gửi thông báo hàng loạt; seeder chỉ nạp catalog vào bảng rỗng; 674 test pass.
+- 2026-11-28 (nhánh `phuong-admin`): xem hồ sơ ứng tuyển khi tranh chấp, xóa/ẩn danh dữ liệu ứng viên; 682 test pass.

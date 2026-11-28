@@ -14,6 +14,7 @@ Chỉ seed lúc startup, không tự register. Không cần Candidate hay Employ
 - Xem danh sách thanh toán (`/admin/payments`), sửa gói dịch vụ (`/admin/plans`), cấp plan/Premium/featured thủ công và thu hồi featured.
 - Quản lý danh mục skill (`/admin/skills`) và category của job (`/admin/categories`).
 - Gửi thông báo hàng loạt (`/admin/broadcast`).
+- Xem hồ sơ ứng tuyển để xử lý tranh chấp (`/admin/applications`) và xóa dữ liệu cá nhân của ứng viên theo yêu cầu.
 - Duyệt (Approve/Reject) tin tuyển dụng đang chờ. Gỡ tin vi phạm (Remove) kèm lý do. Xóa cứng chỉ cho tin chưa có application.
 - Xem nhật ký thao tác admin tại `/admin/audit-logs`.
 - Xem ModelTrainingLog. Bấm retrain, mỗi lần chạy ghi một log row.
@@ -61,3 +62,7 @@ Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay.
 **Danh mục:** Skill và category chỉ xóa được khi không còn dùng (skill: không resume/job nào; category: không job nào). Tên category là duy nhất, không phân biệt hoa thường. Seed lúc khởi động chỉ nạp catalog mặc định khi bảng còn rỗng, nên thay đổi của admin được giữ nguyên.
 
 **Thông báo hàng loạt:** Admin chọn đối tượng (tất cả ứng viên và nhà tuyển dụng, chỉ ứng viên, chỉ nhà tuyển dụng, hoặc thành viên Active của một công ty), nhập tiêu đề ≤ 200 và nội dung ≤ 2000 ký tự, xem trước số người nhận rồi xác nhận gửi. Chỉ tài khoản đang active nhận; admin không nhận vì không có inbox. Thông báo có Kind `Broadcast`, hiện trong `/notifications`, không thu hồi được. Audit log ghi đối tượng và số người nhận.
+
+**Tranh chấp hồ sơ:** Admin tìm đơn theo ứng viên, email, job, công ty hoặc trạng thái, rồi xem: CV đúng như lúc nộp (snapshot), thư xin việc, toàn bộ lịch sử trạng thái kèm email người đổi và ghi chú, lịch phỏng vấn, và các thông báo ứng viên đã nhận về job đó (khớp theo job id hoặc tên job trong nội dung, từ ngày nộp). Trang chỉ đọc; việc xem không ghi audit log.
+
+**Xóa dữ liệu cá nhân:** Chỉ áp dụng cho tài khoản ứng viên (không admin, không phải chính mình, không đang là thành viên công ty). Admin nhập lý do và gõ lại email để xác nhận. Hệ thống xóa các trường hồ sơ, nội dung và file CV (resume chưa dùng để nộp thì xóa hẳn, resume đã nộp thì làm rỗng vì đơn còn trỏ tới), thư xin việc và snapshot trong đơn, việc đã lưu, hộp thư, liên kết đăng nhập ngoài; khóa tài khoản dưới email `deleted-<id>@deleted.invalid`, thu hồi phiên, và thay email cũ trong audit log bằng `[deleted user]`. Giữ lại đơn ứng tuyển (trạng thái, ngày, lịch sử, phỏng vấn) để pipeline của nhà tuyển dụng không gãy, điểm và nội dung review để điểm công ty không đổi, và thanh toán cho kế toán. Không hoàn tác được. File CV bị xóa sau khi DB commit.
