@@ -1,0 +1,248 @@
+@page "/admin/applications/{ApplicationId:int}"
+@rendermode InteractiveServer
+@using hotjob.DTOs.Admin
+@using hotjob.Services.Admin
+@inject IAdminApplicationService ApplicationService
+
+<PageTitle>Application detail | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow"><a href="/admin/applications">← Applications</a></p>
+                    <h1>Application #@ApplicationId</h1>
+                    @if (detail is not null)
+                    {
+                        <p class="workspace-lede">@detail.CandidateName applied to @detail.JobTitle at @detail.CompanyName on @detail.AppliedAt.ToString("dd MMM yyyy HH:mm") UTC.</p>
+                    }
+                </div>
+            </section>
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading application">
+                    <p class="workspace-sub">Loading application…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else if (detail is not null)
+            {
+                @if (detail.CandidateAnonymized)
+                {
+                    <div class="workspace-notice" role="status">The candidate's personal data was erased on request. Status, dates, history and interviews are kept; the CV and cover letter are gone.</div>
+                }
+
+                <section class="workspace-card" aria-labelledby="application-summary-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="application-summary-heading">Summary</h2>
+                    </div>
+                    <dl class="workspace-meta">
+                        <div><dt>Status</dt><dd><span class="workspace-badge is-muted">@detail.Status</span></dd></div>
+                        <div><dt>Candidate</dt><dd><a href="/admin/accounts/@Uri.EscapeDataString(detail.CandidateUserId)">@detail.CandidateName</a> · @detail.CandidateEmail</dd></div>
+                        <div><dt>Job</dt><dd>@detail.JobTitle (@detail.JobStatus@(detail.JobModerationReason is null ? string.Empty : $", removed by admin: {detail.JobModerationReason}"))</dd></div>
+                        <div><dt>Company</dt><dd><a href="/admin/companies/@detail.CompanyId">@detail.CompanyName</a></dd></div>
+                    </dl>
+                    <h3>Cover letter</h3>
+                    <p class="workspace-sub" style="white-space:pre-wrap">@(string.IsNullOrWhiteSpace(detail.CoverLetter) ? "None." : detail.CoverLetter)</p>
+                </section>
+
+                <section class="workspace-card" aria-labelledby="application-cv-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="application-cv-heading">CV as submitted</h2>
+                            <p class="workspace-sub">Frozen when the candidate applied; later edits to their resume do not change it.</p>
+                        </div>
+                    </div>
+                    @if (detail.Snapshot is { } cv)
+                    {
+                        <dl class="workspace-meta">
+                            <div><dt>Title</dt><dd>@cv.Title</dd></div>
+                            @if (!string.IsNullOrWhiteSpace(cv.FileUrl))
+                            {
+                                <div><dt>File</dt><dd><a href="@cv.FileUrl" target="_blank" rel="noopener">Open attached CV</a></dd></div>
+                            }
+                        </dl>
+                        @if (!string.IsNullOrWhiteSpace(cv.Summary))
+                        {
+                            <p class="workspace-sub" style="white-space:pre-wrap">@cv.Summary</p>
+                        }
+                        @if (cv.Skills.Count > 0)
+                        {
+                            <div class="workspace-chip-row">
+                                @foreach (var skill in cv.Skills)
+                                {
+                                    <span class="workspace-chip">@skill.SkillName · @skill.YearsOfExperience y</span>
+                                }
+                            </div>
+                        }
+                        @if (cv.WorkExperiences.Count > 0)
+                        {
+                            <h3>Experience</h3>
+                            <ul class="admin-summary-list">
+                                @foreach (var work in cv.WorkExperiences)
+                                {
+                                    <li><span>@work.JobTitle at @work.CompanyName</span><span class="workspace-sub">@work.StartDate – @(work.EndDate?.ToString() ?? "now")</span></li>
+                                }
+                            </ul>
+                        }
+                        @if (cv.Educations.Count > 0)
+                        {
+                            <h3>Education</h3>
+                            <ul class="admin-summary-list">
+                                @foreach (var education in cv.Educations)
+                                {
+                                    <li><span>@education.SchoolName@(education.Major is null ? string.Empty : $" · {education.Major}")</span><span class="workspace-sub">@education.StartDate – @(education.EndDate?.ToString() ?? "now")</span></li>
+                                }
+                            </ul>
+                        }
+                    }
+                    else if (!string.IsNullOrWhiteSpace(detail.SnapshotSummary) || !string.IsNullOrWhiteSpace(detail.SnapshotFileUrl))
+                    {
+                        <p class="workspace-sub">@detail.SnapshotSummary</p>
+                        @if (!string.IsNullOrWhiteSpace(detail.SnapshotFileUrl))
+                        {
+                            <a href="@detail.SnapshotFileUrl" target="_blank" rel="noopener">Open attached CV</a>
+                        }
+                    }
+                    else
+                    {
+                        <p class="workspace-sub">No CV snapshot is stored for this application.</p>
+                    }
+                </section>
+
+                <section class="workspace-card" aria-labelledby="application-history-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="application-history-heading">Status history</h2>
+                    </div>
+                    @if (detail.History.Count == 0)
+                    {
+                        <p class="workspace-sub">No status changes recorded.</p>
+                    }
+                    else
+                    {
+                        <div style="overflow-x:auto">
+                            <table class="admin-table">
+                                <thead><tr><th>When (UTC)</th><th>Status</th><th>By</th><th>Notes</th></tr></thead>
+                                <tbody>
+                                    @foreach (var row in detail.History)
+                                    {
+                                        <tr>
+                                            <td>@row.ChangedAt.ToString("dd MMM yyyy HH:mm")</td>
+                                            <td>@row.Status</td>
+                                            <td>@(row.ChangedByEmail ?? "System")</td>
+                                            <td>@(row.Notes ?? "-")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+
+                <section class="workspace-card" aria-labelledby="application-interviews-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="application-interviews-heading">Interviews</h2>
+                    </div>
+                    @if (detail.Interviews.Count == 0)
+                    {
+                        <p class="workspace-sub">No interviews.</p>
+                    }
+                    else
+                    {
+                        <div style="overflow-x:auto">
+                            <table class="admin-table">
+                                <thead><tr><th>Date (UTC)</th><th>Type</th><th>Where</th><th>Status</th><th>Notes</th></tr></thead>
+                                <tbody>
+                                    @foreach (var interview in detail.Interviews)
+                                    {
+                                        <tr>
+                                            <td>@interview.InterviewDate.ToString("dd MMM yyyy HH:mm")</td>
+                                            <td>@(interview.Type ?? "-")</td>
+                                            <td>@(interview.LocationOrLink ?? "-")</td>
+                                            <td>@interview.Status</td>
+                                            <td>@(interview.Notes ?? "-")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+
+                <section class="workspace-card" aria-labelledby="application-messages-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="application-messages-heading">Messages the candidate received</h2>
+                            <p class="workspace-sub">In-app notifications about this job since the application, matched by job.</p>
+                        </div>
+                    </div>
+                    @if (detail.Messages.Count == 0)
+                    {
+                        <p class="workspace-sub">None.</p>
+                    }
+                    else
+                    {
+                        <ul class="admin-summary-list">
+                            @foreach (var message in detail.Messages)
+                            {
+                                <li>
+                                    <span><strong>@message.Title</strong>@(message.Content is null ? string.Empty : $" — {message.Content}")</span>
+                                    <span class="workspace-sub">@message.CreatedAt.ToString("dd MMM yyyy HH:mm") · @(message.IsRead ? "read" : "unread")</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    [Parameter]
+    public int ApplicationId { get; set; }
+
+    private AdminApplicationDetailDto? detail;
+    private bool isLoading = true;
+    private string? errorMessage;
+    private int? loadedId;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (loadedId == ApplicationId)
+        {
+            return;
+        }
+
+        loadedId = ApplicationId;
+        try
+        {
+            var result = await ApplicationService.GetDetailAsync(ApplicationId);
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                detail = null;
+                return;
+            }
+
+            errorMessage = null;
+            detail = result.Data;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}

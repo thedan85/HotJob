@@ -129,7 +129,16 @@
                                             }
                                         </td>
                                         <td>@job.CreatedAt.ToString("dd MMM yyyy")</td>
-                                        <td>@job.ApplicationCount</td>
+                                        <td>
+                                            @if (job.ApplicationCount > 0)
+                                            {
+                                                <a href="/admin/applications?jobId=@job.Id">@job.ApplicationCount</a>
+                                            }
+                                            else
+                                            {
+                                                <span>0</span>
+                                            }
+                                        </td>
                                         <td>
                                             @if (job.ModeratedAt is not null)
                                             {

@@ -7,6 +7,7 @@
 @inject IAdminUserService AdminUserService
 @inject IAdminService AdminService
 @inject IAdminBillingService BillingService
+@inject IAdminPrivacyService PrivacyService
 
 <PageTitle>Account detail | HotJob</PageTitle>
 
@@ -150,7 +151,7 @@
                                         @foreach (var application in candidate.RecentApplications)
                                         {
                                             <tr>
-                                                <td>@application.JobTitle</td>
+                                                <td><a href="/admin/applications/@application.Id">@application.JobTitle</a></td>
                                                 <td>@application.CompanyName</td>
                                                 <td><span class="workspace-badge is-muted">@application.Status</span></td>
                                                 <td>@application.AppliedAt.ToString("dd MMM yyyy")</td>
@@ -176,6 +177,33 @@
                             <div><dt>Membership</dt><dd>@employer.MembershipStatus@(employer.IsOwner ? " · owner" : string.Empty)@(employer.IsActive ? string.Empty : " · deactivated")</dd></div>
                             <div><dt>Jobs created</dt><dd>@employer.JobsCreated</dd></div>
                         </dl>
+                    </section>
+                }
+
+                @if (CanErase)
+                {
+                    <section class="workspace-card" aria-labelledby="erase-heading">
+                        <div class="workspace-section-head">
+                            <div>
+                                <h2 id="erase-heading">Erase personal data</h2>
+                                <p class="workspace-sub">Use only on the candidate's verified request. Removes the profile, CV content and files, cover letters, saved jobs and inbox, and disables the account under a placeholder email. Applications (status, dates, history, interviews), review ratings and payments are kept. This cannot be undone.</p>
+                            </div>
+                        </div>
+                        <div class="admin-reject-form">
+                            <label class="workspace-field">
+                                <span>Reason / request reference (required)</span>
+                                <input @bind="eraseReason" maxlength="300" />
+                            </label>
+                            <label class="workspace-field">
+                                <span>Type the account email to confirm</span>
+                                <input @bind="eraseConfirmEmail" @bind:event="oninput" autocomplete="off" placeholder="@detail.Email" />
+                            </label>
+                            <div class="workspace-toolbar-actions">
+                                <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                        disabled="@(busy || !string.Equals(eraseConfirmEmail?.Trim(), detail.Email, StringComparison.OrdinalIgnoreCase))"
+                                        @onclick="EraseAsync">Erase personal data</button>
+                            </div>
+                        </div>
                     </section>
                 }
 
@@ -220,6 +248,12 @@
     private bool isLoading = true;
     private bool busy;
     private bool confirmReset;
+    private string? eraseReason;
+    private string? eraseConfirmEmail;
+
+    private bool CanErase => detail is { Candidate: not null, Employer: null }
+        && !IsProtected
+        && !AdminPrivacyService.IsAnonymizedEmail(detail.Email);
     private string? errorMessage;
     private string? actionMessage;
     private bool actionSucceeded;
@@ -334,6 +368,32 @@
         {
             actionMessage = expires is { } until ? $"Premium granted until {until:dd MMM yyyy}." : "Premium granted.";
             grantReason = null;
+        }
+    }
+
+    private async Task EraseAsync()
+    {
+        confirmReset = false;
+        if (string.IsNullOrWhiteSpace(eraseReason))
+        {
+            actionSucceeded = false;
+            actionMessage = "Enter a reason.";
+            return;
+        }
+
+        AdminAnonymizeResultDto? outcome = null;
+        await RunAsync(async () =>
+        {
+            var result = await PrivacyService.AnonymizeCandidateAsync(UserId, eraseReason, eraseConfirmEmail ?? string.Empty);
+            outcome = result.Data;
+            return result;
+        }, "Personal data erased.");
+
+        if (actionSucceeded && outcome is not null)
+        {
+            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed, {outcome.FilesDeleted} file(s) removed.";
+            eraseReason = null;
+            eraseConfirmEmail = null;
         }
     }
 

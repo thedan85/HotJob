@@ -34,6 +34,7 @@ public static class AuditActions
     public const string CategoryUpdate = "Category.Update";
     public const string CategoryDelete = "Category.Delete";
     public const string NotificationBroadcast = "Notification.Broadcast";
+    public const string UserAnonymize = "User.Anonymize";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -66,7 +67,8 @@ public static class AuditActions
         CategoryCreate,
         CategoryUpdate,
         CategoryDelete,
-        NotificationBroadcast
+        NotificationBroadcast,
+        UserAnonymize
     ];
 }
 
