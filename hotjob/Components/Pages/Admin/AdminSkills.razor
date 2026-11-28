@@ -1,0 +1,305 @@
+@page "/admin/skills"
+@rendermode InteractiveServer
+@using hotjob.DTOs.Admin
+@using hotjob.DTOs.Job
+@using hotjob.Services.Admin
+@using hotjob.Services.Common
+@inject IAdminService AdminService
+
+<PageTitle>Admin skills | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Administration</p>
+                    <h1>Skills</h1>
+                    <p class="workspace-lede">The skill catalogue used by resumes, job requirements and match scoring. A skill still used by a resume or job cannot be deleted.</p>
+                </div>
+            </section>
+
+            <section class="workspace-card" aria-labelledby="new-skill-heading">
+                <div class="workspace-section-head">
+                    <h2 id="new-skill-heading">Add a skill</h2>
+                </div>
+                <div class="workspace-toolbar-actions">
+                    <label class="workspace-field">
+                        <span>Name</span>
+                        <input @bind="newName" maxlength="100" placeholder="e.g. Kotlin" />
+                    </label>
+                    <label class="workspace-field">
+                        <span>Category</span>
+                        <input @bind="newCategory" maxlength="100" list="skill-categories" placeholder="e.g. Language" />
+                    </label>
+                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="CreateAsync">Add skill</button>
+                </div>
+            </section>
+
+            <datalist id="skill-categories">
+                @foreach (var category in categories)
+                {
+                    <option value="@category"></option>
+                }
+            </datalist>
+
+            <section class="workspace-toolbar" aria-label="Filter skills">
+                <label class="workspace-field">
+                    <span>Search</span>
+                    <input type="search" @bind="searchTerm" @bind:after="ApplyFiltersAsync" placeholder="Skill name" />
+                </label>
+                <label class="workspace-field">
+                    <span>Category</span>
+                    <select @bind="categoryFilter" @bind:after="ApplyFiltersAsync">
+                        <option value="">All categories</option>
+                        @foreach (var category in categories)
+                        {
+                            <option value="@category">@category</option>
+                        }
+                    </select>
+                </label>
+            </section>
+
+            @if (actionMessage is not null)
+            {
+                <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+            }
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading skills">
+                    <p class="workspace-sub">Loading skills…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else if (paged is not null)
+            {
+                <section class="workspace-card" aria-labelledby="admin-skills-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="admin-skills-heading">Catalogue</h2>
+                            <p class="workspace-sub">@paged.TotalCount skills · page @paged.Page of @Math.Max(paged.TotalPages, 1)</p>
+                        </div>
+                    </div>
+                    @if (paged.TotalCount == 0)
+                    {
+                        <p class="workspace-sub">No skills match these filters.</p>
+                    }
+                    else
+                    {
+                        <div style="overflow-x:auto">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr><th>Name</th><th>Category</th><th>Resumes</th><th>Jobs</th><th>Action</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var skill in paged.Items)
+                                    {
+                                        @if (editingId == skill.Id)
+                                        {
+                                            <tr>
+                                                <td><input class="admin-input" @bind="editName" maxlength="100" aria-label="Skill name" /></td>
+                                                <td><input class="admin-input" @bind="editCategory" maxlength="100" list="skill-categories" aria-label="Skill category" /></td>
+                                                <td>@skill.ResumeCount</td>
+                                                <td>@skill.JobCount</td>
+                                                <td>
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="SaveAsync">Save</button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="CancelEdit">Cancel</button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                        else
+                                        {
+                                            var inUse = skill.ResumeCount + skill.JobCount > 0;
+                                            <tr>
+                                                <td>@skill.Name</td>
+                                                <td>@(string.IsNullOrWhiteSpace(skill.Category) ? "-" : skill.Category)</td>
+                                                <td>@skill.ResumeCount</td>
+                                                <td>@skill.JobCount</td>
+                                                <td>
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginEdit(skill)">Edit</button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@(busy || inUse)"
+                                                                title="@(inUse ? "Used by resumes or jobs" : null)" @onclick="() => DeleteAsync(skill)">
+                                                            @(pendingDeleteId == skill.Id ? "Confirm delete?" : "Delete")
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    @if (paged.TotalPages > 1)
+                    {
+                        <nav class="jobs-pager" aria-label="Skill pages">
+                            <button type="button" class="page-btn" disabled="@(paged.Page <= 1)" @onclick="() => LoadAsync(paged.Page - 1)">← Prev</button>
+                            <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount skills</span>
+                            <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)" @onclick="() => LoadAsync(paged.Page + 1)">Next →</button>
+                        </nav>
+                    }
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private const int PageSize = 50;
+
+    private PagedResponse<AdminSkillDto>? paged;
+    private IReadOnlyList<string> categories = [];
+    private string? searchTerm;
+    private string categoryFilter = string.Empty;
+    private bool isLoading = true;
+    private bool busy;
+    private string? errorMessage;
+    private string? actionMessage;
+    private bool actionSucceeded;
+    private string? newName;
+    private string? newCategory;
+    private int? editingId;
+    private string? editName;
+    private string? editCategory;
+    private int? pendingDeleteId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadCategoriesAsync();
+        await LoadAsync(1);
+    }
+
+    private Task ApplyFiltersAsync() => LoadAsync(1);
+
+    private async Task LoadCategoriesAsync()
+    {
+        var result = await AdminService.GetSkillCategoriesAsync();
+        categories = result.Data ?? [];
+    }
+
+    private async Task LoadAsync(int page)
+    {
+        try
+        {
+            var result = await AdminService.GetSkillsAsync(
+                searchTerm, string.IsNullOrWhiteSpace(categoryFilter) ? null : categoryFilter, page, PageSize);
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            errorMessage = null;
+            paged = result.Data;
+            if (paged.TotalCount > 0 && page > paged.TotalPages)
+            {
+                await LoadAsync(paged.TotalPages);
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        var created = await RunAsync(
+            async () => await AdminService.CreateSkillAsync(new CreateSkillRequest { Name = newName ?? string.Empty, Category = newCategory }),
+            $"Skill \"{newName?.Trim()}\" added.");
+        if (created)
+        {
+            newName = null;
+            newCategory = null;
+        }
+    }
+
+    private void BeginEdit(AdminSkillDto skill)
+    {
+        pendingDeleteId = null;
+        editingId = skill.Id;
+        editName = skill.Name;
+        editCategory = skill.Category;
+    }
+
+    private void CancelEdit()
+    {
+        editingId = null;
+        editName = null;
+        editCategory = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (editingId is not { } skillId)
+        {
+            return;
+        }
+
+        if (await RunAsync(
+                async () => await AdminService.UpdateSkillAsync(skillId, new UpdateSkillRequest { Name = editName ?? string.Empty, Category = editCategory }),
+                "Skill saved."))
+        {
+            CancelEdit();
+        }
+    }
+
+    private async Task DeleteAsync(AdminSkillDto skill)
+    {
+        if (pendingDeleteId != skill.Id)
+        {
+            pendingDeleteId = skill.Id;
+            CancelEdit();
+            return;
+        }
+
+        pendingDeleteId = null;
+        await RunAsync(() => AdminService.DeleteSkillAsync(skill.Id), $"Skill \"{skill.Name}\" deleted.");
+    }
+
+    /// <summary>Runs a write, then reloads the list and categories. Returns whether it succeeded.</summary>
+    private async Task<bool> RunAsync(Func<Task<ServiceResult>> write, string successMessage)
+    {
+        busy = true;
+        actionMessage = null;
+        actionSucceeded = false;
+        try
+        {
+            var result = await write();
+            if (!result.Success)
+            {
+                actionMessage = string.Join(" ", result.Errors);
+                return false;
+            }
+
+            actionSucceeded = true;
+            actionMessage = successMessage;
+            await LoadCategoriesAsync();
+            await LoadAsync(paged?.Page ?? 1);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            actionMessage = ex.Message;
+            return false;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

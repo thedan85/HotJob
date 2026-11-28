@@ -30,6 +30,10 @@ public interface IAdminService
         int pageSize,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Distinct non-empty skill categories, alphabetical, for the admin filter.</summary>
+    Task<ServiceResult<IReadOnlyList<string>>> GetSkillCategoriesAsync(
+        CancellationToken cancellationToken = default);
+
     Task<ServiceResult<AdminSkillDto>> GetSkillAsync(
         int skillId,
         CancellationToken cancellationToken = default);

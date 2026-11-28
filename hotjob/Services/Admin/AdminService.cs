@@ -433,6 +433,20 @@ public sealed class AdminService(
             : ServiceResult<AdminSkillDto>.Ok(dto);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<string>>> GetSkillCategoriesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var categories = await dbContext.Skills
+            .AsNoTracking()
+            .Where(skill => skill.Category != null && skill.Category != "")
+            .Select(skill => skill.Category!)
+            .Distinct()
+            .OrderBy(category => category)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return ServiceResult<IReadOnlyList<string>>.Ok(categories);
+    }
+
     public async Task<ServiceResult<AdminSkillDto>> CreateSkillAsync(
         CreateSkillRequest request,
         CancellationToken cancellationToken = default)

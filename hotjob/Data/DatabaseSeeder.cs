@@ -21,34 +21,25 @@ public static class DatabaseSeeder
 
         try
         {
-            // Insert by name rather than only-on-empty so existing dev databases pick up
-            // catalog additions. Admin edits to an existing row are never overwritten.
-            var categoryNames = await db.JobCategories
-                .Select(category => category.Name)
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var missingCategories = JobCategoryCatalog
-                .Where(name => !categoryNames.Contains(name))
-                .Select(name => new Models.Job.JobCategory { Name = name })
-                .ToList();
-            if (missingCategories.Count > 0)
+            // Only an empty table gets the catalog. Admins manage categories and skills from the
+            // back office, so re-inserting missing names on every start would bring back what an
+            // admin deleted or renamed.
+            if (!await db.JobCategories.AnyAsync(cancellationToken).ConfigureAwait(false))
             {
-                await db.JobCategories.AddRangeAsync(missingCategories, cancellationToken).ConfigureAwait(false);
-                logger.LogInformation("Seeded {Count} job categories.", missingCategories.Count);
+                var categories = JobCategoryCatalog
+                    .Select(name => new Models.Job.JobCategory { Name = name })
+                    .ToList();
+                await db.JobCategories.AddRangeAsync(categories, cancellationToken).ConfigureAwait(false);
+                logger.LogInformation("Seeded {Count} job categories.", categories.Count);
             }
 
-            var skillNames = await db.Skills
-                .Select(skill => skill.Name)
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var missingSkills = SkillCatalog
-                .Where(skill => !skillNames.Contains(skill.Name))
-                .Select(skill => new Models.Skill { Name = skill.Name, Category = skill.Category })
-                .ToList();
-            if (missingSkills.Count > 0)
+            if (!await db.Skills.AnyAsync(cancellationToken).ConfigureAwait(false))
             {
-                await db.Skills.AddRangeAsync(missingSkills, cancellationToken).ConfigureAwait(false);
-                logger.LogInformation("Seeded {Count} skills.", missingSkills.Count);
+                var skills = SkillCatalog
+                    .Select(skill => new Models.Skill { Name = skill.Name, Category = skill.Category })
+                    .ToList();
+                await db.Skills.AddRangeAsync(skills, cancellationToken).ConfigureAwait(false);
+                logger.LogInformation("Seeded {Count} skills.", skills.Count);
             }
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

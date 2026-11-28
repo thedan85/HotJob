@@ -30,6 +30,10 @@ public static class AuditActions
     public const string BillingGrantFeatured = "Billing.GrantFeatured";
     public const string BillingRevokeFeatured = "Billing.RevokeFeatured";
     public const string BillingGrantPremium = "Billing.GrantPremium";
+    public const string CategoryCreate = "Category.Create";
+    public const string CategoryUpdate = "Category.Update";
+    public const string CategoryDelete = "Category.Delete";
+    public const string NotificationBroadcast = "Notification.Broadcast";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -58,7 +62,11 @@ public static class AuditActions
         BillingGrantPlan,
         BillingGrantFeatured,
         BillingRevokeFeatured,
-        BillingGrantPremium
+        BillingGrantPremium,
+        CategoryCreate,
+        CategoryUpdate,
+        CategoryDelete,
+        NotificationBroadcast
     ];
 }
 
@@ -72,6 +80,8 @@ public static class AuditTargetTypes
     public const string Employer = "Employer";
     public const string Review = "Review";
     public const string Plan = "Plan";
+    public const string Category = "Category";
+    public const string Broadcast = "Broadcast";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -82,7 +92,9 @@ public static class AuditTargetTypes
         Skill,
         Employer,
         Review,
-        Plan
+        Plan,
+        Category,
+        Broadcast
     ];
 }
 

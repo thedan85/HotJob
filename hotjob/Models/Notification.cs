@@ -13,6 +13,9 @@ public static class NotificationKinds
 
     /// <summary>An administrator removed one of the recipient company's job postings.</summary>
     public const string JobModeration = "JobModeration";
+
+    /// <summary>An administrator announcement sent to a group of users.</summary>
+    public const string Broadcast = "Broadcast";
 }
 
 /// <summary>In-app notification for a user.</summary>

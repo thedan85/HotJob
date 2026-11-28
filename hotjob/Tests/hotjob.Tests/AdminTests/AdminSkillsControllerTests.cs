@@ -136,6 +136,9 @@ public sealed class AdminSkillsControllerTests
         public Task<ServiceResult<PagedResponse<AdminSkillDto>>> GetSkillsAsync(string? search, string? category, int page, int pageSize, CancellationToken cancellationToken = default) =>
             Task.FromResult(PageResult);
 
+        public Task<ServiceResult<IReadOnlyList<string>>> GetSkillCategoriesAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<ServiceResult<AdminSkillDto>> GetSkillAsync(int skillId, CancellationToken cancellationToken = default) =>
             Task.FromResult(DetailResult);
 
