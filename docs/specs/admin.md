@@ -12,6 +12,8 @@ Chỉ seed lúc startup, không tự register. Không cần Candidate hay Employ
 - Lọc tin theo trạng thái, công ty, nổi bật, đã gỡ.
 - Xem báo cáo theo tháng tại `/admin/reports` và số liệu tổng trên dashboard.
 - Xem danh sách thanh toán (`/admin/payments`), sửa gói dịch vụ (`/admin/plans`), cấp plan/Premium/featured thủ công và thu hồi featured.
+- Quản lý danh mục skill (`/admin/skills`) và category của job (`/admin/categories`).
+- Gửi thông báo hàng loạt (`/admin/broadcast`).
 - Duyệt (Approve/Reject) tin tuyển dụng đang chờ. Gỡ tin vi phạm (Remove) kèm lý do. Xóa cứng chỉ cho tin chưa có application.
 - Xem nhật ký thao tác admin tại `/admin/audit-logs`.
 - Xem ModelTrainingLog. Bấm retrain, mỗi lần chạy ghi một log row.
@@ -55,3 +57,7 @@ Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay.
 **Gói dịch vụ:** Admin sửa tên, giá (số nguyên VND), số tin, thời hạn, thứ tự hiển thị và trạng thái mở bán. Code và đối tượng (Employer/Candidate) không đổi. Gói FREE luôn giá 0 và luôn mở bán vì mọi công ty quay về gói này khi hết hạn. Không xóa gói, chỉ ngưng bán. Giá mới áp dụng cho checkout mới; payment đang Pending giữ số tiền đã chốt lúc tạo. Trang Premium của ứng viên hiển thị giá và thời hạn từ gói `PREMIUM_MONTHLY`.
 
 **Cấp thủ công:** Admin cấp một kỳ của plan cho công ty, một kỳ Premium cho ứng viên, hoặc featured N ngày (1–365) cho một job đang hoạt động; lý do bắt buộc. Quy tắc cộng hạn giống hệt khi mua qua VNPay: còn hạn cùng gói thì cộng tiếp từ ngày hết hạn, khác gói hoặc đã hết hạn thì tính từ bây giờ. Mỗi lần cấp tạo một payment `Paid` 0 VND với mã `MANUAL-…` và ghi chú "Manual admin grant: <lý do>", nên hiện trong danh sách thanh toán nhưng không làm tăng doanh thu hay số payment đã trả trong báo cáo. Thu hồi featured kết thúc ngay (`FeaturedUntil = now`) và không hoàn tiền. Mọi thao tác ghi audit log vào công ty, user hoặc job tương ứng.
+
+**Danh mục:** Skill và category chỉ xóa được khi không còn dùng (skill: không resume/job nào; category: không job nào). Tên category là duy nhất, không phân biệt hoa thường. Seed lúc khởi động chỉ nạp catalog mặc định khi bảng còn rỗng, nên thay đổi của admin được giữ nguyên.
+
+**Thông báo hàng loạt:** Admin chọn đối tượng (tất cả ứng viên và nhà tuyển dụng, chỉ ứng viên, chỉ nhà tuyển dụng, hoặc thành viên Active của một công ty), nhập tiêu đề ≤ 200 và nội dung ≤ 2000 ký tự, xem trước số người nhận rồi xác nhận gửi. Chỉ tài khoản đang active nhận; admin không nhận vì không có inbox. Thông báo có Kind `Broadcast`, hiện trong `/notifications`, không thu hồi được. Audit log ghi đối tượng và số người nhận.

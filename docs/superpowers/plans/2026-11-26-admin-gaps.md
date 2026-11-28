@@ -152,7 +152,13 @@
 
 ---
 
-## Giai đoạn 3 — Danh mục và vận hành
+## Giai đoạn 3 — Danh mục và vận hành — ✅ Xong 2026-11-28 trên nhánh `phuong-admin`
+
+> - **A3.1** `/admin/skills` dùng service skill sẵn có (đã có audit); thêm `GetSkillCategoriesAsync` cho bộ lọc.
+> - **A3.2** `ICategoryAdminService` + `/admin/categories` + `api/admin/categories`. Tên trùng (không phân biệt hoa thường) → Conflict; xóa category còn job dùng → Conflict (mapping cascade nên phải chặn ở service).
+> - **A3.3** `IAdminBroadcastService` + `/admin/broadcast` + `api/admin/broadcasts`. "Tất cả" = mọi tài khoản active có role Candidate hoặc Employer (admin không có inbox). Công ty = membership Active, chưa bị deactivate. Chèn theo lô 500 trong một transaction.
+> - **Ngoài plan:** `DatabaseSeeder` trước đây chèn lại theo tên mọi category/skill catalog bị thiếu mỗi lần khởi động, làm xóa/đổi tên của admin tự hoàn tác. Giờ chỉ seed khi bảng rỗng; DB cũ sẽ không tự nhận catalog mới thêm trong code nữa (admin thêm qua UI).
+> - Test mới: `AdminCatalogAndBroadcastTests` (11 test). Toàn bộ 674 test pass. Chưa xem các trang mới trên trình duyệt.
 
 ### A3.1 Trang quản lý Skills `/admin/skills` (S)
 - Dùng service skill đã có (CRUD + test sẵn); chỉ làm UI: search, filter category, tạo/sửa/xóa, hiện lỗi khi skill đang được dùng.

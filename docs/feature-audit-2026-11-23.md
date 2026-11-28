@@ -54,15 +54,15 @@ Lưu ý: chưa chạy kiểm thử E2E trên trình duyệt. Kết luận dựa 
 | CÓ | Thống kê ứng tuyển theo tin, công ty, tháng | `/admin/reports`: đơn theo tháng, top 10 công ty và top 10 tin theo số đơn. |
 | KHÔNG | Xem hồ sơ ứng tuyển khi có tranh chấp | Không có màn hình admin xem application detail. |
 | KHÔNG | Xóa/Ẩn danh theo yêu cầu ứng viên | Không có chức năng xóa dữ liệu hoặc anonymize. |
-| KHÔNG | Quản lý Category của Job | Category chỉ được seed và đọc; không có CRUD admin. |
-| MỘT PHẦN | Quản lý Skills | Có CRUD API `AdminSkillsController` và test; không có trang admin UI. |
+| CÓ | Quản lý Category của Job | `/admin/categories` + `api/admin/categories`: thêm/sửa/xóa, tên duy nhất (không phân biệt hoa thường), chặn xóa khi còn job dùng; có audit log. |
+| CÓ | Quản lý Skills | `/admin/skills` trên service CRUD sẵn có: tìm, lọc category, thêm/sửa, chặn xóa khi skill còn được dùng; có audit log. |
 | CÓ | Quản lý gói dịch vụ (giá, số tin, thời hạn) | `/admin/plans`: sửa tên, giá, quota, thời hạn, thứ tự, mở/ngưng bán; Code/Audience cố định, FREE luôn miễn phí và mở bán, không xóa plan. Trang `/premium` đọc giá từ plan. |
 | CÓ | Gán gói/sửa hạn mức cho công ty hoặc ứng viên | Cấp plan từ trang chi tiết công ty, cấp Premium từ trang chi tiết user; dùng chung quy tắc cộng hạn với VNPay (`EntitlementGrants`), ghi payment 0 VND `MANUAL-…` + audit log. |
 | MỘT PHẦN | Danh sách thanh toán, đánh dấu đã trả/hoàn tiền | `/admin/payments` chỉ đọc, lọc trạng thái/mục đích/ngày/mã/email. Không đánh dấu đã trả hay hoàn tiền (ngoài scope; cần API refund VNPay). |
 | CÓ | Báo cáo doanh thu theo tháng | `/admin/reports`: doanh thu theo tháng và theo `PaymentPurpose` (chỉ Paid, theo `PaidAt`). |
 | CÓ | Dashboard | Thêm tổng đơn, đơn theo trạng thái, đơn 30 ngày, doanh thu và số payment Paid tháng này; link tới công ty Pending và Reports. |
 | CÓ | Nhật ký thao tác admin | `AdminAuditLog` + `/admin/audit-logs`, ghi cùng transaction với thao tác admin. |
-| KHÔNG | Gửi thông báo cho người dùng (tất cả/nhóm) | Chỉ có notification theo sự kiện application/interview. |
+| CÓ | Gửi thông báo cho người dùng (tất cả/nhóm) | `/admin/broadcast`: tất cả, ứng viên, nhà tuyển dụng hoặc thành viên một công ty; xem trước số người nhận, chỉ tài khoản active, chèn theo lô 500, Kind `Broadcast`, audit kèm số người nhận. |
 
 ### Bằng chứng chính
 
@@ -207,3 +207,4 @@ Cập nhật 2026-11-25: toàn bộ chức năng employer đã hoàn thiện. Ba
 - 2026-11-26 (nhánh `phuong-admin`, admin giai đoạn 0): 599 test pass. Chỉ cập nhật các dòng mục I liên quan giai đoạn 0; các dòng khác chưa đối chiếu lại với nhánh này.
 - 2026-11-26 (nhánh `phuong-admin`, admin giai đoạn 1): tìm/lọc tài khoản, trang chi tiết user, reset mật khẩu, trang chi tiết công ty, lọc tin, báo cáo + dashboard mở rộng; 627 test pass.
 - 2026-11-27 (nhánh `phuong-admin`, admin giai đoạn 2): danh sách thanh toán, sửa gói, cấp plan/featured/Premium thủ công; 657 test pass.
+- 2026-11-28 (nhánh `phuong-admin`, admin giai đoạn 3): trang Skills, CRUD Category, gửi thông báo hàng loạt; seeder chỉ nạp catalog vào bảng rỗng; 674 test pass.
