@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Xml.Linq;
 using hotjob.Controllers;
 using hotjob.Data;
 using hotjob.Models;
@@ -171,6 +172,22 @@ public sealed class NotificationApiTests
             .SingleAsync(row => row.Id == foreign.Id)).IsRead);
         Assert.False((await fx.Db.Notifications.AsNoTracking()
             .SingleAsync(row => row.Id == alert.Id)).IsRead);
+    }
+
+    [Fact]
+    public void NotifyXmlDocumentation_ContainsRetryWarning()
+    {
+        var xmlPath = Path.Combine(AppContext.BaseDirectory, "hotjob.xml");
+        Assert.True(File.Exists(xmlPath), $"Generated XML documentation is missing at {xmlPath}.");
+
+        var notifyMember = Assert.Single(XDocument.Load(xmlPath).Descendants("member")
+            .Where(member => (member.Attribute("name")?.Value ?? string.Empty)
+                .Contains("EmployerApplicationsController.Notify(", StringComparison.Ordinal)));
+
+        Assert.Contains(
+            "This endpoint is not retry-idempotent: automatic retries can duplicate the message.",
+            notifyMember.Value,
+            StringComparison.Ordinal);
     }
 
     [Fact]
