@@ -548,6 +548,134 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
+    public async Task FailedStatusSave_DoesNotLeakAddedRowsIntoRetry()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+        var fail = new FailFirstStatusInsertInterceptor();
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var service = Applicants(failingFx, new FakeTimeProvider(Clock), push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed }));
+
+        Assert.Empty(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(failingFx.Db.Notifications.AsNoTracking());
+
+        var retry = await service.UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Viewed, retry.Data!.CurrentStatus);
+        Assert.Single(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
+        Assert.Single(push.UserIds);
+    }
+
+    [Fact]
+    public async Task FailedClose_DoesNotDetachUnrelatedAddedRows()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+
+        var race = new WriteAfterSelectionInterceptor(connectionString)
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Viewed
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var unrelatedHistory = new ApplicationStatusHistory
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Pending,
+            ChangedByUserId = owner,
+            Notes = "Unrelated",
+            ChangedAt = Clock.UtcDateTime
+        };
+        var unrelatedNote = new Notification
+        {
+            UserId = candidateUserId,
+            Title = "Unrelated",
+            CreatedAt = Clock.UtcDateTime
+        };
+        racingFx.Db.ApplicationStatusHistories.Add(unrelatedHistory);
+        racingFx.Db.Notifications.Add(unrelatedNote);
+        Assert.Equal(EntityState.Added, racingFx.Db.Entry(unrelatedHistory).State);
+        Assert.Equal(EntityState.Added, racingFx.Db.Entry(unrelatedNote).State);
+
+        var service = Jobs(racingFx, new FakeTimeProvider(Clock), new RecordingBroadcaster());
+        race.Arm();
+        var lost = await service.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Equal(EntityState.Added, racingFx.Db.Entry(unrelatedHistory).State);
+        Assert.Equal(EntityState.Added, racingFx.Db.Entry(unrelatedNote).State);
+
+        await racingFx.Db.SaveChangesAsync();
+        Assert.Single(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+
+        var retry = await service.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(racingFx, appId));
+        Assert.Equal(2, await racingFx.Db.ApplicationStatusHistories.AsNoTracking().CountAsync());
+        Assert.Equal(2, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task CancelledStatusSave_DoesNotLeaveAddedRowsTracked()
+    {
+        var connectionString = NamedConnection();
+        using var cancel = new CancellationTokenSource();
+        var fail = new FailFirstStatusInsertInterceptor(cancel);
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+        await using var cancelFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var service = Applicants(cancelFx, new FakeTimeProvider(Clock), new RecordingBroadcaster());
+        fail.Arm();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed }, cancel.Token));
+
+        Assert.DoesNotContain(cancelFx.Db.ChangeTracker.Entries<ApplicationStatusHistory>(),
+            entry => entry.State == EntityState.Added);
+        Assert.DoesNotContain(cancelFx.Db.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added);
+        Assert.Empty(cancelFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(cancelFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Pending, await StatusOf(cancelFx, appId));
+    }
+
+    [Fact]
     public async Task DisabledCandidate_StatusStillChangesWithoutNotification()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
@@ -644,6 +772,37 @@ public sealed class ApplicationStatusNotificationTests
                             setters => setters.SetProperty(application => application.CurrentStatus, Status),
                             cancellationToken);
                 }
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Fails (or cancels on) the first status-history insert for one call.</summary>
+    private sealed class FailFirstStatusInsertInterceptor(CancellationTokenSource? cancel = null)
+        : DbCommandInterceptor
+    {
+        private int armed;
+
+        public void Arm() => Volatile.Write(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) == 1
+                && command.CommandText.Contains(
+                    "INSERT INTO \"ApplicationStatusHistories\"", StringComparison.OrdinalIgnoreCase))
+            {
+                Interlocked.Exchange(ref armed, 0);
+                if (cancel is not null)
+                {
+                    cancel.Cancel();
+                    throw new OperationCanceledException(cancel.Token);
+                }
+                throw new DbUpdateException("Status history insert failed.");
             }
 
             return result;

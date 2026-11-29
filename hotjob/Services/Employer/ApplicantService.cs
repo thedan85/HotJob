@@ -114,6 +114,9 @@ public sealed class ApplicantService(
             : $"Your application for \"{app.JobPosting.Title}\" is now {target}. {notes}");
         var now = clock.GetUtcNow().UtcDateTime;
         string? recipient = null;
+        ApplicationStatusHistory? addedHistory = null;
+        Notification? addedNotification = null;
+        var committed = false;
 
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
@@ -128,19 +131,20 @@ public sealed class ApplicantService(
                     $"Application changed from {expectedStatus} before the status update.");
             }
 
-            repo.AddHistory(new ApplicationStatusHistory
+            addedHistory = new ApplicationStatusHistory
             {
                 ApplicationId = app.Id,
                 Status = target,
                 ChangedByUserId = userId,
                 Notes = string.IsNullOrWhiteSpace(notes) ? null : notes,
                 ChangedAt = now
-            });
+            };
+            repo.AddHistory(addedHistory);
 
             // Generated messages go only to a still-active candidate account.
             if (await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
             {
-                repo.AddNotification(new Notification
+                addedNotification = new Notification
                 {
                     UserId = candidateUserId,
                     Title = title,
@@ -149,18 +153,32 @@ public sealed class ApplicantService(
                     RelatedJobPostingId = null,
                     IsRead = false,
                     CreatedAt = now
-                });
+                };
+                repo.AddNotification(addedNotification);
                 recipient = candidateUserId;
             }
 
             await repo.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
+            committed = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await tx.RollbackAsync(cancellationToken);
             logger.LogError(ex, "Update application {ApplicationId} status failed.", applicationId);
             throw;
+        }
+        finally
+        {
+            // Covers Conflict, save/commit failures and cancellation. Only this
+            // call's instances are detached; unrelated tracked work is untouched.
+            if (!committed)
+            {
+                if (addedHistory is not null)
+                    repo.DetachHistory(addedHistory);
+                if (addedNotification is not null)
+                    repo.DetachNotification(addedNotification);
+            }
         }
 
         // Persistence is confirmed; a canceled realtime push must not undo the write.

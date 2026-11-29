@@ -67,6 +67,12 @@ public interface IApplicantRepository
 
     void AddNotification(Notification notification);
 
+    /// <summary>Detaches only the exact entity instance added by the caller.</summary>
+    void DetachHistory(ApplicationStatusHistory history);
+
+    /// <summary>Detaches only the exact entity instance added by the caller.</summary>
+    void DetachNotification(Notification notification);
+
     void AddInterview(Interview interview);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);

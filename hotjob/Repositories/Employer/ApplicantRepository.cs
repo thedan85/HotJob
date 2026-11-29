@@ -198,6 +198,12 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
 
     public void AddNotification(Notification notification) => db.Notifications.Add(notification);
 
+    public void DetachHistory(ApplicationStatusHistory history) =>
+        db.Entry(history).State = EntityState.Detached;
+
+    public void DetachNotification(Notification notification) =>
+        db.Entry(notification).State = EntityState.Detached;
+
     public void AddInterview(Interview interview) => db.Interviews.Add(interview);
 
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>

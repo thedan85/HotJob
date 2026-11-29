@@ -215,7 +215,6 @@ public sealed class JobService(
         }
 
         var job = await dbContext.JobPostings
-            .Include(posting => posting.Applications).ThenInclude(application => application.Candidate)
             .FirstOrDefaultAsync(posting => posting.Id == id && posting.CompanyProfileId == employer.CompanyProfileId, cancellationToken);
         if (job is null)
         {
@@ -224,17 +223,17 @@ public sealed class JobService(
 
         if (job.Status == JobStatus.Draft)
         {
+            // Keep the previous delete graph: load applications before removal.
+            await dbContext.JobPostings
+                .Include(posting => posting.Applications).ThenInclude(application => application.Candidate)
+                .FirstOrDefaultAsync(
+                    posting => posting.Id == id && posting.CompanyProfileId == employer.CompanyProfileId,
+                    cancellationToken);
             dbContext.JobPostings.Remove(job);
             await dbContext.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Employer {EmployerId} deleted draft job {JobId}.", employer.Id, job.Id);
             return ServiceResult<JobDeleteResponse>.Ok(new JobDeleteResponse(id, Closed: false, JobStatus.Draft));
         }
-
-        // The Include above exists for the Draft delete path. Non-Draft close
-        // reads statuses fresh below; stale tracked applications could poison a
-        // later ATS call on this same context after a lost CAS.
-        foreach (var entry in dbContext.ChangeTracker.Entries<Application>().ToArray())
-            entry.State = EntityState.Detached;
 
         var originalStatus = job.Status;
         var companyProfileId = job.CompanyProfileId;
@@ -256,6 +255,8 @@ public sealed class JobService(
             })
             .ToListAsync(cancellationToken);
         var notifiedUserIds = new List<string>();
+        var addedHistories = new List<ApplicationStatusHistory>();
+        var addedNotifications = new List<Notification>();
 
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -284,10 +285,6 @@ public sealed class JobService(
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Rejected),
                         cancellationToken);
-                var tracked = dbContext.ChangeTracker.Entries<Application>()
-                    .FirstOrDefault(entry => entry.Entity.Id == application.Id);
-                if (tracked is not null)
-                    tracked.State = EntityState.Detached;
                 if (affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -295,19 +292,21 @@ public sealed class JobService(
                     return ConflictClose($"Application {application.Id}");
                 }
 
-                dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+                var history = new ApplicationStatusHistory
                 {
                     ApplicationId = application.Id,
                     Status = ApplicationStatus.Rejected,
                     ChangedByUserId = userId,
                     Notes = "Job closed",
                     ChangedAt = changedAt
-                });
+                };
+                dbContext.ApplicationStatusHistories.Add(history);
+                addedHistories.Add(history);
 
                 if (await dbContext.Users.AsNoTracking().AnyAsync(
                         user => user.Id == application.CandidateUserId && user.IsActive, cancellationToken))
                 {
-                    dbContext.Notifications.Add(new Notification
+                    var notification = new Notification
                     {
                         UserId = application.CandidateUserId,
                         Title = NotificationText.Title("Application Rejected"),
@@ -317,7 +316,9 @@ public sealed class JobService(
                         RelatedJobPostingId = null,
                         IsRead = false,
                         CreatedAt = changedAt
-                    });
+                    };
+                    dbContext.Notifications.Add(notification);
+                    addedNotifications.Add(notification);
                     notifiedUserIds.Add(application.CandidateUserId);
                 }
             }
@@ -346,14 +347,14 @@ public sealed class JobService(
         static ServiceResult<JobDeleteResponse> ConflictClose(string what) =>
             ServiceResult<JobDeleteResponse>.Fail(ServiceErrorType.Conflict, $"{what} changed during close.");
 
+        // Detach only this call's instances; unrelated Added rows in the shared
+        // scoped context must survive a failed close.
         void DetachPendingWrites()
         {
-            foreach (var entry in dbContext.ChangeTracker.Entries<ApplicationStatusHistory>()
-                         .Where(entry => entry.State == EntityState.Added).ToArray())
-                entry.State = EntityState.Detached;
-            foreach (var entry in dbContext.ChangeTracker.Entries<Notification>()
-                         .Where(entry => entry.State == EntityState.Added).ToArray())
-                entry.State = EntityState.Detached;
+            foreach (var history in addedHistories)
+                dbContext.Entry(history).State = EntityState.Detached;
+            foreach (var notification in addedNotifications)
+                dbContext.Entry(notification).State = EntityState.Detached;
         }
     }
 
