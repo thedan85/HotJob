@@ -257,6 +257,7 @@ public sealed class JobService(
         var notifiedUserIds = new List<string>();
         var addedHistories = new List<ApplicationStatusHistory>();
         var addedNotifications = new List<Notification>();
+        var committed = false;
 
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -285,10 +286,10 @@ public sealed class JobService(
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Rejected),
                         cancellationToken);
+                DetachTrackedApplication(application.Id);
                 if (affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
-                    DetachPendingWrites();
                     return ConflictClose($"Application {application.Id}");
                 }
 
@@ -325,13 +326,19 @@ public sealed class JobService(
 
             await dbContext.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
+            committed = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             await tx.RollbackAsync(cancellationToken);
-            DetachPendingWrites();
             logger.LogError(ex, "Closing job {JobId} failed.", id);
             throw;
+        }
+        finally
+        {
+            // Conflict paths, save/commit failures and cancellation all land here.
+            if (!committed)
+                DetachPendingWrites();
         }
 
         // Commit is confirmed; a failed realtime push must not report a failed close.
@@ -346,6 +353,34 @@ public sealed class JobService(
 
         static ServiceResult<JobDeleteResponse> ConflictClose(string what) =>
             ServiceResult<JobDeleteResponse>.Fail(ServiceErrorType.Conflict, $"{what} changed during close.");
+
+        void DetachTrackedApplication(int applicationId)
+        {
+            var addedHistoryEntities = dbContext.ChangeTracker.Entries<ApplicationStatusHistory>()
+                .Where(entry => entry.State == EntityState.Added)
+                .Select(entry => entry.Entity)
+                .ToList();
+            var addedNotificationEntities = dbContext.ChangeTracker.Entries<Notification>()
+                .Where(entry => entry.State == EntityState.Added)
+                .Select(entry => entry.Entity)
+                .ToList();
+
+            var tracked = dbContext.ChangeTracker.Entries<Application>()
+                .FirstOrDefault(entry => entry.Entity.Id == applicationId);
+            if (tracked is null)
+                return;
+
+            tracked.State = EntityState.Detached;
+
+            // Detaching a principal can cascade-detach Added dependents in this
+            // shared context. Put those exact instances back; never drop them.
+            foreach (var history in addedHistoryEntities)
+                if (dbContext.Entry(history).State == EntityState.Detached)
+                    dbContext.ApplicationStatusHistories.Add(history);
+            foreach (var notification in addedNotificationEntities)
+                if (dbContext.Entry(notification).State == EntityState.Detached)
+                    dbContext.Notifications.Add(notification);
+        }
 
         // Detach only this call's instances; unrelated Added rows in the shared
         // scoped context must survive a failed close.

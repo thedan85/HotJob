@@ -676,6 +676,83 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
+    public async Task CancelledClose_DoesNotLeaveAddedRowsTracked()
+    {
+        var connectionString = NamedConnection();
+        using var cancel = new CancellationTokenSource();
+        var fail = new FailFirstStatusInsertInterceptor(cancel);
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+        await using var cancelFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var service = Jobs(cancelFx, new FakeTimeProvider(Clock), new RecordingBroadcaster());
+        fail.Arm();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            service.DeleteOrCloseAsync(owner, job.Id, cancel.Token));
+
+        Assert.DoesNotContain(cancelFx.Db.ChangeTracker.Entries<ApplicationStatusHistory>(),
+            entry => entry.State == EntityState.Added);
+        Assert.DoesNotContain(cancelFx.Db.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added);
+        Assert.Empty(cancelFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(cancelFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(JobStatus.Published,
+            await cancelFx.Db.JobPostings.AsNoTracking().Where(row => row.Id == job.Id)
+                .Select(row => row.Status).SingleAsync());
+        Assert.Equal(ApplicationStatus.Pending, await StatusOf(cancelFx, appId));
+
+        var retry = await service.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Single(cancelFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(cancelFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(cancelFx, appId));
+    }
+
+    [Fact]
+    public async Task Close_DetachesPreTrackedApplication()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+        // Real circuits leave this entry tracked via InterviewService.GetOwnedForUpdateAsync.
+        var preTracked = Assert.Single(await fx.Db.Applications
+            .Where(application => application.Id == appId)
+            .ToListAsync());
+        Assert.Equal(ApplicationStatus.Pending, preTracked.CurrentStatus);
+        Assert.Contains(fx.Db.ChangeTracker.Entries<Application>(),
+            entry => entry.Entity.Id == appId);
+
+        var closed = await Jobs(fx, new FakeTimeProvider(Clock), new RecordingBroadcaster())
+            .DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(closed.Success, string.Join("; ", closed.Errors));
+        Assert.DoesNotContain(fx.Db.ChangeTracker.Entries<Application>(),
+            entry => entry.Entity.Id == appId);
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(fx, appId));
+
+        var followUp = await Applicants(fx, new FakeTimeProvider(Clock), new RecordingBroadcaster())
+            .UpdateStatusAsync(owner, appId,
+                new UpdateStatusRequest { Status = ApplicationStatus.Shortlisted });
+
+        Assert.False(followUp.Success);
+        Assert.Equal(ServiceErrorType.Conflict, followUp.ErrorType);
+        Assert.Contains("Rejected", Assert.Single(followUp.Errors));
+    }
+
+    [Fact]
     public async Task DisabledCandidate_StatusStillChangesWithoutNotification()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
