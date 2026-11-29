@@ -112,7 +112,9 @@ public sealed class AdminBroadcastUiTests
 
         Fill(ui, page, "Pending title", "Pending body");
         await ui.InvokeAsync(page, "ConfirmAsync");
-        Assert.Contains("Confirm broadcast", await ui.HtmlAsync());
+        var confirmation = await ui.HtmlAsync();
+        Assert.Contains("Confirm broadcast", confirmation);
+        ContainsIgnoreCase(confirmation, "recipients receive an in-app message");
         Assert.Empty(broadcasts.Calls);
 
         var first = ui.InvokeAsync(page, "SendAsync");
@@ -150,6 +152,8 @@ public sealed class AdminBroadcastUiTests
         var html = await ui.HtmlAsync();
         Assert.Contains("Delivery result unknown", html);
         ContainsIgnoreCase(html, "may already have been delivered");
+        Assert.Contains("role=\"status\" aria-live=\"polite\" aria-labelledby=\"ab-unknown-heading\"", html);
+        Assert.DoesNotContain("role=\"alert\"", html);
         Assert.DoesNotContain("id=\"ab-title\"", html);
         Assert.Single(broadcasts.Calls);
         var first = broadcasts.Calls[0];

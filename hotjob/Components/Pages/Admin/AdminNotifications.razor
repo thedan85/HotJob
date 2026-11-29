@@ -65,7 +65,7 @@
                         <dt>Title</dt><dd>@captured.Title</dd>
                         <dt>Content</dt><dd>@captured.Content</dd>
                     </dl>
-                    <p class="workspace-notice">This sends one message. Check the audience and text before you continue.</p>
+                    <p class="workspace-notice">Recipients receive an in-app message. Check the audience and text before you continue.</p>
                     <div class="workspace-actions">
                         <button class="workspace-btn workspace-btn-primary" type="button" @onclick="SendAsync" disabled="@ChoicesLocked">
                             @(Busy ? "Sending…" : "Send broadcast")
@@ -76,7 +76,7 @@
             }
             else if (phase == Phase.Unknown)
             {
-                <section class="workspace-card" role="alert" aria-labelledby="ab-unknown-heading" aria-busy="@(Busy ? "true" : "false")">
+                <section class="workspace-card" role="status" aria-live="polite" aria-labelledby="ab-unknown-heading" aria-busy="@(Busy ? "true" : "false")">
                     <h2 id="ab-unknown-heading">Delivery result unknown</h2>
                     <p>@statusMessage</p>
                     <p class="workspace-notice">Do not send again unless you intend a second message: this broadcast may already have been delivered.</p>
