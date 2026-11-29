@@ -13,6 +13,7 @@ using hotjob.Services.Common;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using hotjob.Tests.Support.ResumeParsing;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -272,17 +273,159 @@ public sealed class NotificationCircuitTests
     }
 
     [Fact]
+    public async Task LateUnauthorized_DoesNotSignOutNewIdentity()
+    {
+        var realtime = new BarricadedRealtime();
+        var auth = SignInAs("user-1");
+        var inbox = new ScriptedInbox
+        {
+            ByUser = user => user == "user-1"
+                ? ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Account is not active.")
+                : ServiceResult<int>.Ok(2)
+        };
+        await using var state = new NotificationCircuitState(
+            inbox, realtime, auth, new CircuitDbGate(), new ManualTimeProvider(Start));
+
+        realtime.ArmUnsubscribeBarrier();
+        var refresh = Task.Run(() => state.RefreshAsync());
+        await realtime.UnsubscribeStarted.Task.WaitAsync(Bounded);
+
+        var switchToB = Task.Run(() => auth.SignIn(Tokens("user-2")));
+        realtime.ReleaseUnsubscribe.TrySetResult();
+        await switchToB.WaitAsync(Bounded);
+        await refresh.WaitAsync(Bounded);
+
+        Assert.Equal("user-2", state.UserId);
+        Assert.Equal(["user-2"], realtime.LiveUsers);
+        var principal = await auth.GetAuthenticationStateAsync();
+        Assert.True(principal.User.Identity!.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task SubscriptionInstallation_IsDiscardedAfterDisposal()
+    {
+        var realtime = new BarricadedRealtime();
+        var auth = SignInAs("user-1");
+        var state = new NotificationCircuitState(
+            new ScriptedInbox(), realtime, auth, new CircuitDbGate(), new ManualTimeProvider(Start));
+
+        realtime.ArmSubscribeBarrier();
+        var switchTask = Task.Run(() => auth.SignIn(Tokens("user-2")));
+        await realtime.SubscribeStarted.Task.WaitAsync(Bounded);
+
+        await state.DisposeAsync();
+        realtime.ReleaseSubscribe.TrySetResult();
+        await switchTask.WaitAsync(Bounded);
+
+        Assert.Empty(realtime.LiveUsers);
+    }
+
+    [Fact]
+    public async Task SubscriptionInstallation_RejectsSupersededIdentity()
+    {
+        var realtime = new BarricadedRealtime();
+        var auth = SignInAs("user-1");
+        await using var state = new NotificationCircuitState(
+            new ScriptedInbox(), realtime, auth, new CircuitDbGate(), new ManualTimeProvider(Start));
+
+        realtime.ArmSubscribeBarrier();
+        var older = Task.Run(() => auth.SignIn(Tokens("user-2")));
+        await realtime.SubscribeStarted.Task.WaitAsync(Bounded);
+        realtime.DisarmSubscribeBarrier();
+        auth.SignIn(Tokens("user-3"));
+        realtime.ReleaseSubscribe.TrySetResult();
+        await older.WaitAsync(Bounded);
+
+        Assert.Equal("user-3", state.UserId);
+        Assert.Contains("user-3", realtime.LiveUsers);
+        Assert.DoesNotContain("user-2", realtime.LiveUsers);
+    }
+
+    [Fact]
+    public async Task ChangedCallbacks_StopAfterDisposalDuringDispatch()
+    {
+        var state = CreateState(new ScriptedInbox(_ => ServiceResult<int>.Ok(3)), out _);
+        var secondCalls = 0;
+        state.Changed += () => state.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        state.Changed += () => secondCalls++;
+
+        state.RequestRefresh();
+        await state.RefreshAsync().WaitAsync(Bounded);
+
+        Assert.Equal(0, secondCalls);
+    }
+
+    [Fact]
+    public async Task ChangedCallbacks_StopWhenDisposedBeforeDispatch()
+    {
+        var inbox = new ScriptedInbox(_ => ServiceResult<int>.Ok(4))
+        {
+            FirstCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            ReleaseFirstCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var state = CreateState(inbox, out _);
+        var callbacks = 0;
+        state.Changed += () => callbacks++;
+
+        var refresh = state.RefreshAsync();
+        await inbox.FirstCallStarted.Task.WaitAsync(Bounded);
+        await state.DisposeAsync();
+        inbox.ReleaseFirstCall!.TrySetResult();
+        await refresh.WaitAsync(Bounded);
+
+        Assert.Equal(0, callbacks);
+    }
+
+    [Fact]
+    public async Task ScopedRegistrations_ResolveStateAndBothCircuitHandlersFromOneScope()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton(fx.Services.GetRequiredService<IServiceScopeFactory>());
+        services.AddSingleton<INotificationRealtime, NotificationRealtime>();
+        services.AddSingleton<INotificationBroadcaster, NotificationBroadcaster>();
+        services.AddScoped<AuthSession>();
+        services.AddScoped<HotJobAuthStateProvider>();
+        services.AddScoped<AuthenticationStateProvider>(provider =>
+            provider.GetRequiredService<HotJobAuthStateProvider>());
+        services.AddScoped<CircuitDbGate>();
+        services.AddScoped<INotificationInboxService, NotificationInboxService>();
+        services.AddScoped<NotificationCircuitState>();
+        services.AddScoped<CircuitHandler, AccountStatusCircuitHandler>();
+        services.AddScoped<CircuitHandler, NotificationCircuitHandler>();
+
+        await using var provider = services.BuildServiceProvider();
+        await using var scope = provider.CreateAsyncScope();
+        var state = scope.ServiceProvider.GetRequiredService<NotificationCircuitState>();
+        var handlers = scope.ServiceProvider.GetServices<CircuitHandler>().ToArray();
+
+        Assert.NotNull(state);
+        Assert.Equal(2, handlers.Length);
+        Assert.Contains(handlers, handler => handler is AccountStatusCircuitHandler);
+        Assert.Contains(handlers, handler => handler is NotificationCircuitHandler);
+        Assert.Null(state.UserId);
+    }
+
+    [Fact]
     public async Task Broadcaster_DoesNotLogPayloads()
     {
         var logs = new RecordingLoggerProvider();
-        using var factory = LoggerFactory.Create(builder => builder.AddProvider(logs));
+        using var factory = LoggerFactory.Create(builder =>
+        {
+            builder.SetMinimumLevel(LogLevel.Debug);
+            builder.AddProvider(logs);
+        });
         var realtime = new CountingRealtime();
         var broadcaster = new NotificationBroadcaster(realtime, factory.CreateLogger<NotificationBroadcaster>());
         const string secretTitle = "Private: https://secret.example/interview/abcd";
 
         await broadcaster.NotifyAsync("user-1", secretTitle);
 
-        Assert.DoesNotContain(secretTitle, string.Join("\n", logs.Messages));
+        var messages = string.Join("\n", logs.Messages);
+        Assert.Contains("Invalidating notification inbox for user user-1.", messages);
+        Assert.DoesNotContain(secretTitle, messages);
         Assert.Single(realtime.UserIds);
         Assert.Equal("user-1", Assert.Single(realtime.UserIds));
     }
@@ -444,13 +587,14 @@ public sealed class NotificationCircuitTests
         public void Dispose() => state.Changed -= handler;
     }
 
-    private sealed class ScriptedInbox(Func<int, ServiceResult<int>>? script) : INotificationInboxService
+    private sealed class ScriptedInbox(Func<int, ServiceResult<int>>? script = null) : INotificationInboxService
     {
         private int calls;
 
         public int Calls => Volatile.Read(ref calls);
         public TaskCompletionSource? FirstCallStarted { get; init; }
         public TaskCompletionSource? ReleaseFirstCall { get; init; }
+        public Func<string?, ServiceResult<int>>? ByUser { get; init; }
 
         public async Task<ServiceResult<int>> UnreadCountAsync(
             string? userId, CancellationToken cancellationToken = default)
@@ -463,7 +607,9 @@ public sealed class NotificationCircuitTests
                     await ReleaseFirstCall.Task.WaitAsync(cancellationToken);
             }
 
-            return (script ?? (_ => ServiceResult<int>.Ok(7)))(call);
+            return ByUser is not null
+                ? ByUser(userId)
+                : (script ?? (_ => ServiceResult<int>.Ok(7)))(call);
         }
 
         public Task<ServiceResult<PagedResponse<NotificationDto>>> ListAsync(
@@ -504,6 +650,81 @@ public sealed class NotificationCircuitTests
     private sealed class NoopDisposable : IDisposable
     {
         public void Dispose() { }
+    }
+
+    private sealed class BarricadedRealtime : INotificationRealtime
+    {
+        private readonly object sync = new();
+        private readonly HashSet<string> live = new(StringComparer.Ordinal);
+        private bool armSubscribe;
+        private bool armUnsubscribe;
+
+        public TaskCompletionSource SubscribeStarted { get; private set; } = NewTcs();
+        public TaskCompletionSource ReleaseSubscribe { get; private set; } = NewTcs();
+        public TaskCompletionSource UnsubscribeStarted { get; } = NewTcs();
+        public TaskCompletionSource ReleaseUnsubscribe { get; } = NewTcs();
+
+        public string[] LiveUsers
+        {
+            get { lock (sync) return live.ToArray(); }
+        }
+
+        public void ArmSubscribeBarrier()
+        {
+            SubscribeStarted = NewTcs();
+            ReleaseSubscribe = NewTcs();
+            lock (sync) armSubscribe = true;
+        }
+
+        public void DisarmSubscribeBarrier()
+        {
+            lock (sync) armSubscribe = false;
+        }
+
+        public void ArmUnsubscribeBarrier()
+        {
+            lock (sync) armUnsubscribe = true;
+        }
+
+        public IDisposable Subscribe(string userId, Func<Task> callback)
+        {
+            bool block;
+            lock (sync)
+            {
+                live.Add(userId);
+                block = armSubscribe;
+                armSubscribe = false;
+            }
+
+            if (block)
+            {
+                SubscribeStarted.TrySetResult();
+                ReleaseSubscribe.Task.GetAwaiter().GetResult();
+            }
+
+            return new Entry(this, userId);
+        }
+
+        public Task PublishAsync(string userId, CancellationToken cancellationToken = default) =>
+            Task.CompletedTask;
+
+        private static TaskCompletionSource NewTcs() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private sealed class Entry(BarricadedRealtime owner, string userId) : IDisposable
+        {
+            public void Dispose()
+            {
+                lock (owner.sync) owner.live.Remove(userId);
+                bool block;
+                lock (owner.sync) block = owner.armUnsubscribe;
+                if (block)
+                {
+                    owner.UnsubscribeStarted.TrySetResult();
+                    owner.ReleaseUnsubscribe.Task.GetAwaiter().GetResult();
+                }
+            }
+        }
     }
 
     private sealed class HoldFirstReadInterceptor : DbCommandInterceptor

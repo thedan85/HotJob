@@ -224,7 +224,6 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             return;
         }
 
-        bool unauthorized = false;
         try
         {
             var result = await gate.RunAsync(
@@ -243,7 +242,10 @@ public sealed class NotificationCircuitState : IAsyncDisposable
                     isStale = false;
                     userId = null;
                     generation++;
-                    unauthorized = true;
+                    // Sign-out effects are part of the validated transition. A newer
+                    // identity cannot sign in until this section releases the lock.
+                    DisposeSubscription();
+                    authStateProvider.SignOut();
                 }
                 else
                 {
@@ -263,12 +265,6 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             {
                 if (!disposed && readGeneration == generation) isStale = true;
             }
-        }
-
-        if (unauthorized)
-        {
-            DisposeSubscription();
-            authStateProvider.SignOut();
         }
 
         RaiseChanged();
@@ -321,11 +317,13 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         var identity = principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
         if (string.IsNullOrWhiteSpace(identity)) identity = null;
 
+        long transitionGeneration;
         lock (sync)
         {
             if (disposed || string.Equals(userId, identity, StringComparison.Ordinal)) return;
             userId = identity;
             generation++;
+            transitionGeneration = generation;
             unreadCount = 0;
             isStale = false;
             if (refresh)
@@ -335,7 +333,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             }
         }
 
-        ReplaceSubscription(identity);
+        ReplaceSubscription(identity, transitionGeneration);
         RaiseChanged();
         if (refresh) Schedule();
     }
@@ -346,22 +344,38 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         return Task.CompletedTask;
     }
 
-    private void ReplaceSubscription(string? user)
+    private void ReplaceSubscription(string? user, long expectedGeneration)
     {
         IDisposable? next = null;
-        bool subscribe = user is not null;
-        lock (sync) subscribe &= !disposed;
-        if (subscribe) next = realtime.Subscribe(user!, OnSignal);
-
-        IDisposable? previous;
         lock (sync)
         {
-            previous = subscription;
-            subscription = next;
+            if (!CanInstall(user, expectedGeneration)) return;
         }
 
+        if (user is not null)
+            next = realtime.Subscribe(user, OnSignal);
+
+        bool accepted;
+        IDisposable? previous = null;
+        lock (sync)
+        {
+            accepted = CanInstall(user, expectedGeneration);
+            if (accepted)
+            {
+                previous = subscription;
+                subscription = next;
+                next = null;
+            }
+        }
+
+        next?.Dispose();
         previous?.Dispose();
     }
+
+    // Called under sync; validation and installation share one serialized transition.
+    private bool CanInstall(string? user, long expectedGeneration) =>
+        !disposed && generation == expectedGeneration
+        && string.Equals(userId, user, StringComparison.Ordinal);
 
     private void DisposeSubscription()
     {
@@ -382,13 +396,23 @@ public sealed class NotificationCircuitState : IAsyncDisposable
 
     private void RaiseChanged()
     {
-        var handlers = Changed;
-        if (handlers is null) return;
-        foreach (var handler in handlers.GetInvocationList())
+        Action[] handlers;
+        lock (sync)
         {
+            if (disposed) return;
+            handlers = Changed?.GetInvocationList().Cast<Action>().ToArray() ?? [];
+        }
+
+        foreach (var handler in handlers)
+        {
+            lock (sync)
+            {
+                if (disposed) return;
+            }
+
             try
             {
-                ((Action)handler)();
+                handler();
             }
             catch (Exception exception)
             {
