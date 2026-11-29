@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -7,19 +8,24 @@ using System.Text.Json;
 using System.Xml.Linq;
 using hotjob.Controllers;
 using hotjob.Data;
+using hotjob.DTOs.Notifications;
 using hotjob.Models;
+using hotjob.Models.Admin;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Repositories.Employer;
+using hotjob.Services.Admin;
 using hotjob.Services.Common;
 using hotjob.Services.Employer;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -280,6 +286,298 @@ public sealed class NotificationApiTests
         Assert.Equal(2, await fx.Db.Notifications.CountAsync());
     }
 
+    [Fact]
+    public async Task BroadcastRoute_RequiresAdminAndReturnsRawResult()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await fx.SeedUserAsync(
+            $"broadcast-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        var candidate = await fx.SeedUserAsync(
+            $"broadcast-candidate-{Guid.NewGuid():N}@example.com", role: AppRoles.Candidate);
+        await using var app = await CreateAppAsync(fx);
+
+        using (var anonymous = CreateClient(app))
+        using (var response = await PostBroadcastAsync(
+                   anonymous, BroadcastBody(Guid.NewGuid())))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        using (var nonAdmin = CreateClient(app, candidate.Id, AppRoles.Candidate, candidate.Email))
+        using (var response = await PostBroadcastAsync(
+                   nonAdmin, BroadcastBody(Guid.NewGuid())))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        using var adminClient = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
+        using var ok = await PostBroadcastAsync(adminClient, BroadcastBody(Guid.NewGuid()));
+        await AssertBroadcastResultAsync(ok);
+    }
+
+    [Fact]
+    public async Task DerivedRoute_DoesNotExposeInheritedAlias()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await fx.SeedUserAsync(
+            $"route-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        await using var app = await CreateAppAsync(fx);
+        using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
+
+        using (var alias = await client.PostAsync(
+                   "/api/admin/AdminNotifications/broadcasts",
+                   JsonContent.Create(BroadcastBody(Guid.NewGuid()))))
+        {
+            Assert.Equal(HttpStatusCode.NotFound, alias.StatusCode);
+        }
+
+        using var routed = await PostBroadcastAsync(client, BroadcastBody(Guid.NewGuid()));
+        await AssertBroadcastResultAsync(routed);
+    }
+
+    [Fact]
+    public async Task BroadcastRoute_UsesServerActorAndReplayContract()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await fx.SeedUserAsync(
+            $"actor-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        var forged = await fx.SeedUserAsync(
+            $"forged-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        var candidate = await fx.SeedUserAsync(
+            $"target-candidate-{Guid.NewGuid():N}@example.com", role: AppRoles.Candidate);
+        await using var app = await CreateAppAsync(fx);
+        using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
+        var requestId = Guid.NewGuid();
+
+        var forgedBody = new
+        {
+            requestId,
+            audience = "Candidate",
+            title = "Server actor",
+            content = "Hello",
+            adminUserId = forged.Id,
+            actorId = forged.Id,
+            adminEmail = forged.Email,
+            recipientUserIds = new[] { forged.Id }
+        };
+        string original;
+        using (var first = await PostBroadcastAsync(client, forgedBody))
+        {
+            await AssertBroadcastResultAsync(first);
+            original = await first.Content.ReadAsStringAsync();
+        }
+
+        using (var replay = await PostBroadcastAsync(client, forgedBody))
+        {
+            await AssertSameBroadcastResultAsync(replay, original);
+        }
+
+        using (var changed = await PostBroadcastAsync(client, new
+               {
+                   requestId,
+                   audience = "All",
+                   title = "Server actor",
+                   content = "Hello"
+               }))
+        {
+            var text = await changed.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.Conflict, changed.StatusCode);
+            using var body = JsonDocument.Parse(text);
+            Assert.Equal(JsonValueKind.Array, body.RootElement.ValueKind);
+            Assert.Contains("different broadcast", text, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var submission = Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        Assert.Equal(admin.Id, submission.AdminUserId);
+        Assert.Equal("Candidate", submission.Audience);
+        Assert.Equal(1, submission.RecipientCount);
+        var notifications = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Single(notifications);
+        Assert.Equal(candidate.Id, notifications[0].UserId);
+        var audit = Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+        Assert.Equal(admin.Id, audit.AdminUserId);
+        Assert.Equal(admin.Email, audit.AdminEmail);
+        Assert.Equal(AuditActions.NotificationBroadcast, audit.Action);
+    }
+
+    [Theory]
+    [InlineData("empty-key")]
+    [InlineData("missing-audience")]
+    [InlineData("bad-audience")]
+    [InlineData("missing-title")]
+    [InlineData("long-title")]
+    [InlineData("missing-content")]
+    [InlineData("long-content")]
+    public async Task BroadcastRoute_ValidatesBody(string scenario)
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await fx.SeedUserAsync(
+            $"validation-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        await using var app = await CreateAppAsync(fx);
+        using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
+        var body = new Dictionary<string, object?>
+        {
+            ["requestId"] = scenario == "empty-key" ? Guid.Empty : Guid.NewGuid(),
+            ["audience"] = scenario switch
+            {
+                "missing-audience" => null,
+                "bad-audience" => "Everyone",
+                _ => "All"
+            },
+            ["title"] = scenario switch
+            {
+                "missing-title" => null,
+                "long-title" => new string('a', 201),
+                _ => "Title"
+            },
+            ["content"] = scenario switch
+            {
+                "missing-content" => null,
+                "long-content" => new string('c', 2001),
+                _ => "Content"
+            }
+        };
+
+        using var response = await PostBroadcastAsync(client, body);
+        await AssertErrorArrayAsync(response, HttpStatusCode.BadRequest);
+        Assert.Empty(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task BroadcastRoute_PaddedLimitsAgreeWithDirectService()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await fx.SeedUserAsync(
+            $"padded-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        await using var app = await CreateAppAsync(fx);
+        using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
+        var paddedTitle = " " + new string('a', 200) + " ";
+        var paddedContent = " " + new string('b', 2000) + " ";
+        var requestId = Guid.NewGuid();
+
+        string routedResult;
+        using (var response = await PostBroadcastAsync(
+                   client, BroadcastBody(requestId, title: paddedTitle, content: paddedContent)))
+        {
+            await AssertBroadcastResultAsync(response);
+            routedResult = await response.Content.ReadAsStringAsync();
+        }
+
+        var routed = Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        Assert.Equal(new string('a', 200), routed.Title);
+        Assert.Equal(new string('b', 2000), routed.Content);
+
+        // Direct service path uses the same named database and the fixture's own actor identity.
+        fx.SignInAdmin(admin.Id, admin.Email!);
+        var service = BroadcastTestSupport.Service(fx, new RecordingBroadcaster());
+        var direct = await service.SendAsync(new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = "All",
+            Title = paddedTitle,
+            Content = paddedContent
+        });
+        Assert.True(direct.Success, string.Join("; ", direct.Errors));
+        var submissions = await fx.Db.NotificationBroadcasts.AsNoTracking()
+            .OrderBy(row => row.Id).ToListAsync();
+        Assert.Equal(2, submissions.Count);
+        Assert.All(submissions, row =>
+        {
+            Assert.Equal(new string('a', 200), row.Title);
+            Assert.Equal(new string('b', 2000), row.Content);
+        });
+
+        using (var response = await PostBroadcastAsync(
+                   client, BroadcastBody(Guid.NewGuid(), title: new string('a', 201))))
+        {
+            await AssertErrorArrayAsync(response, HttpStatusCode.BadRequest);
+        }
+        var longTitle = await service.SendAsync(new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = "All",
+            Title = new string('a', 201),
+            Content = "Content"
+        });
+        Assert.Equal(ServiceErrorType.Validation, longTitle.ErrorType);
+
+        using (var response = await PostBroadcastAsync(
+                   client, BroadcastBody(Guid.NewGuid(), content: new string('c', 2001))))
+        {
+            await AssertErrorArrayAsync(response, HttpStatusCode.BadRequest);
+        }
+        var longContent = await service.SendAsync(new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = "All",
+            Title = "Title",
+            Content = new string('c', 2001)
+        });
+        Assert.Equal(ServiceErrorType.Validation, longContent.ErrorType);
+        Assert.Equal(2, await fx.Db.NotificationBroadcasts.CountAsync());
+
+        using var retry = await PostBroadcastAsync(client, new
+        {
+            requestId = requestId,
+            audience = "All",
+            title = "\t" + new string('a', 200) + "  ",
+            content = new string('b', 2000) + " "
+        });
+        await AssertSameBroadcastResultAsync(retry, routedResult);
+        Assert.Equal(2, await fx.Db.NotificationBroadcasts.CountAsync());
+    }
+
+    private const string BroadcastPath = "/api/admin/notifications/broadcasts";
+
+    private static object BroadcastBody(
+        Guid requestId,
+        string? audience = "All",
+        string? title = "Team update",
+        string? content = "Hello everyone") =>
+        new { requestId, audience, title, content };
+
+    private static Task<HttpResponseMessage> PostBroadcastAsync(HttpClient client, object body) =>
+        client.PostAsync(BroadcastPath, JsonContent.Create(body));
+
+    private static async Task AssertBroadcastResultAsync(HttpResponseMessage response)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = await ReadBodyAsync(response);
+        var root = body.RootElement;
+        Assert.Equal(JsonValueKind.Object, root.ValueKind);
+        Assert.True(root.GetProperty("broadcastId").GetInt32() > 0);
+        Assert.True(root.GetProperty("recipientCount").GetInt32() > 0);
+        Assert.NotEqual(default(DateTime), root.GetProperty("createdAt").GetDateTime());
+        Assert.False(root.TryGetProperty("success", out _));
+        Assert.False(root.TryGetProperty("data", out _));
+    }
+
+    private static async Task AssertSameBroadcastResultAsync(
+        HttpResponseMessage response, string expectedJson)
+    {
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var expected = JsonDocument.Parse(expectedJson);
+        using var actual = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var before = expected.RootElement;
+        var after = actual.RootElement;
+        Assert.Equal(before.GetProperty("broadcastId").GetInt32(), after.GetProperty("broadcastId").GetInt32());
+        Assert.Equal(
+            before.GetProperty("recipientCount").GetInt32(),
+            after.GetProperty("recipientCount").GetInt32());
+        Assert.Equal(before.GetProperty("createdAt").GetDateTime(), after.GetProperty("createdAt").GetDateTime());
+    }
+
+    private static async Task AssertErrorArrayAsync(
+        HttpResponseMessage response, HttpStatusCode status)
+    {
+        Assert.Equal(status, response.StatusCode);
+        using var body = await ReadBodyAsync(response);
+        Assert.Equal(JsonValueKind.Array, body.RootElement.ValueKind);
+        Assert.NotEmpty(body.RootElement.EnumerateArray());
+    }
+
     private static Task<HttpResponseMessage> PostNotifyAsync(
         HttpClient client, int applicationId, string title, string? content)
     {
@@ -299,10 +597,34 @@ public sealed class NotificationApiTests
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddControllers()
-            .AddApplicationPart(typeof(ApiControllerBase).Assembly);
+            .AddApplicationPart(typeof(ApiControllerBase).Assembly)
+            .ConfigureApiBehaviorOptions(options =>
+            {
+                // Mirror Program.cs so automatic validation errors stay plain arrays.
+                options.InvalidModelStateResponseFactory = context =>
+                    new BadRequestObjectResult(context.ModelState.Values
+                        .SelectMany(entry => entry.Errors)
+                        .Select(error => string.IsNullOrWhiteSpace(error.ErrorMessage)
+                            ? "The request is invalid."
+                            : error.ErrorMessage)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray());
+            });
         builder.Services.AddAuthentication("Bearer")
             .AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>("Bearer", _ => { });
         builder.Services.AddAuthorization();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton<AuthenticationStateProvider>(
+            new TestFixture.TestAuthenticationStateProvider());
+        builder.Services.AddSingleton<ApplicationDbContext>(fx.Db);
+        builder.Services.AddScoped<IAdminAuditService, AdminAuditService>();
+        builder.Services.AddSingleton<INotificationBroadcaster>(new RecordingBroadcaster());
+        builder.Services.AddScoped<IAdminBroadcastService>(services => new AdminBroadcastService(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            services.GetRequiredService<IAdminAuditService>(),
+            TimeProvider.System,
+            services.GetRequiredService<INotificationBroadcaster>(),
+            services.GetRequiredService<ILogger<AdminBroadcastService>>()));
         builder.Services.AddSingleton<INotificationInboxService>(
             new NotificationInboxService(
                 fx.Services.GetRequiredService<IServiceScopeFactory>(),
@@ -323,7 +645,11 @@ public sealed class NotificationApiTests
         return app;
     }
 
-    private static HttpClient CreateClient(WebApplication app, string? userId = null, string? roles = null)
+    private static HttpClient CreateClient(
+        WebApplication app,
+        string? userId = null,
+        string? roles = null,
+        string? email = null)
     {
         var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         if (userId is null)
@@ -333,6 +659,8 @@ public sealed class NotificationApiTests
         client.DefaultRequestHeaders.Add("X-Test-User-Id", userId);
         if (roles is not null)
             client.DefaultRequestHeaders.Add("X-Test-Roles", roles);
+        if (email is not null)
+            client.DefaultRequestHeaders.Add("X-Test-Email", email);
         return client;
     }
 
@@ -368,6 +696,9 @@ public sealed class NotificationApiTests
                 claims.AddRange(roles.Split(',', StringSplitOptions.RemoveEmptyEntries)
                     .Select(role => new Claim(ClaimTypes.Role, role.Trim())));
             }
+            var email = Request.Headers["X-Test-Email"].FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(email))
+                claims.Add(new Claim(ClaimTypes.Email, email));
 
             var identity = new ClaimsIdentity(claims, Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(
