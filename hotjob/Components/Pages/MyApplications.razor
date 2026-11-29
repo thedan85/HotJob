@@ -1,16 +1,19 @@
 @page "/my-applications"
 @implements IDisposable
 @rendermode InteractiveServer
+@using System.Globalization
 @using System.Security.Claims
 @using hotjob.DTOs.Candidate
 @using hotjob.Models.Application
 @using hotjob.Services.Candidate
 @using hotjob.Services.Common
+@using hotjob.Services.Notifications
 @inject ICandidateService CandidateService
 @inject NotificationFeed NotificationFeed
 @inject CircuitDbGate CircuitDbGate
 @inject IApplicationService ApplicationService
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject NotificationCircuitState CircuitState
 @inject AuthSession AuthSession
 
 <PageTitle>My applications | HotJob</PageTitle>
@@ -180,7 +183,7 @@
                                                 {
                                                     <li class="ma-interview">
                                                         <span class="ma-interview-date">
-                                                            @interview.InterviewDate.ToString("ddd dd MMM, HH:mm")
+                                                            @UtcLabel(interview.InterviewDate, "ddd dd MMM, HH:mm 'UTC'")
                                                         </span>
                                                         <span class="ma-interview-detail">
                                                             @(interview.InterviewType?.ToString() ?? "Interview")
@@ -288,7 +291,15 @@
                                 </div>
                             </div>
 
-                            @if (notifications.Count == 0)
+                            @if (!string.IsNullOrWhiteSpace(messagesError))
+                            {
+                                <div class="workspace-alert" role="status">@messagesError
+                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
+                                            @onclick="() => LoadNotificationsAsync()">Retry</button>
+                                </div>
+                            }
+
+                            @if (notifications.Count == 0 && string.IsNullOrWhiteSpace(messagesError))
                             {
                                 <div class="workspace-empty">
                                     <span class="workspace-empty-icon" aria-hidden="true">
@@ -301,7 +312,7 @@
                             else
                             {
                                 <ul class="ma-notes">
-                                    @foreach (var note in notifications.OrderBy(n => n.IsRead).ThenByDescending(n => n.CreatedAt))
+                                    @foreach (var note in notifications)
                                     {
                                         <li class="ma-note @(note.IsRead ? string.Empty : "is-unread")">
                                             <div class="ma-note-head">
@@ -316,7 +327,7 @@
                                                         <span class="visually-hidden">(unread)</span>
                                                     }
                                                 </strong>
-                                                <time datetime="@note.CreatedAt.ToString("O")">@note.CreatedAt.ToString("dd MMM")</time>
+                                                <time datetime="@UtcMachine(note.CreatedAt)">@UtcLabel(note.CreatedAt)</time>
                                             </div>
                                             @if (!string.IsNullOrWhiteSpace(note.Content))
                                             {
@@ -363,6 +374,10 @@
     private MyApplicationsPageDto pageResult = new();
     private List<MyNotificationDto> notifications = new();
     private CancellationTokenSource? searchDelay;
+    private string? messagesError;
+    private long circuitGeneration;
+    private int notesVersion;
+    private bool disposed;
 
     private int unreadCount;
     private int TotalApplications => pageResult.TotalApplications;
@@ -382,10 +397,27 @@
     protected override async Task OnInitializedAsync()
     {
         AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        circuitGeneration = CircuitState.Generation;
+        CircuitState.Changed += OnCircuitChanged;
         if (AuthSession.IsAuthenticated)
         {
             await LoadAsync();
         }
+    }
+
+    // Only the message rail refreshes on an inbox invalidation. The ATS page keeps
+    // its filters, page number, and focused control.
+    private void OnCircuitChanged()
+    {
+        if (disposed) return;
+        var expected = CircuitState.Generation;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed || expected != CircuitState.Generation) return;
+            circuitGeneration = expected;
+            await LoadNotificationsAsync();
+            StateHasChanged();
+        });
     }
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
@@ -403,7 +435,10 @@
 
     public void Dispose()
     {
+        disposed = true;
+        notesVersion++;
         AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        CircuitState.Changed -= OnCircuitChanged;
         searchDelay?.Cancel();
         searchDelay?.Dispose();
     }
@@ -507,20 +542,43 @@
 
     private async Task LoadNotificationsAsync()
     {
-        var userId = await GetUserIdAsync();
-        var notes = await NotificationFeed.ListAsync(userId, 1, 20);
-        if (notes.Success && notes.Data is not null)
+        var version = ++notesVersion;
+        var expected = circuitGeneration;
+        try
         {
-            notifications = notes.Data.Items.ToList();
-            var unread = await NotificationFeed.UnreadCountAsync(userId);
-            if (unread.Success)
+            var userId = CircuitState.UserId;
+            if (string.IsNullOrWhiteSpace(userId))
             {
-                unreadCount = unread.Data;
+                notifications.Clear();
+                unreadCount = 0;
+                messagesError = null;
+                return;
             }
+
+            var notes = await NotificationFeed.ListAsync(userId, 1, 20);
+            if (disposed || version != notesVersion || expected != CircuitState.Generation) return;
+            if (!notes.Success || notes.Data is null)
+            {
+                if (notes.ErrorType == ServiceErrorType.Unauthorized)
+                {
+                    notifications.Clear();
+                    unreadCount = 0;
+                    messagesError = null;
+                    return;
+                }
+                // Keep the last good rows visible; the next invalidation retries.
+                messagesError = "Messages may be out of date. Retry or wait for the next refresh.";
+                return;
+            }
+
+            notifications = notes.Data.Items.ToList();
+            unreadCount = CircuitState.UnreadCount;
+            messagesError = null;
         }
-        else
+        catch (Exception)
         {
-            actionError = notes.Errors.FirstOrDefault() ?? "We could not load your messages.";
+            if (disposed || version != notesVersion || expected != CircuitState.Generation) return;
+            messagesError = "Messages may be out of date. Retry or wait for the next refresh.";
         }
     }
 
@@ -569,16 +627,17 @@
         markingId = notificationId;
         try
         {
-            var notificationUserId = await GetUserIdAsync();
-            var result = await NotificationFeed.MarkReadAsync(notificationUserId, notificationId);
-            if (result.Success && result.Data is not null)
+            var userId = CircuitState.UserId;
+            if (string.IsNullOrWhiteSpace(userId))
             {
-                var index = notifications.FindIndex(note => note.Id == notificationId);
-                if (index >= 0)
-                {
-                    notifications[index] = result.Data;
-                    unreadCount = Math.Max(0, unreadCount - 1);
-                }
+                return;
+            }
+
+            var result = await NotificationFeed.MarkReadAsync(userId, notificationId);
+            if (result.Success)
+            {
+                CircuitState.RequestRefresh();
+                await LoadNotificationsAsync();
                 actionMessage = "Notification marked read.";
             }
             else
@@ -618,5 +677,13 @@
             withdrawingId = null;
         }
     }
+
+    private static string UtcLabel(DateTime value, string format = "dd MMM yyyy, HH:mm 'UTC'") =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc).ToUniversalTime()
+            .ToString(format, CultureInfo.InvariantCulture);
+
+    private static string UtcMachine(DateTime value) =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc).ToUniversalTime()
+            .ToString("O", CultureInfo.InvariantCulture);
 
 }

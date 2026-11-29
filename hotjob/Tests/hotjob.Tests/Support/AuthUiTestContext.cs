@@ -25,6 +25,11 @@ internal sealed class AuthUiOptions
     public string[]? Roles { get; set; }
     public string Uri { get; set; } = "http://localhost/";
     public AuthJavaScript? JavaScript { get; set; }
+    public string? UserId { get; set; }
+    public TestFixture? Fixture { get; set; }
+    public INotificationRealtime? NotificationRealtime { get; set; }
+    public INotificationBroadcaster? NotificationBroadcaster { get; set; }
+    public INotificationInboxService? Inbox { get; set; }
 }
 
 /// <summary>
@@ -40,11 +45,12 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     private readonly AuthNavigation navigation;
     private readonly AuthSession session;
     private readonly TestFixture fixture;
+    private readonly bool ownsFixture;
     private HtmlRootComponent? root;
 
     private AuthUiTestContext(ServiceProvider services, AuthUiRenderer renderer,
         CapturingActivator activator, AuthNavigation navigation, AuthSession session,
-        AuthJavaScript javaScript, TestFixture fixture)
+        AuthJavaScript javaScript, TestFixture fixture, bool ownsFixture)
     {
         this.services = services;
         this.renderer = renderer;
@@ -52,6 +58,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         this.navigation = navigation;
         this.session = session;
         this.fixture = fixture;
+        this.ownsFixture = ownsFixture;
         JavaScript = javaScript;
     }
 
@@ -60,19 +67,23 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     public AuthJavaScript JavaScript { get; }
     public TestFixture Fixture => fixture;
     public HotJobAuthStateProvider Provider => services.GetRequiredService<HotJobAuthStateProvider>();
+    public NotificationCircuitState State => services.GetRequiredService<NotificationCircuitState>();
+    public NotificationFeed Feed => services.GetRequiredService<NotificationFeed>();
+    public INotificationRealtime Realtime => services.GetRequiredService<INotificationRealtime>();
     public IReadOnlyList<IComponent> Components => activator.Components;
     public Dispatcher Dispatcher => renderer.Dispatcher;
 
     public static async Task<AuthUiTestContext> CreateAsync(AuthUiOptions? options = null)
     {
         options ??= new AuthUiOptions();
-        var fixture = await TestFixture.CreateAsync(
+        var ownsFixture = options.Fixture is null;
+        var fixture = options.Fixture ?? await TestFixture.CreateAsync(
             sqliteConnectionString: $"Data Source=auth-ui-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
         var session = new AuthSession();
         if (options.Roles is { Length: > 0 })
         {
             session.SetTokens(new AuthTokens("access", DateTime.UtcNow.AddHours(1), string.Empty,
-                DateTime.UtcNow, "user-1", "auth@example.test", options.Roles));
+                DateTime.UtcNow, options.UserId ?? "user-1", "auth@example.test", options.Roles));
         }
 
         var javaScript = options.JavaScript ?? new AuthJavaScript();
@@ -89,17 +100,22 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddSingleton<NavigationManager>(navigation);
         collection.AddSingleton<IJSRuntime>(javaScript);
         collection.AddSingleton<IComponentActivator>(activator);
-        var inbox = new NotificationInboxService(
+        var realtime = options.NotificationRealtime ?? new NotificationRealtime(
+            NullLogger<NotificationRealtime>.Instance);
+        var inbox = options.Inbox ?? new NotificationInboxService(
             fixture.Services.GetRequiredService<IServiceScopeFactory>(),
-            new RecordingBroadcaster());
+            options.NotificationBroadcaster ?? new RecordingBroadcaster());
+        var gate = new CircuitDbGate();
         collection.AddSingleton<INotificationInboxService>(inbox);
-        collection.AddSingleton(new NotificationFeed(inbox, new CircuitDbGate()));
-        collection.AddSingleton<INotificationRealtime>(
-            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance));
+        collection.AddSingleton(gate);
+        collection.AddSingleton(new NotificationFeed(inbox, gate));
+        collection.AddSingleton<INotificationRealtime>(realtime);
+        collection.AddSingleton(TimeProvider.System);
+        collection.AddScoped<NotificationCircuitState>();
         collection.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         var services = collection.BuildServiceProvider();
         var renderer = new AuthUiRenderer(services, services.GetRequiredService<ILoggerFactory>());
-        return new(services, renderer, activator, navigation, session, javaScript, fixture);
+        return new(services, renderer, activator, navigation, session, javaScript, fixture, ownsFixture);
     }
 
     public async Task RenderAsync(Type componentType, ParameterView? parameters = null)
@@ -148,7 +164,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     {
         await ((IAsyncDisposable)renderer).DisposeAsync();
         await services.DisposeAsync();
-        await fixture.DisposeAsync();
+        if (ownsFixture) await fixture.DisposeAsync();
     }
 
     private sealed class CapturingActivator : IComponentActivator

@@ -83,6 +83,53 @@ public sealed class MyApplicationsPageTests
         Assert.DoesNotContain("Page 1 of", html);
     }
 
+    [Fact]
+    public async Task MyApplications_InterviewTimeIsUtc()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            interviewAt: new DateTime(2026, 12, 1, 10, 30, 0, DateTimeKind.Utc));
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("Tue 01 Dec, 10:30 UTC", html);
+    }
+
+    [Fact]
+    public async Task Messages_RenderServiceOrderAndUtc()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1, seedInbox: true);
+
+        var html = await ui.HtmlAsync();
+
+        Assert.True(html.IndexOf("Newer read", StringComparison.Ordinal)
+            < html.IndexOf("Older unread", StringComparison.Ordinal));
+        Assert.Contains("28 Nov 2026, 09:30 UTC", html);
+        Assert.Contains("datetime=\"2026-11-28T09:30:00.0000000Z\"", html);
+    }
+
+    [Fact]
+    public async Task Messages_RefreshKeepsApplicationPage()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 25, seedInbox: true);
+        await ui.InvokeAsync("ChangePageAsync", 2);
+        Assert.Contains("Page 2 of 3", await ui.HtmlAsync());
+
+        var user = ui.Fixture.Db.Users.Single(person => person.Email == "page@example.com");
+        ui.Fixture.Db.Notifications.Add(new Notification
+        {
+            UserId = user.Id,
+            Title = "Late message",
+            CreatedAt = new DateTime(2026, 11, 28, 11, 0, 0, DateTimeKind.Utc)
+        });
+        await ui.Fixture.Db.SaveChangesAsync();
+        await ui.RefreshCircuitAsync();
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("Page 2 of 3", html);
+        Assert.Contains("Late message", html);
+    }
+
     private sealed class MyApplicationsPage(
         TestFixture fixture,
         ServiceProvider services,
@@ -92,9 +139,12 @@ public sealed class MyApplicationsPageTests
         int[] applicationIds) : IAsyncDisposable
     {
         public int[] ApplicationIds => applicationIds;
+        public TestFixture Fixture => fixture;
+        public NotificationCircuitState State => services.GetRequiredService<NotificationCircuitState>();
         private MyApplications Page => activator.Page!;
 
-        public static async Task<MyApplicationsPage> CreateAsync(int applicationCount)
+        public static async Task<MyApplicationsPage> CreateAsync(
+            int applicationCount, DateTime? interviewAt = null, bool seedInbox = false)
         {
             var fixture = await TestFixture.CreateAsync();
             var user = await fixture.SeedUserAsync("page@example.com", "Str0ng!Pass", AppRoles.Candidate);
@@ -102,6 +152,33 @@ public sealed class MyApplicationsPageTests
             fixture.Db.Candidates.Add(candidate);
             await fixture.Db.SaveChangesAsync();
             var ids = await SeedApplicationsAsync(fixture, candidate.Id, applicationCount);
+            if (interviewAt is { } date)
+            {
+                fixture.Db.Interviews.Add(new Interview
+                {
+                    ApplicationId = ids[0],
+                    InterviewDate = date,
+                    InterviewType = InterviewType.Online
+                });
+            }
+            if (seedInbox)
+            {
+                fixture.Db.Notifications.AddRange(
+                    new Notification
+                    {
+                        UserId = user.Id,
+                        Title = "Older unread",
+                        CreatedAt = new DateTime(2026, 11, 28, 9, 30, 0, DateTimeKind.Utc)
+                    },
+                    new Notification
+                    {
+                        UserId = user.Id,
+                        Title = "Newer read",
+                        IsRead = true,
+                        CreatedAt = new DateTime(2026, 11, 28, 10, 0, 0, DateTimeKind.Utc)
+                    });
+            }
+            await fixture.Db.SaveChangesAsync();
 
             var session = new AuthSession();
             session.SetTokens(new AuthTokens(
@@ -113,7 +190,9 @@ public sealed class MyApplicationsPageTests
             collection.AddAuthorizationCore();
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
-            collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
+            collection.AddSingleton<HotJobAuthStateProvider>();
+            collection.AddSingleton<AuthenticationStateProvider>(
+                s => s.GetRequiredService<HotJobAuthStateProvider>());
             var inbox = new NotificationInboxService(
                 fixture.Services.GetRequiredService<IServiceScopeFactory>(),
                 new RecordingBroadcaster());
@@ -121,6 +200,10 @@ public sealed class MyApplicationsPageTests
             collection.AddSingleton<ICandidateService>(new CandidateService(fixture.Db, inbox));
             collection.AddSingleton<CircuitDbGate>();
             collection.AddSingleton<NotificationFeed>();
+            collection.AddSingleton<INotificationRealtime>(
+                new NotificationRealtime(NullLogger<NotificationRealtime>.Instance));
+            collection.AddSingleton(TimeProvider.System);
+            collection.AddScoped<NotificationCircuitState>();
             collection.AddSingleton<IApplicationService>(new ApplicationService(
                 fixture.Db, TimeProvider.System, NullLogger<ApplicationService>.Instance));
             var activator = new PageActivator();
@@ -164,6 +247,13 @@ public sealed class MyApplicationsPageTests
         }
 
         public Task SettleAsync() => root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        public async Task RefreshCircuitAsync()
+        {
+            await State.RefreshAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            await renderer.Dispatcher.InvokeAsync(() => { });
+            await SettleAsync();
+        }
 
         public async ValueTask DisposeAsync()
         {

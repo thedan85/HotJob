@@ -1,24 +1,26 @@
 @page "/notifications"
 @implements IDisposable
 @rendermode InteractiveServer
-@using System.Security.Claims
+@using System.Globalization
 @using hotjob.DTOs.Candidate
 @using hotjob.DTOs.Job
 @using hotjob.Services.Candidate
+@using hotjob.Services.Common
+@using hotjob.Services.Notifications
 @inject NotificationFeed NotificationFeed
-@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject NotificationCircuitState CircuitState
 @inject AuthSession AuthSession
 
 <PageTitle>Notifications | HotJob</PageTitle>
 
-<AuthorizeView Roles="Candidate">
+<AuthorizeView>
     <Authorized>
         <div class="workspace">
             <section class="workspace-header">
                 <div class="workspace-header-copy">
-                    <p class="workspace-eyebrow">Candidate workspace</p>
+                    <p class="workspace-eyebrow">Your workspace</p>
                     <h1>Notifications</h1>
-                    <p class="workspace-lede">Status updates and messages from employers. Job alerts live on their own page.</p>
+                    <p class="workspace-lede">Status updates and messages. Job alerts live on their own page.</p>
                 </div>
                 <div class="workspace-actions">
                     <button class="workspace-btn workspace-btn-secondary" type="button"
@@ -28,6 +30,13 @@
                 </div>
             </section>
 
+            @if (!string.IsNullOrWhiteSpace(staleMessage))
+            {
+                <div class="workspace-alert" role="status">@staleMessage
+                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
+                            @onclick="() => LoadAsync()">Retry</button>
+                </div>
+            }
             @if (!string.IsNullOrWhiteSpace(loadError))
             {
                 <div class="workspace-alert" role="alert">@loadError</div>
@@ -45,7 +54,7 @@
             {
                 <section class="workspace-card">
                     <h2>No messages yet</h2>
-                    <p class="workspace-sub">When an employer sends you an update, it shows up here.</p>
+                    <p class="workspace-sub">When you receive an update, it shows up here.</p>
                     <a class="workspace-btn workspace-btn-primary" href="/my-applications">My applications</a>
                 </section>
             }
@@ -64,7 +73,7 @@
                         </div>
                     </div>
                     <ul class="review-list">
-                        @foreach (var note in paged.Items.OrderBy(n => n.IsRead).ThenByDescending(n => n.CreatedAt))
+                        @foreach (var note in paged.Items)
                         {
                             <li class="review-card notification-item @(note.IsRead ? null : "is-unread")">
                                 <div class="workspace-section-head">
@@ -80,7 +89,7 @@
                                         {
                                             <p class="workspace-sub notification-content">@note.Content</p>
                                         }
-                                        <p class="workspace-sub">@note.CreatedAt.ToString("dd MMM yyyy, HH:mm")</p>
+                                        <p class="workspace-sub"><time datetime="@UtcMachine(note.CreatedAt)">@UtcLabel(note.CreatedAt)</time></p>
                                     </div>
                                     @if (!note.IsRead)
                                     {
@@ -117,60 +126,86 @@
 
 @code {
     private const int PageSize = 20;
+    private const string StaleCopy = "Notifications may be out of date. Retry or wait for the next refresh.";
 
     private PagedResponse<MyNotificationDto>? paged;
     private string? loadError;
+    private string? staleMessage;
     private string? actionMessage;
     private bool isMarking;
     private int? markingId;
     private int unreadCount;
+    private long circuitGeneration;
+    private int requestVersion;
+    private bool disposed;
 
     protected override async Task OnInitializedAsync()
     {
-        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
-        if (AuthSession.IsAuthenticated)
+        circuitGeneration = CircuitState.Generation;
+        CircuitState.Changed += OnCircuitChanged;
+        if (AuthSession.IsAuthenticated && CircuitState.UserId is not null)
         {
             await LoadAsync();
         }
     }
 
-    private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
+    // Changed is synchronous and serialized with disposal: queue renderer work and
+    // discard results that belong to a replaced identity or an older page request.
+    private void OnCircuitChanged()
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        if (disposed) return;
+        var expected = CircuitState.Generation;
+        _ = InvokeAsync(async () =>
         {
-            await InvokeAsync(async () =>
-            {
-                await LoadAsync();
-                StateHasChanged();
-            });
-        }
+            if (disposed || expected != CircuitState.Generation) return;
+            circuitGeneration = expected;
+            await LoadAsync();
+            StateHasChanged();
+        });
     }
 
-    public void Dispose() =>
-        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
-
-    private async Task<string?> GetUserIdAsync()
+    public void Dispose()
     {
-        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
-        return state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
+        disposed = true;
+        requestVersion++;
+        CircuitState.Changed -= OnCircuitChanged;
     }
 
     private async Task LoadAsync(int requestedPage = 0)
     {
+        var version = ++requestVersion;
+        var expected = circuitGeneration;
         loadError = null;
+        staleMessage = null;
         try
         {
-            var userId = await GetUserIdAsync();
+            var userId = CircuitState.UserId;
             if (string.IsNullOrWhiteSpace(userId))
             {
+                paged = null;
+                unreadCount = 0;
+                actionMessage = null;
                 return;
             }
 
             var page = requestedPage > 0 ? requestedPage : paged?.Page ?? 1;
             var result = await NotificationFeed.ListAsync(userId, page, PageSize);
+            if (disposed || version != requestVersion || expected != CircuitState.Generation) return;
             if (!result.Success || result.Data is null)
             {
+                if (result.ErrorType == ServiceErrorType.Unauthorized)
+                {
+                    paged = null;
+                    unreadCount = 0;
+                    actionMessage = null;
+                    return;
+                }
+
+                if (paged is not null)
+                {
+                    staleMessage = StaleCopy;
+                    return;
+                }
                 loadError = result.Errors.FirstOrDefault() ?? "Could not load your notifications.";
                 return;
             }
@@ -182,17 +217,19 @@
                 return;
             }
 
-            var unread = await NotificationFeed.UnreadCountAsync(userId);
-            if (unread.Success)
-            {
-                unreadCount = unread.Data;
-            }
+            unreadCount = CircuitState.UnreadCount;
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            loadError = exception is InvalidOperationException
-                ? "The app was busy. Please retry."
-                : exception.Message;
+            if (disposed || version != requestVersion || expected != CircuitState.Generation) return;
+            if (paged is not null)
+            {
+                staleMessage = StaleCopy;
+            }
+            else
+            {
+                loadError = "Could not load your notifications. Please retry.";
+            }
         }
     }
 
@@ -202,7 +239,7 @@
         markingId = notificationId;
         try
         {
-            var userId = await GetUserIdAsync();
+            var userId = CircuitState.UserId;
             if (string.IsNullOrWhiteSpace(userId))
             {
                 return;
@@ -215,13 +252,12 @@
                 return;
             }
 
+            CircuitState.RequestRefresh();
             await LoadAsync();
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            loadError = exception is InvalidOperationException
-                ? "The app was busy. Please retry."
-                : exception.Message;
+            loadError = "Could not update this notification. Please retry.";
         }
         finally
         {
@@ -235,7 +271,7 @@
         isMarking = true;
         try
         {
-            var userId = await GetUserIdAsync();
+            var userId = CircuitState.UserId;
             if (string.IsNullOrWhiteSpace(userId))
             {
                 return;
@@ -244,6 +280,7 @@
             var result = await NotificationFeed.MarkAllReadAsync(userId);
             if (result.Success)
             {
+                CircuitState.RequestRefresh();
                 await LoadAsync();
                 actionMessage = result.Data == 1 ? "1 message marked read." : $"{result.Data} messages marked read.";
             }
@@ -252,15 +289,21 @@
                 loadError = result.Errors.FirstOrDefault() ?? "Could not mark messages read.";
             }
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            loadError = exception is InvalidOperationException
-                ? "The app was busy. Please retry."
-                : exception.Message;
+            loadError = "Could not mark messages read. Please retry.";
         }
         finally
         {
             isMarking = false;
         }
     }
+
+    private static string UtcLabel(DateTime value) =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc).ToUniversalTime()
+            .ToString("dd MMM yyyy, HH:mm 'UTC'", CultureInfo.InvariantCulture);
+
+    private static string UtcMachine(DateTime value) =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc).ToUniversalTime()
+            .ToString("O", CultureInfo.InvariantCulture);
 }

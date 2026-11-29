@@ -1,14 +1,11 @@
 @rendermode InteractiveServer
 @implements IDisposable
-@inject AuthenticationStateProvider AuthenticationStateProvider
-@inject NotificationFeed NotificationFeed
 @inject HotJobAuthStateProvider AuthStateProvider
 @inject IJSRuntime JS
 @inject NavigationManager NavigationManager
-@inject hotjob.Services.Notifications.INotificationRealtime NotificationRealtime
-@using System.Security.Claims
+@inject NotificationCircuitState CircuitState
 @using hotjob.Services.Authentication
-@using hotjob.Services.Candidate
+@using hotjob.Services.Notifications
 
 <header class="top-row">
     <div class="nav-inner">
@@ -28,6 +25,19 @@
             <NavLink class="nav-link" href="it-jobs">Explore jobs</NavLink>
 
             <AuthorizeView>
+                <Authorized>
+                    <NavLink class="nav-link nav-link-notifications" href="notifications"
+                             title="@(CircuitState.IsStale ? "Notifications may be out of date" : null)">
+                        Notifications
+                        @if (CircuitState.UnreadCount > 0)
+                        {
+                            <span class="nav-badge" aria-label="@CircuitState.UnreadCount unread">@CircuitState.UnreadCount</span>
+                        }
+                    </NavLink>
+                </Authorized>
+            </AuthorizeView>
+
+            <AuthorizeView>
                 <Authorized Context="navAuth">
                     @if (!navAuth.User.IsInRole("Employer"))
                     {
@@ -41,19 +51,12 @@
                     <details class="nav-dropdown" data-nav-dropdown @onclick:stopPropagation="true">
                         <summary class="nav-link nav-dropdown-toggle">
                             Job search
-                            @if (unreadCount > 0)
+                            @if (CircuitState.UnreadCount > 0)
                             {
-                                <span class="nav-dot" aria-label="@unreadCount unread"></span>
+                                <span class="nav-dot" aria-label="@CircuitState.UnreadCount unread"></span>
                             }
                         </summary>
                         <div class="nav-dropdown-menu">
-                            <NavLink class="nav-link nav-link-notifications" href="notifications">
-                                Notifications
-                                @if (unreadCount > 0)
-                                {
-                                    <span class="nav-badge" aria-label="@unreadCount unread">@unreadCount</span>
-                                }
-                            </NavLink>
                             <NavLink class="nav-link" href="my-applications">Applications</NavLink>
                             <NavLink class="nav-link" href="recommended-jobs">Recommended</NavLink>
                             <NavLink class="nav-link" href="saved-jobs">Saved jobs</NavLink>
@@ -138,95 +141,42 @@
 
 @code {
     private bool menuOpen;
-    private int unreadCount;
     private bool isSigningOut;
+    private bool disposed;
     private string? signOutError;
-    private IDisposable? notificationSubscription;
-    private string? subscribedUserId;
 
     private void ToggleMenu() => menuOpen = !menuOpen;
 
     protected override void OnInitialized()
     {
-        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
         NavigationManager.LocationChanged += OnLocationChanged;
+        CircuitState.Changed += OnCircuitChanged;
     }
 
     public void Dispose()
     {
-        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        disposed = true;
         NavigationManager.LocationChanged -= OnLocationChanged;
-        notificationSubscription?.Dispose();
+        CircuitState.Changed -= OnCircuitChanged;
+    }
+
+    // Changed is synchronous and serialized with state disposal: queue renderer work,
+    // never wait for it on the dispatch thread.
+    private void OnCircuitChanged()
+    {
+        if (disposed) return;
+        var expected = CircuitState.Generation;
+        _ = InvokeAsync(async () =>
+        {
+            if (disposed || expected != CircuitState.Generation) return;
+            StateHasChanged();
+        });
     }
 
     private void OnLocationChanged(object? sender, LocationChangedEventArgs args)
     {
         menuOpen = false;
         _ = InvokeAsync(StateHasChanged);
-    }
-
-    private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
-    {
-        var state = await task;
-        await InvokeAsync(async () =>
-        {
-            await RefreshUnreadAsync(state);
-            StateHasChanged();
-        });
-    }
-
-    private async Task RefreshUnreadAsync()
-    {
-        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
-        await RefreshUnreadAsync(state);
-    }
-
-    private async Task RefreshUnreadAsync(AuthenticationState state)
-    {
-        if (state.User.Identity?.IsAuthenticated != true || !state.User.IsInRole("Candidate"))
-        {
-            unreadCount = 0;
-            EnsureNotificationSubscription(null);
-            return;
-        }
-
-        var userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier)
-            ?? state.User.FindFirstValue("sub");
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            unreadCount = 0;
-            EnsureNotificationSubscription(null);
-            return;
-        }
-
-        EnsureNotificationSubscription(userId);
-        var result = await NotificationFeed.UnreadCountAsync(userId);
-        unreadCount = result.Success ? result.Data : 0;
-    }
-
-    private void EnsureNotificationSubscription(string? userId)
-    {
-        if (string.Equals(subscribedUserId, userId, StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        notificationSubscription?.Dispose();
-        notificationSubscription = null;
-        subscribedUserId = userId;
-        if (!string.IsNullOrWhiteSpace(userId))
-        {
-            notificationSubscription = NotificationRealtime.Subscribe(
-                userId,
-                () => InvokeAsync(() =>
-                {
-                    // The write that published this push may hold the same circuit's
-                    // DbContext gate. Count locally; full count reloads on auth change.
-                    unreadCount++;
-                    StateHasChanged();
-                    return Task.CompletedTask;
-                }));
-        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -251,7 +201,6 @@
             if (result.Ok && result.Data is not null)
             {
                 AuthStateProvider.SignIn(result.ToTokens());
-                await RefreshUnreadAsync();
                 StateHasChanged();
             }
         }
