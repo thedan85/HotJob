@@ -222,7 +222,8 @@ builder.Services.AddScoped<hotjob.Services.Employer.ICompanyService, hotjob.Serv
 builder.Services.AddScoped<hotjob.Services.Employer.ICandidateSearchService, hotjob.Services.Employer.CandidateSearchService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminService, hotjob.Services.Admin.AdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminAuditService, hotjob.Services.Admin.AdminAuditService>();
-builder.Services.AddScoped<IVnPayService, VnPayService>();
+// Typed client: VnPayService calls the VNPay merchant web API for refunds.
+builder.Services.AddHttpClient<IVnPayService, VnPayService>(client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddScoped<IBillingService, BillingService>();
 builder.Services.AddScoped<IEntitlementService, EntitlementService>();
 builder.Services.AddScoped<ICandidatePremiumService, CandidatePremiumService>();

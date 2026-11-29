@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
@@ -41,12 +42,20 @@ public interface IAdminBillingService
     /// <summary>Gives the candidate one period of a Premium plan, stacking exactly like a VNPay purchase.</summary>
     Task<ServiceResult<AdminGrantResultDto>> GrantCandidatePremiumAsync(
         string userId, string planCode, string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Refunds a paid VNPay payment in full and takes back the time it bought. The payment only becomes
+    /// Refunded after VNPay accepts the request with a verified response.
+    /// </summary>
+    Task<ServiceResult<AdminRefundResultDto>> RefundPaymentAsync(
+        int paymentId, string reason, CancellationToken cancellationToken = default);
 }
 
 public sealed class AdminBillingService(
     ApplicationDbContext dbContext,
     IAdminAuditService auditService,
     IOptions<BillingOptions> billingOptions,
+    IVnPayService vnPay,
     ILogger<AdminBillingService> logger,
     TimeProvider? timeProvider = null) : IAdminBillingService
 {
@@ -112,7 +121,8 @@ public sealed class AdminBillingService(
                 payment.VnpBankCode,
                 payment.VnpTransactionNo,
                 payment.Note,
-                payment.VnpTxnRef.StartsWith(ManualTxnRefPrefix)))
+                payment.VnpTxnRef.StartsWith(ManualTxnRefPrefix),
+                payment.RefundedAt))
             .ToListAsync(cancellationToken);
 
         return ServiceResult<PagedResponse<AdminPaymentListItemDto>>.Ok(new PagedResponse<AdminPaymentListItemDto>
@@ -351,6 +361,155 @@ public sealed class AdminBillingService(
         }, cancellationToken);
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, candidate.PremiumUntil));
+    }
+
+    // ------------------------------------------------------------------ refunds
+
+    public async Task<ServiceResult<AdminRefundResultDto>> RefundPaymentAsync(
+        int paymentId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        AdminWriteTransaction.EnsureNone(dbContext);
+        if (ValidateReason(reason) is { } reasonError)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Validation, reasonError);
+        var adminId = await auditService.GetRequiredAdminIdAsync();
+
+        var payment = await dbContext.Payments
+            .Include(row => row.Plan)
+            .FirstOrDefaultAsync(row => row.Id == paymentId, cancellationToken);
+        if (payment is null)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.NotFound, "Payment not found.");
+        if (payment.VnpTxnRef.StartsWith(ManualTxnRefPrefix, StringComparison.Ordinal) || payment.Amount <= 0)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Manual grants were never paid through VNPay, so there is nothing to refund.");
+        if (payment.Status == PaymentStatus.Refunded)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment was already refunded.");
+        if (payment.Status != PaymentStatus.Paid)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Only paid payments can be refunded.");
+        if (string.IsNullOrWhiteSpace(payment.VnpTransactionNo))
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "VNPay never reported a transaction number for this payment; refund it in the VNPay merchant portal.");
+        if (!vnPay.IsConfigured)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Online payment is not configured, so VNPay cannot be asked for a refund.");
+
+        var now = clock.GetUtcNow();
+        VnPayRefundResult gateway;
+        try
+        {
+            gateway = await vnPay.RefundAsync(payment, adminId, now, cancellationToken);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode is { } status)
+        {
+            logger.LogError(ex, "VNPay answered the refund request for {TxnRef} with HTTP {Status}.", payment.VnpTxnRef, (int)status);
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
+                $"VNPay answered with an error (HTTP {(int)status}), so the refund was not confirmed. Check the VNPay merchant portal before trying again.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            logger.LogError(ex, "VNPay refund request for {TxnRef} failed before a usable answer arrived.", payment.VnpTxnRef);
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
+                "VNPay could not be reached. Check the VNPay merchant portal before trying again: the refund may still have been recorded there.");
+        }
+
+        if (!gateway.IsSuccess)
+        {
+            logger.LogWarning(
+                "VNPay refused the refund of {TxnRef}: {ResponseCode} {Message} (signature valid: {Valid}).",
+                payment.VnpTxnRef, gateway.ResponseCode, gateway.Message, gateway.IsValidSignature);
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, RefundFailureMessage(gateway));
+        }
+
+        var trimmed = reason.Trim();
+        var nowUtc = now.UtcDateTime;
+        DateTime? expiresAt = null;
+        try
+        {
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                payment.Status = PaymentStatus.Refunded;
+                payment.RefundedAt = nowUtc;
+                payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
+                var (revoked, expiry) = await RevokeEntitlementAsync(payment, nowUtc, cancellationToken);
+                expiresAt = expiry;
+                await dbContext.SaveChangesAsync(cancellationToken);
+
+                await auditService.LogAsync(
+                    AuditActions.BillingRefund,
+                    AuditTargetTypes.Payment,
+                    payment.Id.ToString(CultureInfo.InvariantCulture),
+                    string.Create(CultureInfo.InvariantCulture,
+                        $"Refunded {payment.Amount:N0} VND for {payment.VnpTxnRef} ({payment.Purpose}), VNPay refund #{payment.VnpRefundTransactionNo ?? "?"}; {revoked}: {trimmed}"));
+            }, cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            // The money has already gone back; the record must be fixed by hand.
+            logger.LogCritical(ex,
+                "VNPay refunded {TxnRef} (refund #{RefundNo}) but HotJob could not record it. Mark the payment refunded manually.",
+                payment.VnpTxnRef, gateway.TransactionNo);
+            throw;
+        }
+
+        logger.LogInformation("Payment {TxnRef} refunded through VNPay by an administrator.", payment.VnpTxnRef);
+        return ServiceResult<AdminRefundResultDto>.Ok(
+            new AdminRefundResultDto(payment.Id, nowUtc, payment.VnpRefundTransactionNo, expiresAt));
+    }
+
+    /// <summary>Takes back what the payment granted and describes it for the audit log.</summary>
+    private async Task<(string Description, DateTime? ExpiresAt)> RevokeEntitlementAsync(
+        Payment payment,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        switch (payment.Purpose)
+        {
+            case PaymentPurpose.EmployerPlan when payment.Plan is { } plan && payment.CompanyProfileId is { } companyId:
+            {
+                var company = await dbContext.CompanyProfiles.FirstOrDefaultAsync(row => row.Id == companyId, cancellationToken);
+                if (company is null)
+                    return ("company no longer exists", null);
+                if (company.PlanId != plan.Id)
+                    return ($"company has since changed plan, nothing to take back from {plan.Code}", company.PlanExpiresAt);
+                EntitlementGrants.RevokeEmployerPlan(company, plan, now);
+                return ($"plan {plan.Code} now until {Format(company.PlanExpiresAt)}", company.PlanExpiresAt);
+            }
+            case PaymentPurpose.EmployerFeatured when payment.JobPostingId is { } jobId:
+            {
+                var job = await dbContext.JobPostings.FirstOrDefaultAsync(row => row.Id == jobId, cancellationToken);
+                if (job is null)
+                    return ("job no longer exists", null);
+                EntitlementGrants.RevokeFeatured(job, billingOptions.Value.FeaturedDays, now);
+                return ($"job #{job.Id} featured until {Format(job.FeaturedUntil)}", job.FeaturedUntil);
+            }
+            case PaymentPurpose.CandidatePremium when payment.Plan is { } plan && payment.CandidateId is { } candidateId:
+            {
+                var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.Id == candidateId, cancellationToken);
+                if (candidate is null)
+                    return ("candidate no longer exists", null);
+                EntitlementGrants.RevokeCandidatePremium(candidate, plan, now);
+                return ($"Premium now until {Format(candidate.PremiumUntil)}", candidate.PremiumUntil);
+            }
+            default:
+                return ("nothing to take back", null);
+        }
+    }
+
+    private static string RefundFailureMessage(VnPayRefundResult gateway)
+    {
+        if (gateway.ResponseCode == "00")
+            return "VNPay answered, but the response signature did not verify. Check the VNPay merchant portal before trying again.";
+
+        var reason = gateway.ResponseCode switch
+        {
+            "02" => "the merchant code is invalid",
+            "03" => "the request was malformed",
+            "91" => "VNPay could not find the original transaction",
+            "94" => "a refund for this payment is already being processed",
+            "95" => "the original transaction did not succeed at VNPay",
+            "97" => "the request checksum was rejected (check the hash secret)",
+            _ => gateway.Message ?? "unknown error"
+        };
+        return $"VNPay refused the refund ({gateway.ResponseCode ?? "no code"}): {reason}.";
     }
 
     // ------------------------------------------------------------------ helpers

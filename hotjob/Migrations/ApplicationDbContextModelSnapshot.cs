@@ -367,6 +367,9 @@ namespace hotjob.Migrations
                     b.Property<int>("Purpose")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("RefundedAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<int>("Status")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
@@ -378,6 +381,10 @@ namespace hotjob.Migrations
                     b.Property<string>("VnpPayDate")
                         .HasMaxLength(14)
                         .HasColumnType("varchar(14)");
+
+                    b.Property<string>("VnpRefundTransactionNo")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<string>("VnpResponseCode")
                         .HasMaxLength(10)

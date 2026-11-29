@@ -14,6 +14,9 @@ public sealed class VnPayOptions
     /// <summary>Payment gateway base URL.</summary>
     public string BaseUrl { get; set; } = "https://sandbox.vnpayment.vn/paymentv2/vpcpay.html";
 
+    /// <summary>Merchant web API used for server-to-server calls such as refunds.</summary>
+    public string ApiUrl { get; set; } = "https://sandbox.vnpayment.vn/merchant_webapi/api/transaction";
+
     /// <summary>Absolute URL the browser returns to after paying.</summary>
     public string ReturnUrl { get; set; } = string.Empty;
 

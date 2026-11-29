@@ -30,6 +30,7 @@ public static class AuditActions
     public const string BillingGrantFeatured = "Billing.GrantFeatured";
     public const string BillingRevokeFeatured = "Billing.RevokeFeatured";
     public const string BillingGrantPremium = "Billing.GrantPremium";
+    public const string BillingRefund = "Billing.Refund";
     public const string CategoryCreate = "Category.Create";
     public const string CategoryUpdate = "Category.Update";
     public const string CategoryDelete = "Category.Delete";
@@ -64,6 +65,7 @@ public static class AuditActions
         BillingGrantFeatured,
         BillingRevokeFeatured,
         BillingGrantPremium,
+        BillingRefund,
         CategoryCreate,
         CategoryUpdate,
         CategoryDelete,
@@ -84,6 +86,7 @@ public static class AuditTargetTypes
     public const string Plan = "Plan";
     public const string Category = "Category";
     public const string Broadcast = "Broadcast";
+    public const string Payment = "Payment";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -96,7 +99,8 @@ public static class AuditTargetTypes
         Review,
         Plan,
         Category,
-        Broadcast
+        Broadcast,
+        Payment
     ];
 }
 

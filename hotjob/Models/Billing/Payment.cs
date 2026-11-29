@@ -62,6 +62,13 @@ public class Payment
     [MaxLength(500)]
     public string? Note { get; set; }
 
+    /// <summary>When VNPay accepted the full refund (<see cref="PaymentStatus.Refunded"/>).</summary>
+    public DateTime? RefundedAt { get; set; }
+
+    /// <summary>VNPay's transaction number for the refund itself.</summary>
+    [MaxLength(50)]
+    public string? VnpRefundTransactionNo { get; set; }
+
     public Users.ApplicationUser PayerUser { get; set; } = default!;
 
     public Users.CompanyProfile? Company { get; set; }

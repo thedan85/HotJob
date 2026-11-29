@@ -38,6 +38,7 @@ public sealed class AdminBillingTests
             fx.Db,
             fx.CreateAuditService(),
             Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            new VnPayService(Options.Create(new VnPayOptions())),
             NullLogger<AdminBillingService>.Instance,
             clock);
         return new Harness(fx, clock, service, admin.Id);

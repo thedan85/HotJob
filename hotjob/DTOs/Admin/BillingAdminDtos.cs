@@ -45,7 +45,13 @@ public sealed record AdminPaymentListItemDto(
     string? VnpBankCode,
     string? VnpTransactionNo,
     string? Note,
-    bool IsManualGrant);
+    bool IsManualGrant,
+    DateTime? RefundedAt)
+{
+    /// <summary>A real VNPay purchase that is still Paid can be refunded.</summary>
+    public bool CanRefund =>
+        Status == nameof(PaymentStatus.Paid) && !IsManualGrant && Amount > 0 && !string.IsNullOrEmpty(VnpTransactionNo);
+}
 
 public sealed record AdminPlanDto(
     int Id,
@@ -95,3 +101,16 @@ public sealed record AdminRevokeFeaturedRequest(
 
 /// <summary>Result of a manual grant: the zero-amount Paid payment recorded and the new expiry.</summary>
 public sealed record AdminGrantResultDto(int? PaymentId, DateTime? ExpiresAt);
+
+public sealed record AdminRefundRequest(
+    [Required, MinLength(1), MaxLength(300)] string Reason);
+
+/// <summary>
+/// Result of a full VNPay refund. <paramref name="EntitlementExpiresAt"/> is the plan, feature or
+/// Premium expiry after the purchased time was taken back (null when there was nothing to shorten).
+/// </summary>
+public sealed record AdminRefundResultDto(
+    int PaymentId,
+    DateTime RefundedAt,
+    string? VnpRefundTransactionNo,
+    DateTime? EntitlementExpiresAt);

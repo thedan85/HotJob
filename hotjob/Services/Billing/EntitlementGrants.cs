@@ -52,4 +52,49 @@ public static class EntitlementGrants
         candidate.PremiumUntil = startsAt.AddDays(plan.DurationDays);
         candidate.BoostUntil = candidate.PremiumUntil;
     }
+
+    // ------------------------------------------------------------------ refunds
+    // Each revoke takes back exactly the time one purchase added, never moving an expiry before now
+    // (time already used is not reclaimed). An expiry of "now" means the entitlement has ended.
+
+    /// <summary>
+    /// Removes one period of <paramref name="plan"/> from the company's expiry. Nothing happens when the
+    /// company has since switched plans: switching already discarded the purchased time.
+    /// </summary>
+    public static void RevokeEmployerPlan(CompanyProfile company, Plan plan, DateTime now)
+    {
+        if (company.PlanId != plan.Id || plan.DurationDays <= 0)
+        {
+            return;
+        }
+
+        company.PlanExpiresAt = Shorten(company.PlanExpiresAt, plan.DurationDays, now);
+    }
+
+    /// <summary>Removes <paramref name="days"/> from a running feature window.</summary>
+    public static void RevokeFeatured(JobPosting job, int days, DateTime now) =>
+        job.FeaturedUntil = Shorten(job.FeaturedUntil, days, now);
+
+    /// <summary>Removes one period of <paramref name="plan"/> from Premium; the profile boost follows Premium.</summary>
+    public static void RevokeCandidatePremium(Models.Users.Candidate candidate, Plan plan, DateTime now)
+    {
+        if (candidate.PremiumUntil is null || plan.DurationDays <= 0)
+        {
+            return;
+        }
+
+        candidate.PremiumUntil = Shorten(candidate.PremiumUntil, plan.DurationDays, now);
+        candidate.BoostUntil = candidate.PremiumUntil;
+    }
+
+    private static DateTime? Shorten(DateTime? expiry, int days, DateTime now)
+    {
+        if (expiry is not { } until || until <= now)
+        {
+            return expiry;
+        }
+
+        var shortened = until.AddDays(-days);
+        return shortened > now ? shortened : now;
+    }
 }

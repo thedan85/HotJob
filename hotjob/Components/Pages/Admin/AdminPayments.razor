@@ -16,7 +16,7 @@
                 <div class="workspace-header-copy">
                     <p class="workspace-eyebrow">Administration</p>
                     <h1>Payments</h1>
-                    <p class="workspace-lede">Every VNPay checkout and manual admin grant, newest first. Read only; refunds happen outside HotJob.</p>
+                    <p class="workspace-lede">Every VNPay checkout and manual admin grant, newest first. A paid VNPay purchase can be refunded in full here; the time it bought is taken back.</p>
                 </div>
             </section>
 
@@ -55,6 +55,11 @@
                 </label>
             </section>
 
+            @if (actionMessage is not null)
+            {
+                <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+            }
+
             @if (isLoading)
             {
                 <section class="workspace-card" aria-busy="true" aria-label="Loading payments">
@@ -92,6 +97,7 @@
                                         <th>Status</th>
                                         <th>Payer</th>
                                         <th>VNPay</th>
+                                        <th>Actions</th>
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -125,11 +131,49 @@
                                             <td><span class="workspace-badge @StatusClass(payment.Status)">@payment.Status</span>@(payment.PaidAt is { } paidAt ? $" {paidAt:dd MMM HH:mm}" : string.Empty)</td>
                                             <td>@payment.PayerEmail</td>
                                             <td>@(payment.VnpResponseCode ?? "-")@(payment.VnpBankCode is null ? string.Empty : $" · {payment.VnpBankCode}")</td>
+                                            <td>
+                                                @if (payment.CanRefund)
+                                                {
+                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                                            disabled="@busy" @onclick="() => BeginRefund(payment.Id)">Refund</button>
+                                                }
+                                                else if (payment.RefundedAt is { } refundedAt)
+                                                {
+                                                    <span class="workspace-sub">Refunded @refundedAt.ToString("dd MMM HH:mm")</span>
+                                                }
+                                            </td>
                                         </tr>
                                         @if (!string.IsNullOrWhiteSpace(payment.Note))
                                         {
                                             <tr>
-                                                <td colspan="8"><span class="workspace-sub">Note: @payment.Note</span></td>
+                                                <td colspan="9"><span class="workspace-sub">Note: @payment.Note</span></td>
+                                            </tr>
+                                        }
+                                        @if (refundingId == payment.Id)
+                                        {
+                                            <tr>
+                                                <td colspan="9">
+                                                    <div class="admin-reject-form">
+                                                        <label class="workspace-field">
+                                                            <span>Refund reason (required, kept in the audit log)</span>
+                                                            <textarea @bind="refundReason" maxlength="300" rows="2"
+                                                                      placeholder="Why is this payment being refunded?"></textarea>
+                                                        </label>
+                                                        <p class="workspace-sub">VNPay returns the full @Vnd(payment.Amount) to the payer. The time this payment bought (@PurposeLabel(payment.Purpose)) is taken back; time already used is not. This cannot be undone.</p>
+                                                        @if (refundError is not null)
+                                                        {
+                                                            <div class="workspace-alert" role="alert">@refundError</div>
+                                                        }
+                                                        <div class="workspace-toolbar-actions">
+                                                            <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                                                    disabled="@busy" @onclick="() => RefundAsync(payment.Id)">
+                                                                @(busy ? "Refunding…" : "Confirm refund")
+                                                            </button>
+                                                            <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button"
+                                                                    disabled="@busy" @onclick="CancelRefund">Cancel</button>
+                                                        </div>
+                                                    </div>
+                                                </td>
                                             </tr>
                                         }
                                     }
@@ -167,10 +211,65 @@
     private string? searchTerm;
     private bool isLoading = true;
     private string? errorMessage;
+    private int? refundingId;
+    private string? refundReason;
+    private string? refundError;
+    private bool busy;
+    private string? actionMessage;
+    private bool actionSucceeded;
 
     protected override async Task OnInitializedAsync()
     {
         await LoadAsync(1);
+    }
+
+    private void BeginRefund(int paymentId)
+    {
+        refundingId = paymentId;
+        refundReason = null;
+        refundError = null;
+        actionMessage = null;
+    }
+
+    private void CancelRefund()
+    {
+        refundingId = null;
+        refundError = null;
+    }
+
+    private async Task RefundAsync(int paymentId)
+    {
+        if (string.IsNullOrWhiteSpace(refundReason))
+        {
+            refundError = "A reason is required.";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var result = await BillingService.RefundPaymentAsync(paymentId, refundReason);
+            if (!result.Success || result.Data is null)
+            {
+                refundError = string.Join("; ", result.Errors);
+                return;
+            }
+
+            refundingId = null;
+            actionSucceeded = true;
+            actionMessage = $"Payment #{paymentId} refunded through VNPay"
+                + (result.Data.VnpRefundTransactionNo is { } refundNo ? $" (refund #{refundNo})" : string.Empty)
+                + (result.Data.EntitlementExpiresAt is { } expires ? $". Entitlement now ends {expires:dd MMM yyyy HH:mm} UTC." : ".");
+            await LoadAsync(paged?.Page ?? 1);
+        }
+        catch (Exception ex)
+        {
+            refundError = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     private Task ApplyFiltersAsync() => LoadAsync(1);
@@ -227,6 +326,7 @@
         nameof(PaymentStatus.Paid) => "is-success",
         nameof(PaymentStatus.Pending) => "is-pending",
         nameof(PaymentStatus.Failed) => "is-danger",
+        nameof(PaymentStatus.Refunded) => "is-pending",
         _ => "is-muted"
     };
 }

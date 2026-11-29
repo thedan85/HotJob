@@ -34,6 +34,17 @@ public sealed class BillingAdminController(IAdminBillingService billingService) 
             PageSize = pageSize
         }, cancellationToken));
 
+    /// <summary>Refunds a paid VNPay payment in full and takes back the time it bought.</summary>
+    [HttpPost("payments/{id:int}/refund")]
+    [ProducesResponseType(typeof(AdminRefundResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RefundPayment(int id, [FromBody] AdminRefundRequest request, CancellationToken cancellationToken) =>
+        CurrentAdminUserId is null
+            ? MissingAdminIdentity()
+            : OkOrFailure(await billingService.RefundPaymentAsync(id, request.Reason, cancellationToken));
+
     [HttpGet("plans")]
     [ProducesResponseType(typeof(IReadOnlyList<AdminPlanDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ListPlans(CancellationToken cancellationToken) =>

@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using hotjob.Models.Billing;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace hotjob.Services.Billing;
@@ -11,10 +13,31 @@ namespace hotjob.Services.Billing;
 /// VNPay 2.1.0 URL builder and callback verifier. The signature covers the ascending-sorted,
 /// URL-encoded <c>vnp_*</c> parameters, excluding the hash itself and empty values (contract D14).
 /// </summary>
-public sealed class VnPayService(IOptions<VnPayOptions> options) : IVnPayService
+public sealed class VnPayService(
+    IOptions<VnPayOptions> options,
+    HttpClient? httpClient = null,
+    ILogger<VnPayService>? logger = null) : IVnPayService
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
     private static readonly string[] ExcludedKeys = ["vnp_SecureHash", "vnp_SecureHashType"];
+
+    // Field orders for the merchant web API checksums, joined with '|' (VNPay "Truy vấn và hoàn tiền" docs).
+    private static readonly string[] RefundRequestHashFields =
+    [
+        "vnp_RequestId", "vnp_Version", "vnp_Command", "vnp_TmnCode", "vnp_TransactionType", "vnp_TxnRef",
+        "vnp_Amount", "vnp_TransactionNo", "vnp_TransactionDate", "vnp_CreateBy", "vnp_CreateDate",
+        "vnp_IpAddr", "vnp_OrderInfo"
+    ];
+
+    private static readonly string[] RefundResponseHashFields =
+    [
+        "vnp_ResponseId", "vnp_Command", "vnp_ResponseCode", "vnp_Message", "vnp_TmnCode", "vnp_TxnRef",
+        "vnp_Amount", "vnp_BankCode", "vnp_PayDate", "vnp_TransactionNo", "vnp_TransactionType",
+        "vnp_TransactionStatus", "vnp_OrderInfo"
+    ];
+
+    /// <summary>VNPay asks for the calling server's IP; it is informational only.</summary>
+    private const string ServerIp = "127.0.0.1";
 
     private VnPayOptions Options => options.Value;
 
@@ -70,6 +93,130 @@ public sealed class VnPayService(IOptions<VnPayOptions> options) : IVnPayService
 
         return Parse(query, valid);
     }
+
+    public async Task<VnPayRefundResult> RefundAsync(
+        Payment payment,
+        string createdBy,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(payment);
+        if (!IsConfigured)
+        {
+            throw new InvalidOperationException("Online payment is not configured.");
+        }
+
+        if (httpClient is null)
+        {
+            throw new InvalidOperationException("VnPayService was created without an HttpClient.");
+        }
+
+        var request = BuildRefundRequest(payment, createdBy, now);
+        using var message = new HttpRequestMessage(HttpMethod.Post, Options.ApiUrl)
+        {
+            Content = new StringContent(ToJson(request), Encoding.UTF8, "application/json")
+        };
+        // VNPay's firewall answers 403 to requests without a User-Agent.
+        message.Headers.UserAgent.ParseAdd("HotJob/1.0");
+        using var response = await httpClient.SendAsync(message, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return ParseRefundResponse(body);
+    }
+
+    /// <summary>Builds the signed JSON body of a full refund (transaction type 02).</summary>
+    public Dictionary<string, string> BuildRefundRequest(Payment payment, string createdBy, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(payment);
+        var createdBySafe = string.IsNullOrWhiteSpace(createdBy) ? "admin" : createdBy.Trim();
+        var request = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["vnp_RequestId"] = Guid.NewGuid().ToString("N"),
+            ["vnp_Version"] = Options.Version,
+            ["vnp_Command"] = "refund",
+            ["vnp_TmnCode"] = Options.TmnCode,
+            ["vnp_TransactionType"] = "02",
+            ["vnp_TxnRef"] = payment.VnpTxnRef,
+            ["vnp_Amount"] = ToCents(payment.Amount).ToString(CultureInfo.InvariantCulture),
+            ["vnp_TransactionNo"] = payment.VnpTransactionNo ?? string.Empty,
+            // Must equal the vnp_CreateDate of the original pay request, which was the payment's CreatedAt.
+            ["vnp_TransactionDate"] = ToVietnamTimestamp(payment.CreatedAt),
+            ["vnp_CreateBy"] = createdBySafe.Length <= 245 ? createdBySafe : createdBySafe[..245],
+            ["vnp_CreateDate"] = now.ToOffset(VietnamOffset).ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
+            ["vnp_IpAddr"] = ServerIp,
+            ["vnp_OrderInfo"] = $"Hoan tien {payment.VnpTxnRef}"
+        };
+
+        var data = string.Join("|", RefundRequestHashFields.Select(field => request[field]));
+        request["vnp_SecureHash"] = ComputeHash(data, Options.HashSecret);
+        return request;
+    }
+
+    /// <summary>Parses a refund response and checks its pipe-joined checksum.</summary>
+    public VnPayRefundResult ParseRefundResponse(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        var fields = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            fields[property.Name] = property.Value.ValueKind switch
+            {
+                JsonValueKind.String => property.Value.GetString() ?? string.Empty,
+                JsonValueKind.Null => string.Empty,
+                _ => property.Value.GetRawText()
+            };
+        }
+
+        string? Get(string key) => fields.TryGetValue(key, out var value) && value.Length > 0 ? value : null;
+
+        var valid = false;
+        if (Get("vnp_SecureHash") is { } providedHash && IsConfigured)
+        {
+            var data = string.Join("|", RefundResponseHashFields.Select(field => fields.GetValueOrDefault(field, string.Empty)));
+            var expectedHash = ComputeHash(data, Options.HashSecret);
+            valid = CryptographicOperations.FixedTimeEquals(
+                Encoding.ASCII.GetBytes(expectedHash),
+                Encoding.ASCII.GetBytes(providedHash.Trim().ToLowerInvariant()));
+        }
+
+        if (!valid)
+        {
+            // Keeps what is needed to diagnose a checksum mismatch; the hash itself is not logged.
+            logger?.LogWarning(
+                "VNPay refund response failed the signature check. Fields: {Fields}",
+                string.Join(", ", fields.Where(pair => pair.Key != "vnp_SecureHash").Select(pair => $"{pair.Key}={pair.Value}")));
+        }
+
+        return new VnPayRefundResult(
+            valid,
+            Get("vnp_ResponseCode"),
+            Get("vnp_Message"),
+            Get("vnp_TransactionNo"),
+            Get("vnp_TransactionStatus"));
+    }
+
+    // Written by hand so no reflection-based serializer is needed for a flat string map.
+    private static string ToJson(IReadOnlyDictionary<string, string> fields)
+    {
+        using var buffer = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartObject();
+            foreach (var (key, value) in fields)
+            {
+                writer.WriteString(key, value);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    private static string ToVietnamTimestamp(DateTime utc) =>
+        new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc))
+            .ToOffset(VietnamOffset)
+            .ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
 
     /// <summary>Builds the exact URL-encoded string that VNPay signs.</summary>
     public static string BuildSignedPayload(IReadOnlyDictionary<string, string?> parameters)
