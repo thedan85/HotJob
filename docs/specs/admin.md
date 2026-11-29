@@ -6,7 +6,7 @@ Chỉ seed lúc startup, không tự register. Không cần Candidate hay Employ
 
 - Tồn tại nhờ seed roles + tài khoản admin cấu hình sẵn. Email đã có thì bỏ qua. Thiếu cấu hình thì warn và chỉ seed roles.
 - Approve hoặc Reject Company. Reject bắt buộc có RejectionReason. Quyết định nào cũng đóng dấu verifier và thời gian, ghi audit log, rồi gửi Notification (Kind `CompanyReview`) cho các Employer membership Active, chưa bị deactivate, của Company. Member Pending không nhận.
-- Duyệt lại Company theo cả hai chiều. Deactivate/Reactivate Company vi phạm; employer Active được báo ("Company suspended" kèm lý do nếu có, "Company reactivated").
+- Duyệt lại Company theo cả hai chiều. Deactivate/Reactivate Company vi phạm; employer Active được báo ("Company suspended" kèm lý do nếu có, "Company reactivated"). Duyệt (Approve) và tạm ngưng (Deactivate) là hai quyết định riêng: Approve không gỡ tạm ngưng, chỉ Reactivate gỡ.
 - Tìm user theo email/họ tên, lọc theo vai trò và trạng thái. Xem chi tiết user (hồ sơ candidate, CV, đơn ứng tuyển, membership employer, lịch sử thao tác admin). Lock và unlock account. Reset mật khẩu về mật khẩu tạm.
 - Xem chi tiết công ty: hồ sơ, plan/quota, thành viên, job theo trạng thái, review, lịch sử duyệt.
 - Lọc tin theo trạng thái, công ty, nổi bật, đã gỡ.
@@ -23,9 +23,12 @@ Chỉ seed lúc startup, không tự register. Không cần Candidate hay Employ
 
 **Duyệt Company:**
 - Pending: Company mới tạo, chưa đăng job được.
-- Approve: chuyển sang Approved, mở đăng job. Employer Active nhận notification "Company approved".
-- Reject: chuyển sang Rejected + RejectionReason. Từ lúc này chặn việc mới: không join thêm, không đăng/sửa job. Employer Active nhận notification "Company rejected" kèm lý do.
-- Job của Company không Approved hoặc đã bị deactivate bị ẩn khỏi Candidate (`JobVisibility.OpenToCandidates`): không hiện ở browse/detail/recommend, không save, không apply được. Job và application vẫn giữ trong DB, nên Approve/Reactivate lại là job hiện lại.
+- Approve: chuyển sang Approved, mở đăng job. Employer Active nhận notification "Company approved". Nếu công ty đang bị tạm ngưng thì vẫn giữ tạm ngưng, và thông báo nói rõ job còn bị ẩn cho tới khi được Reactivate.
+- Reject: chuyển sang Rejected + RejectionReason. Từ lúc này chặn việc mới: không join thêm, không đăng/sửa job, owner không duyệt thêm thành viên (vẫn từ chối được yêu cầu join). Employer Active nhận notification "Company rejected" kèm lý do.
+- Job của Company không Approved hoặc đã bị deactivate bị ẩn khỏi Candidate (`JobVisibility.OpenToCandidates`): không hiện ở browse/detail/recommend, không save, không apply được. Job và application vẫn giữ trong DB, nên khi công ty vừa Approved vừa active trở lại thì job hiện lại.
+- Công ty bị tạm ngưng, hoặc owner bị deactivate: owner không thay đổi được hồ sơ công ty hay đội ngũ, và không tạo được checkout VNPay (plan hay featured).
+
+**Duyệt thành viên (admin):** Approve một membership Pending chỉ đổi trạng thái sang Active, không gỡ deactivate của admin. Membership đã Rejected không Reactivate được (giữ lý do từ chối); người đó phải gửi yêu cầu mới.
 
 Ví dụ:
 1. Thứ Hai Acme được Approved, HR đăng job "Junior .NET" và được duyệt.
@@ -35,25 +38,29 @@ Ví dụ:
 
 **Inbox Employer:** Employer (kể cả tài khoản chỉ có role Employer) dùng chung trang `/notifications` và badge chưa đọc trên NavMenu với Candidate. Feed vẫn loại `JobAlert`.
 
-**Lock user:** Lock lật IsActive thành false và thu hồi các refresh token đang sống. Từ đó login và refresh đều bị từ chối. User đã có Application thì lock thay vì xóa cứng vì Application restrict delete. Admin không tự lock mình và không lock được tài khoản Admin khác.
+**Phiên đăng nhập:** Access token mang dấu vân tay (SHA-256 rút gọn, claim `hj_sst`) của security stamp. Mỗi request API kiểm tài khoản còn active và stamp khớp; phiên Blazor kiểm lại mỗi phút. Khi phiên Blazor đăng nhập, server tự kiểm chữ ký JWT và lấy userId/roles từ token, không tin dữ liệu trình duyệt gửi lên. Lock, reset mật khẩu, xoá dữ liệu, và việc người dùng tự đổi mật khẩu hay email đều đổi stamp, nên mọi token và tab đang mở trước đó hết hiệu lực. Token phát hành trước khi có claim này không hợp lệ nữa, nên sau lần deploy đầu mọi người phải đăng nhập lại.
 
-Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay.
+**Lock user:** Admin chọn trạng thái đích (Disable hoặc Enable), không phải lật trạng thái. Service đọc lại trạng thái trong DB trước khi quyết định; nếu tài khoản đã ở trạng thái đó (admin khác vừa làm, hoặc bấm đúp) thì trả Conflict và không ghi gì. Lock đặt IsActive = false, đổi security stamp và thu hồi các refresh token đang sống. Từ đó login, refresh, mọi access token cũ và mọi tab Blazor đang mở đều bị từ chối. User đã có Application thì lock thay vì xóa cứng vì Application restrict delete. Admin không tự lock mình và không lock được tài khoản Admin khác. Tài khoản đã xoá dữ liệu không Enable lại được.
 
-**Gỡ tin (Remove):** Admin nhập lý do (bắt buộc, ≤ 500 ký tự). Job chuyển `Closed`, lưu `ModeratedAt`, `ModeratedByAdminId`, `ModerationReason`. Application đang mở (Pending/Viewed/Shortlisted/Interviewing) chuyển Rejected với history note `Job removed by admin`, candidate nhận notification "Application closed". Application Offered/Rejected/Withdrawn giữ nguyên. Employer Active nhận notification (Kind `JobModeration`) kèm lý do, thấy lý do trên trang My jobs, và không sửa hay mở lại job đó được. Gỡ lần hai trả Conflict. API: `POST /api/admin/jobs/{id}/remove`.
+Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay; tab đang mở bị đăng xuất trong vòng một phút.
+
+**Duyệt tin:** Approve hoặc Reject gửi notification (Kind `JobReview`) cho các employer Active của công ty; Reject kèm lý do. Approve không tự publish, employer tự bấm Publish. Khi employer sửa tiêu đề, mô tả hoặc mức lương của tin đã Approved/Published, tin quay về `PendingApproval` (bị ẩn) và cần được duyệt lại. Sửa kỹ năng, category, kinh nghiệm hay hạn nộp không cần duyệt lại.
+
+**Gỡ tin (Remove):** Admin nhập lý do (bắt buộc, ≤ 500 ký tự). Job chuyển `Closed`, lưu `ModeratedAt`, `ModeratedByAdminId`, `ModerationReason`. Application đang mở (Pending/Viewed/Shortlisted/Interviewing) chuyển Rejected với history note `Job removed by admin`, lịch phỏng vấn `Scheduled` của các đơn đó chuyển `Cancelled`, và candidate nhận notification "Application closed" (nói rõ nếu có lịch phỏng vấn bị huỷ). Application Offered/Rejected/Withdrawn giữ nguyên. Featured đang chạy kết thúc ngay, không hoàn tiền. Employer Active nhận notification (Kind `JobModeration`) kèm lý do, thấy lý do trên trang My jobs, và không sửa hay mở lại job đó được. Gỡ lần hai trả Conflict. API: `POST /api/admin/jobs/{id}/remove`.
 
 **Xóa cứng job:** chỉ cho job chưa có application nào. Có application thì trả Conflict và phải dùng Remove, vì xóa sẽ cascade mất application/history/interview.
 
-**Employer đóng job:** application đang mở chuyển Rejected với history `Job closed`, và candidate nhận notification "Application closed".
+**Employer đóng job:** application đang mở chuyển Rejected với history `Job closed`, lịch phỏng vấn `Scheduled` của các đơn đó bị huỷ, và candidate nhận notification "Application closed".
 
-**ML:** Rejection do đóng job (`Job closed`) hoặc admin gỡ tin (`Job removed by admin`) không dùng làm mẫu âm khi train.
+**ML:** Rejection do đóng job (`Job closed`) hoặc admin gỡ tin (`Job removed by admin`) không dùng làm mẫu âm khi train. Đơn của ứng viên đã xoá dữ liệu cũng không vào tập train, vì CV của họ không còn kỹ năng nào.
 
 **Audit log:** Mỗi thao tác ghi của admin (company, employer, job approve/reject/remove/delete, review, lock/unlock, skill) ghi một dòng `AdminAuditLog` trong cùng transaction. Thao tác thất bại không ghi.
 
 **Retrain:** Chạy tay trên cặp ResumeSkill và JobSkill hiện tại, ghi RecordCount, AccuracyScore, ModelFilePath, trainer, timestamp. Không có lịch tự chạy. Bảng MatchScore đối với admin chỉ đọc.
 
-**Reset mật khẩu:** Admin bấm Reset password trên trang chi tiết user (bấm hai lần để xác nhận). Hệ thống đặt mật khẩu tạm ngẫu nhiên 16 ký tự đạt policy, hiển thị một lần cho admin, thu hồi mọi refresh token (`RevokedReason = PasswordReset`) và đổi security stamp. Audit log ghi hành động nhưng không ghi mật khẩu. Không áp dụng cho chính admin đang thao tác (dùng đổi mật khẩu trong profile) và cho tài khoản Admin khác.
+**Reset mật khẩu:** Admin bấm Reset password trên trang chi tiết user (bấm hai lần để xác nhận). Hệ thống đặt mật khẩu tạm ngẫu nhiên 16 ký tự đạt policy, hiển thị một lần cho admin, thu hồi mọi refresh token (`RevokedReason = PasswordReset`) và đổi security stamp, nên mọi phiên đang mở của user đó kết thúc ngay. Audit log ghi hành động nhưng không ghi mật khẩu. Không áp dụng cho chính admin đang thao tác (dùng đổi mật khẩu trong profile), cho tài khoản Admin khác, và cho tài khoản đã xoá dữ liệu.
 
-**Báo cáo:** Chọn 3/6/12/24 tháng gần nhất (tối đa 36 qua service), theo UTC, tháng hiện tại tính cả. Mỗi tháng gồm số đơn ứng tuyển (theo `AppliedAt`), user Candidate/Employer mới (theo `CreatedAt` và role), job mới, số payment Paid và doanh thu (chỉ `Status = Paid`, theo `PaidAt`, tách theo `PaymentPurpose`). Tháng không có dữ liệu hiện 0. Kèm top 10 công ty và top 10 tin theo số đơn trong khoảng.
+**Báo cáo:** Chọn 3/6/12/24 tháng gần nhất (tối đa 36 qua service), theo UTC, tháng hiện tại tính cả. Mỗi tháng gồm số đơn ứng tuyển (theo `AppliedAt`), Candidate mới (theo `CreatedAt` của tài khoản và role), Employer mới (theo `JoinedAt` của hồ sơ employer, vì phần lớn employer nâng cấp từ tài khoản candidate có sẵn), job mới, số payment Paid và doanh thu (chỉ `Status = Paid`, theo `PaidAt`, tách theo `PaymentPurpose`). Tháng không có dữ liệu hiện 0. Kèm top 10 công ty và top 10 tin theo số đơn trong khoảng.
 
 **Gói dịch vụ:** Admin sửa tên, giá (số nguyên VND), số tin, thời hạn, thứ tự hiển thị và trạng thái mở bán. Code và đối tượng (Employer/Candidate) không đổi. Gói FREE luôn giá 0 và luôn mở bán vì mọi công ty quay về gói này khi hết hạn. Không xóa gói, chỉ ngưng bán. Giá mới áp dụng cho checkout mới; payment đang Pending giữ số tiền đã chốt lúc tạo. Trang Premium của ứng viên hiển thị giá và thời hạn từ gói `PREMIUM_MONTHLY`.
 
@@ -63,6 +70,6 @@ Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay.
 
 **Thông báo hàng loạt:** Admin chọn đối tượng (tất cả ứng viên và nhà tuyển dụng, chỉ ứng viên, chỉ nhà tuyển dụng, hoặc thành viên Active của một công ty), nhập tiêu đề ≤ 200 và nội dung ≤ 2000 ký tự, xem trước số người nhận rồi xác nhận gửi. Chỉ tài khoản đang active nhận; admin không nhận vì không có inbox. Thông báo có Kind `Broadcast`, hiện trong `/notifications`, không thu hồi được. Audit log ghi đối tượng và số người nhận.
 
-**Tranh chấp hồ sơ:** Admin tìm đơn theo ứng viên, email, job, công ty hoặc trạng thái, rồi xem: CV đúng như lúc nộp (snapshot), thư xin việc, toàn bộ lịch sử trạng thái kèm email người đổi và ghi chú, lịch phỏng vấn, và các thông báo ứng viên đã nhận về job đó (khớp theo job id hoặc tên job trong nội dung, từ ngày nộp). Trang chỉ đọc; việc xem không ghi audit log.
+**Tranh chấp hồ sơ:** Admin tìm đơn theo ứng viên, email, job, công ty hoặc trạng thái, rồi xem: CV đúng như lúc nộp (snapshot), thư xin việc, toàn bộ lịch sử trạng thái kèm email người đổi và ghi chú, lịch phỏng vấn, và các thông báo ứng viên đã nhận về job đó (từ ngày nộp). Mọi thông báo employer gửi ứng viên (tin nhắn tự do, đổi trạng thái, lịch phỏng vấn) đều mang job id nên được khớp chính xác; thông báo cũ chưa có job id thì khớp theo tên job trong nội dung. Trang chỉ đọc; việc xem không ghi audit log.
 
-**Xóa dữ liệu cá nhân:** Chỉ áp dụng cho tài khoản ứng viên (không admin, không phải chính mình, không đang là thành viên công ty). Admin nhập lý do và gõ lại email để xác nhận. Hệ thống xóa các trường hồ sơ, nội dung và file CV (resume chưa dùng để nộp thì xóa hẳn, resume đã nộp thì làm rỗng vì đơn còn trỏ tới), thư xin việc và snapshot trong đơn, việc đã lưu, hộp thư, liên kết đăng nhập ngoài; khóa tài khoản dưới email `deleted-<id>@deleted.invalid`, thu hồi phiên, và thay email cũ trong audit log bằng `[deleted user]`. Giữ lại đơn ứng tuyển (trạng thái, ngày, lịch sử, phỏng vấn) để pipeline của nhà tuyển dụng không gãy, điểm và nội dung review để điểm công ty không đổi, và thanh toán cho kế toán. Không hoàn tác được. File CV bị xóa sau khi DB commit.
+**Xóa dữ liệu cá nhân:** Chỉ áp dụng cho tài khoản ứng viên (không admin, không phải chính mình, không đang là thành viên Active của công ty). Admin nhập lý do và gõ lại email để xác nhận. Hệ thống xóa các trường hồ sơ, nội dung và file CV (resume chưa dùng để nộp thì xóa hẳn, resume đã nộp thì làm rỗng vì đơn còn trỏ tới), thư xin việc và snapshot trong đơn, việc đã lưu, hộp thư, liên kết đăng nhập ngoài; yêu cầu join công ty còn Pending hoặc đã Rejected bị xoá cùng role Employer, và tên trong audit log của yêu cầu đó được thay bằng `[deleted user]`. Đơn đang mở chuyển `Withdrawn` (history note `Candidate data erased`), lịch phỏng vấn `Scheduled` chuyển `Cancelled`; đơn Offered hoặc đã đóng giữ kết quả. Thông báo "New application" của employer giữ lại nhưng bỏ tên ứng viên và tên CV. Tài khoản bị khóa dưới email `deleted-<id>@deleted.invalid`, thu hồi phiên, và email cũ trong audit log được thay bằng `[deleted user]`; sau đó không Enable lại và không reset mật khẩu được. Giữ lại đơn ứng tuyển (ngày, lịch sử, phỏng vấn) để pipeline của nhà tuyển dụng không gãy, điểm và nội dung review để điểm công ty không đổi, và thanh toán cho kế toán. Không hoàn tác được. File CV bị xóa sau khi DB commit.
