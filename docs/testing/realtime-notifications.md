@@ -2,7 +2,7 @@
 
 Date: 2026-11-30 (verification run). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`.
 
-Verdict: **local build, full test suite, migration-script generation and disposable-wrapper browser checks passed; MySQL provider gates and production-app startup were NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task.
+Verdict: **local build, full test suite and migration-script generation passed. Disposable-wrapper browser work was a partial smoke test, not full browser acceptance: a 320 px responsive failure was reproduced and browser reconnect remains UNVERIFIED. MySQL provider gates and production-app startup were NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task.
 
 ## 1. What ran and what did not
 
@@ -12,7 +12,7 @@ Verdict: **local build, full test suite, migration-script generation and disposa
 | Full `hotjob.Tests` suite | RUN, exit 0 | 1282 passed, 0 failed, 0 skipped, 1 m 10 s |
 | Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
 | `git diff --check` | RUN, exit 0 | no whitespace errors |
-| Disposable wrapper browser checks | RUN | section 5; real product components/services, synthetic identities, isolated SQLite, loopback only |
+| Disposable wrapper browser checks | PARTIAL SMOKE | section 5; real product/components, synthetic identities, isolated SQLite, loopback only. 320 px failure reproduced; reconnect NOT VERIFIED; not full acceptance |
 | MySQL migration preservation / legacy fixture | **NOT RUN** | no approved disposable MySQL database; section 3 |
 | Real MySQL two-connection races / recipient-delete rollback | **NOT RUN** | same reason; section 3 |
 | Approved disposable production app startup (`NotificationVerification`) | **NOT RUN** | no approved DB; production `Program.cs` was never executed; section 3 |
@@ -33,10 +33,12 @@ dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Releas
 # Passed! - Failed: 0, Passed: 1282, Skipped: 0, Total: 1282, Duration: 1 m 10 s. Exit 0.
 # Restore also reported pre-existing NU1903 for SQLitePCLRaw.lib.e_sqlite3 2.1.10.
 
+$previousConnection = $env:ConnectionStrings__DefaultConnection
 $env:ConnectionStrings__DefaultConnection = "Server=127.0.0.1;Port=3306;Database=hotjob_notification_script_only;User=dummy;Password=dummy;"
 dotnet ef migrations script 20261126154350_RestoreLegacyCompanyAndEmployerActivity AddNotificationBroadcasts --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj
-Remove-Item Env:ConnectionStrings__DefaultConnection
+if ($null -eq $previousConnection) { Remove-Item Env:ConnectionStrings__DefaultConnection } else { $env:ConnectionStrings__DefaultConnection = $previousConnection }
 # Build succeeded, full script emitted (section 4). Exit 0. No connection attempted.
+# The pre-existing value, if any, is restored rather than discarded.
 
 git diff --check
 # no output. Exit 0.
@@ -74,13 +76,26 @@ No migration was applied anywhere. Therefore the following remain **blocked**:
   edits, same broadcast key) and the second-connection recipient-delete rollback.
 - Step 4 production JWT validation, real MySQL fan-out and production startup/seeding.
 
-### Required fixture SQL when an approved disposable database exists
+### Required procedure when an approved disposable database exists
 
-Before the first migration command, require a **new, empty, explicitly approved** database.
-Verify `HOTJOB_NOTIFICATION_TEST_CONNECTION` is nonempty and still points to that database
-without printing its value. Keep this SQL session open, stop on any error, and roll back
-rather than continuing after a failed insert. This supplies the Identity/profile/job/
-application foreign-key prerequisites; the SQLite `TestFixture` cannot seed MySQL.
+These steps are **not executed in this task**. Their order is mandatory: a new empty
+database must be migrated to the old baseline before the fixture can be inserted.
+
+1. **Validate.** Require a **new, empty, explicitly approved** database. Verify
+   `HOTJOB_NOTIFICATION_TEST_CONNECTION` is nonempty and still identifies that database
+   without printing its value. Never use the default or an unknown database; never
+   downgrade a populated one. Record the pre-migration state.
+2. **Migrate to the old baseline** on that empty database (PowerShell only):
+
+```powershell
+dotnet ef database update 20261126154350_RestoreLegacyCompanyAndEmployerActivity --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
+```
+
+3. **Seed and capture old values in one SQL session.** Keep this session open for its
+   session variables. Stop on any error; roll back rather than continuing after a failed
+   insert. The fixture supplies the Identity/profile/job/application foreign-key
+   prerequisites; the SQLite `TestFixture` cannot seed MySQL. Record the two non-personal
+   result sets exactly as "before" values.
 
 ```sql
 START TRANSACTION;
@@ -126,18 +141,35 @@ SELECT Id, ApplicationId, Round, InterviewDate, LocationOrLink, InterviewType, N
 FROM Interviews WHERE Id = @verify_interview;
 ```
 
-Record the two non-personal result sets, then run:
+4. **Apply the new migrations** in the terminal (PowerShell only). Do not run SQL here:
 
 ```powershell
-dotnet ef database update 20261126154350_RestoreLegacyCompanyAndEmployerActivity --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
-# re-run both SELECTs and compare every value
 dotnet ef database update AddNotificationBroadcasts --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
-SELECT Revision FROM Interviews WHERE Id = @verify_interview;  # require 0
 ```
 
-Then run the two-connection race cases and destructive assertions with **additional**
-fixture rows in that disposable database. Do not delete preservation rows or real data.
-Do not label a lock-timeout/deadlock an aborted attempt as a successful replay.
+5. **Compare in the same SQL session as step 3.** Re-run both SELECTs, compare every
+   recorded value, then check the interview revision. All statements below are SQL, not
+   PowerShell; `@verify_user` and `@verify_interview` still exist in the open session.
+
+```sql
+SELECT Id, Title, Content, Kind, RelatedJobPostingId, IsRead, CreatedAt
+FROM Notifications WHERE UserId = @verify_user ORDER BY Id;
+SELECT Id, ApplicationId, Round, InterviewDate, LocationOrLink, InterviewType, Notes, Status
+FROM Interviews WHERE Id = @verify_interview;
+SELECT Revision FROM Interviews WHERE Id = @verify_interview;
+```
+
+Require `Revision = 0` and an exact value-for-value match with the step 3 outputs.
+Assert legacy IDs/values/read flags survive, nullable broadcast keys coexist, duplicate
+non-null broadcast copies fail, and JobAlert uniqueness plus user-delete cascade and
+restrictive broadcast FK behave as specified. Use **additional** fixture rows in this
+disposable database for constraint/destructive assertions; do not delete the preservation
+fixture or real data.
+
+6. **Races.** Run the two-connection cases (ATS close, owner/admin membership, identical
+   interview edits, same broadcast key) and the second-connection recipient-delete
+   rollback. A deadlock/lock-timeout may abort an attempt; never label an aborted attempt
+   a successful replay. Retry with the original broadcast key when applicable.
 
 ## 4. Regenerated additive migration script
 
@@ -242,7 +274,7 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 - Viewports 320/768/1024/1440 measured. Toggle visible and `#site-menu` hidden at 320/768/1024; at 1440 menu visible without toggle, link rect `x=403,y=14,w=140,h=44`.
 - **Potential defect:** at 320, `document.documentElement.scrollWidth = 357` while `innerWidth = 320` (37 px horizontal overflow). Overflowing elements begin at `section.workspace-header`/`section.workspace-card` (width 341) on the candidate page with long notification content. Screenshot: `C:/Users/phat/AppData/Local/Temp/opencode/task15-width320.png`. Repro: candidate identity, `/notifications`, 320 px viewport. Task 4 reported no overflow at 320 with shorter employer seed content, so this may be content-driven min-width behaviour; it needs product triage, not a product edit in this task.
 - Console on the candidate tab after the harness fix: `info` entries for `_blazor` normalization and WebSocket connected; zero `error`, zero `warning`, zero uncaught exceptions.
-- **Not verified:** disconnect/reconnect. `browse emulate offline` set the flag but the existing Blazor WebSocket stayed connected (the probe arrived while "offline"), so no reconnect claim is made. Deterministic renderer test `Disconnect_PausesUntilReconnect` passed in the suite; it is not browser proof.
+- **Not verified:** disconnect/reconnect. `browse emulate offline` set the flag but the existing Blazor WebSocket stayed connected (the probe arrived while "offline"), so no reconnect claim is made. A bounded follow-up inspected the live page: `window.Blazor` is undefined and `Object.keys(window)` contains no `blazor` key; only `_framework/blazor.web.*.js` is loaded, so no public `Blazor.disconnect()` / `Blazor.reconnect()` method was available to drive an explicit application-level socket cycle. Deterministic renderer test `Disconnect_PausesUntilReconnect` passed in the suite; it is not browser proof.
 - **Not exercised in browser:** production JWT validation, MySQL behaviour, MyApplications interview page UTC label, 10,000-recipient boundary, sign-out clearing, disabled-account sign-out, transient DB failure/retry, 10,001-recipient rejection, empty-inbox state.
 
 ## 6. Acceptance group traceability (spec section 11)
@@ -267,5 +299,12 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
   harness technique, not a supported multi-instance deployment.
 - This record does not establish MySQL migration safety, real concurrency correctness,
   production JWT validation, or browser reconnect. Those gates must pass before release.
-- Existing deferred Minor review items are retained for the final whole-branch review;
-  none were silently discarded by this verification task.
+- **Deferred observations (not triaged here).** Full ledger:
+  `.superpowers/sdd/2026-11-28-realtime-notifications/progress.md` (ignored working file).
+  Durable summary for final whole-branch review: Task 4 `ScriptedInbox.MarkReadAsync`
+  failure-policy capture; Task 7 detach/history and cancellation-injection Minors; Task 8
+  legacy whitespace-only resubmission; Task 9 added/deleted target tracking, argument count
+  and timestamp assertions; Task 10 recipient-activity sampling and Pending-caller seed;
+  Tasks 12/13 MySQL duplicate-code classification, DTO annotation coverage and optional
+  response attributes; Task 14 `ab-summary` CSS and unknown Validation/Unauthorized mapping;
+  plus the 320 px overflow from section 5.7. None were silently discarded or fixed here.
