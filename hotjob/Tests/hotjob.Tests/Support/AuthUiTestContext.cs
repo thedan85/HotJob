@@ -2,6 +2,7 @@ using System.Reflection;
 using hotjob.Components;
 using hotjob.Components.Pages;
 using hotjob.DTOs.Authentication;
+using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
@@ -30,6 +31,7 @@ internal sealed class AuthUiOptions
     public INotificationRealtime? NotificationRealtime { get; set; }
     public INotificationBroadcaster? NotificationBroadcaster { get; set; }
     public INotificationInboxService? Inbox { get; set; }
+    public IAdminBroadcastService? AdminBroadcastService { get; set; }
 }
 
 /// <summary>
@@ -110,6 +112,8 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddSingleton(gate);
         collection.AddSingleton(new NotificationFeed(inbox, gate));
         collection.AddSingleton<INotificationRealtime>(realtime);
+        if (options.AdminBroadcastService is not null)
+            collection.AddSingleton(options.AdminBroadcastService);
         collection.AddSingleton(TimeProvider.System);
         collection.AddScoped<NotificationCircuitState>();
         collection.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
