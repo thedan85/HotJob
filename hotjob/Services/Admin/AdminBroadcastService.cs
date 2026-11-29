@@ -1,0 +1,286 @@
+using System.Data.Common;
+using hotjob.Data;
+using hotjob.DTOs.Notifications;
+using hotjob.Models;
+using hotjob.Models.Admin;
+using hotjob.Services.Common;
+using hotjob.Services.Notifications;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using MySqlConnector;
+
+namespace hotjob.Services.Admin;
+
+/// <summary>
+/// Claims a request key with a unique insert, fans out in the same transaction, then pushes
+/// only after the commit is acknowledged. All writes use an isolated scope so a failed claim
+/// can be cleared without touching entities tracked by the caller.
+/// </summary>
+public sealed class AdminBroadcastService(
+    IServiceScopeFactory scopes,
+    IAdminAuditService auditService,
+    TimeProvider timeProvider,
+    INotificationBroadcaster broadcaster,
+    ILogger<AdminBroadcastService> logger) : IAdminBroadcastService
+{
+    private const int RecipientLimit = 10_000;
+    private const int BatchSize = 500;
+    private const int MaxTitleLength = 200;
+    private const int MaxContentLength = 2000;
+
+    public async Task<ServiceResult<BroadcastResultDto>> SendAsync(
+        CreateBroadcastRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        // Capture identity once. A later circuit identity switch cannot reattribute this send.
+        var actingAdminId = await ResolveActorIdAsync().ConfigureAwait(false);
+        if (actingAdminId is null)
+            return Unauthorized("An authenticated database administrator is required.");
+
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var actor = await db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(user => user.Id == actingAdminId, cancellationToken)
+            .ConfigureAwait(false);
+        if (actor is null || !actor.IsActive || string.IsNullOrWhiteSpace(actor.Email))
+            return Unauthorized("An active administrator with an email is required.");
+
+        var actorIsAdmin = await db.UserRoles
+            .AnyAsync(
+                link => link.UserId == actingAdminId
+                    && db.Roles.Any(role => role.Id == link.RoleId && role.Name == AppRoles.Admin),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!actorIsAdmin)
+            return Unauthorized("The acting user is not an administrator.");
+
+        var (audience, title, content, validationError) = Normalize(request);
+        if (validationError is not null)
+            return Validation(validationError);
+
+        var createdAt = timeProvider.GetUtcNow().UtcDateTime;
+        var submission = new NotificationBroadcast
+        {
+            AdminUserId = actingAdminId,
+            RequestId = request.RequestId,
+            Audience = audience,
+            Title = title,
+            Content = content,
+            CreatedAt = createdAt
+        };
+
+        List<string> recipients;
+        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+        {
+            db.NotificationBroadcasts.Add(submission);
+            var collision = false;
+            try
+            {
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateException exception) when (IsClaimConflict(exception))
+            {
+                collision = true;
+            }
+
+            if (collision)
+            {
+                // The failed unit of work belongs only to this scope; a clean scope replays.
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                return await ReplayAsync(
+                    actingAdminId, request.RequestId, audience, title, content, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            try
+            {
+                recipients = await SelectRecipientsAsync(db, audience, cancellationToken).ConfigureAwait(false);
+                if (recipients.Count == 0)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    return Validation("No active recipients match this audience.");
+                }
+
+                if (recipients.Count > RecipientLimit)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                    return Conflict($"Broadcast exceeds the {RecipientLimit} recipient limit.");
+                }
+
+                for (var offset = 0; offset < recipients.Count; offset += BatchSize)
+                {
+                    db.Notifications.AddRange(recipients
+                        .Skip(offset)
+                        .Take(BatchSize)
+                        .Select(userId => new Notification
+                        {
+                            UserId = userId,
+                            Title = title,
+                            Content = content,
+                            Kind = NotificationKinds.AdminBroadcast,
+                            BroadcastId = submission.Id,
+                            IsRead = false,
+                            CreatedAt = createdAt
+                        }));
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                submission.RecipientCount = recipients.Count;
+                db.AdminAuditLogs.Add(new AdminAuditLog
+                {
+                    AdminUserId = actingAdminId,
+                    AdminEmail = actor.Email!,
+                    Action = AuditActions.NotificationBroadcast,
+                    TargetType = AuditTargetTypes.NotificationBroadcast,
+                    TargetId = submission.Id.ToString(),
+                    Detail = $"Audience={audience}; Recipients={recipients.Count}; Submission={submission.Id}",
+                    CreatedAt = createdAt
+                });
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+                throw;
+            }
+
+            try
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                // The commit may have landed. Never claim rollback, never issue a new key, never push.
+                logger.LogError(
+                    exception,
+                    "Broadcast commit acknowledgement lost for request {RequestId}; outcome unknown.",
+                    request.RequestId);
+                return Conflict("Broadcast outcome is unknown; retry with the same RequestId.");
+            }
+        }
+
+        var result = new BroadcastResultDto(submission.Id, submission.RecipientCount, submission.CreatedAt);
+        foreach (var userId in recipients)
+        {
+            try
+            {
+                await broadcaster.NotifyAsync(userId, title, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                // Best-effort invalidation after commit; it cannot change the persisted result.
+                logger.LogWarning(
+                    exception,
+                    "Broadcast invalidation for user {UserId} failed after commit.",
+                    userId);
+            }
+        }
+
+        return ServiceResult<BroadcastResultDto>.Ok(result);
+    }
+
+    private async Task<ServiceResult<BroadcastResultDto>> ReplayAsync(
+        string adminId,
+        Guid requestId,
+        string audience,
+        string title,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+        var existing = await db.NotificationBroadcasts.AsNoTracking()
+            .SingleOrDefaultAsync(
+                submission => submission.AdminUserId == adminId && submission.RequestId == requestId,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (existing is null)
+            return Conflict("A broadcast with this RequestId is still in flight; retry later.");
+
+        if (!string.Equals(existing.Audience, audience, StringComparison.Ordinal)
+            || !string.Equals(existing.Title, title, StringComparison.Ordinal)
+            || !string.Equals(existing.Content, content, StringComparison.Ordinal))
+            return Conflict("This RequestId was already used with a different broadcast.");
+
+        return ServiceResult<BroadcastResultDto>.Ok(
+            new BroadcastResultDto(existing.Id, existing.RecipientCount, existing.CreatedAt));
+    }
+
+    private async Task<string?> ResolveActorIdAsync()
+    {
+        try
+        {
+            return await auditService.GetRequiredAdminIdAsync().ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
+    private static async Task<List<string>> SelectRecipientsAsync(
+        ApplicationDbContext db,
+        string audience,
+        CancellationToken cancellationToken)
+    {
+        IQueryable<string> query = audience switch
+        {
+            "All" => db.Users.Where(user => user.IsActive).Select(user => user.Id),
+            "Candidate" => RoleRecipients(db, AppRoles.Candidate),
+            _ => RoleRecipients(db, AppRoles.Employer)
+        };
+
+        return await query.Distinct()
+            .Take(RecipientLimit + 1)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static IQueryable<string> RoleRecipients(ApplicationDbContext db, string role) =>
+        from link in db.UserRoles
+        join roleRow in db.Roles.Where(candidate => candidate.Name == role) on link.RoleId equals roleRow.Id
+        join user in db.Users.Where(candidate => candidate.IsActive) on link.UserId equals user.Id
+        select link.UserId;
+
+    private static (string Audience, string Title, string Content, string? Error) Normalize(
+        CreateBroadcastRequest? request)
+    {
+        if (request is null)
+            return (string.Empty, string.Empty, string.Empty, "Broadcast data is required.");
+
+        if (request.RequestId == Guid.Empty)
+            return (string.Empty, string.Empty, string.Empty, "A valid RequestId is required.");
+
+        if (request.Audience is not ("All" or "Candidate" or "Employer"))
+            return (string.Empty, string.Empty, string.Empty, "Audience must be All, Candidate or Employer.");
+
+        var title = request.Title?.Trim() ?? string.Empty;
+        var content = request.Content?.Trim() ?? string.Empty;
+        if (title.Length == 0 || title.Length > MaxTitleLength)
+            return (string.Empty, string.Empty, string.Empty, "Title must be 1 to 200 characters.");
+        if (content.Length == 0 || content.Length > MaxContentLength)
+            return (string.Empty, string.Empty, string.Empty, "Content must be 1 to 2000 characters.");
+
+        return (request.Audience, title, content, null);
+    }
+
+    // Only the claim's own unique index counts as a replay; other storage errors must roll back.
+    private static bool IsClaimConflict(DbUpdateException exception) =>
+        exception.InnerException is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyEntry }
+        || exception.InnerException is DbException databaseException
+            && databaseException.Message.Contains(
+                "UNIQUE constraint failed: NotificationBroadcasts.AdminUserId",
+                StringComparison.OrdinalIgnoreCase);
+
+    private static ServiceResult<BroadcastResultDto> Unauthorized(string message) =>
+        ServiceResult<BroadcastResultDto>.Fail(ServiceErrorType.Unauthorized, message);
+
+    private static ServiceResult<BroadcastResultDto> Validation(string message) =>
+        ServiceResult<BroadcastResultDto>.Fail(ServiceErrorType.Validation, message);
+
+    private static ServiceResult<BroadcastResultDto> Conflict(string message) =>
+        ServiceResult<BroadcastResultDto>.Fail(ServiceErrorType.Conflict, message);
+}
