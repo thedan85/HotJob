@@ -53,4 +53,10 @@ public class Notification
 
     /// <summary>Related job posting; null when deleted or when the notification is not job-specific.</summary>
     public Job.JobPosting? RelatedJob { get; set; }
+
+    /// <summary>Broadcast submission this copy belongs to; null for ordinary events.</summary>
+    public int? BroadcastId { get; set; }
+
+    /// <summary>Broadcast submission; no cascading delete.</summary>
+    public NotificationBroadcast? Broadcast { get; set; }
 }

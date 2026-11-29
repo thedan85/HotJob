@@ -34,6 +34,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<ReviewReport> ReviewReports => Set<ReviewReport>();
     public DbSet<SavedJob> SavedJobs => Set<SavedJob>();
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<NotificationBroadcast> NotificationBroadcasts => Set<NotificationBroadcast>();
     public DbSet<MatchScore> MatchScores => Set<MatchScore>();
     public DbSet<ModelTrainingLog> ModelTrainingLogs => Set<ModelTrainingLog>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
@@ -130,6 +131,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Notification>()
             .HasOne(x => x.RelatedJob).WithMany().HasForeignKey(x => x.RelatedJobPostingId)
             .OnDelete(DeleteBehavior.SetNull);
+        // ponytail: NULL BroadcastId stays repeatable; a referenced submission cannot be deleted.
+        modelBuilder.Entity<Notification>()
+            .HasOne(x => x.Broadcast).WithMany().HasForeignKey(x => x.BroadcastId)
+            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.BroadcastId }).IsUnique();
+        modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.CreatedAt, x.Id });
+
+        modelBuilder.Entity<NotificationBroadcast>()
+            .HasIndex(x => new { x.AdminUserId, x.RequestId }).IsUnique();
 
         modelBuilder.Entity<MatchScore>().HasKey(x => new { x.JobPostingId, x.ResumeId });
         modelBuilder.Entity<MatchScore>().HasOne(x => x.JobPosting).WithMany(x => x.MatchScores).HasForeignKey(x => x.JobPostingId).OnDelete(DeleteBehavior.Cascade);
