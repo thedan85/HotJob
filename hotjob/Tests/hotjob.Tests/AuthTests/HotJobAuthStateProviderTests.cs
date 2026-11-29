@@ -65,33 +65,53 @@ public sealed class HotJobAuthStateProviderTests
     }
 
     [Fact]
-    public async Task TrySignOutUser_ClearsOnlyMatchingIdentityAndNotifiesOnce()
+    public async Task TrySignOutSession_ClearsOnlyCapturedRevisionAndNotifiesOnce()
     {
         var session = new AuthSession();
         var provider = new HotJobAuthStateProvider(session);
         provider.SignIn(Tokens("Candidate", userId: "user-1"));
+        var captured = provider.CaptureSession();
         var notifications = 0;
         provider.AuthenticationStateChanged += _ => notifications++;
 
-        Assert.False(provider.TrySignOutUser("user-2"));
+        Assert.False(provider.TrySignOutSession(new AuthSessionSnapshot("user-2", captured.Revision)));
         Assert.True(session.IsAuthenticated);
         Assert.Equal(0, notifications);
 
-        Assert.True(provider.TrySignOutUser("user-1"));
+        Assert.True(provider.TrySignOutSession(captured));
         Assert.False(session.IsAuthenticated);
         Assert.False((await provider.GetAuthenticationStateAsync()).User.Identity!.IsAuthenticated);
         Assert.Equal(1, notifications);
     }
 
     [Fact]
-    public async Task TrySignOutUser_ReplacedIdentitySurvivesOlderRequest()
+    public async Task TrySignOutSession_RejectsNewSessionForSameUser()
+    {
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session);
+        var tokens = Tokens("Candidate", userId: "user-1");
+        session.SetTokens(tokens: tokens);
+        var captured = provider.CaptureSession();
+
+        provider.SignOut();
+        session.SetTokens(tokens: tokens);
+
+        Assert.False(provider.TrySignOutSession(captured));
+        var state = await provider.GetAuthenticationStateAsync();
+        Assert.True(state.User.Identity!.IsAuthenticated);
+        Assert.Equal("user-1", state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value);
+    }
+
+    [Fact]
+    public async Task TrySignOutSession_ReplacedIdentitySurvivesOlderRequest()
     {
         var session = new AuthSession();
         var provider = new HotJobAuthStateProvider(session);
         provider.SignIn(Tokens("First", userId: "user-1"));
+        var captured = provider.CaptureSession();
         provider.SignIn(Tokens("Second", userId: "user-2"));
 
-        Assert.False(provider.TrySignOutUser("user-1"));
+        Assert.False(provider.TrySignOutSession(captured));
 
         var state = await provider.GetAuthenticationStateAsync();
         Assert.True(state.User.Identity!.IsAuthenticated);

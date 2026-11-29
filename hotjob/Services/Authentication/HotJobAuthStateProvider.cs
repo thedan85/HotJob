@@ -3,10 +3,14 @@ using Microsoft.AspNetCore.Components.Authorization;
 
 namespace hotjob.Services.Authentication;
 
+/// <summary>Identity and revision captured together before asynchronous work.</summary>
+public readonly record struct AuthSessionSnapshot(string? UserId, long Revision);
+
 public sealed class AuthSession
 {
     private readonly object gate = new();
     private AuthTokens? tokens;
+    private long revision;
 
     public AuthTokens? Tokens
     {
@@ -15,23 +19,39 @@ public sealed class AuthSession
 
     public bool IsAuthenticated => Tokens is not null;
 
-    public void SetTokens(AuthTokens value)
+    public void SetTokens(AuthTokens tokens)
     {
-        lock (gate) tokens = value;
+        lock (gate)
+        {
+            this.tokens = tokens;
+            revision++;
+        }
     }
 
     public void Clear()
     {
-        lock (gate) tokens = null;
+        lock (gate)
+        {
+            tokens = null;
+            revision++;
+        }
     }
 
-    // Check and clear share one critical section so a sign-in cannot land between them.
-    internal bool TryClearIfUser(string userId)
+    internal AuthSessionSnapshot Capture()
+    {
+        lock (gate) return new AuthSessionSnapshot(tokens?.UserId, revision);
+    }
+
+    // Revision distinguishes a new session for the same user from the captured one.
+    internal bool TryClear(AuthSessionSnapshot snapshot)
     {
         lock (gate)
         {
-            if (!string.Equals(tokens?.UserId, userId, StringComparison.Ordinal)) return false;
+            if (revision != snapshot.Revision
+                || !string.Equals(tokens?.UserId, snapshot.UserId, StringComparison.Ordinal))
+                return false;
             tokens = null;
+            revision++;
             return true;
         }
     }
@@ -56,13 +76,16 @@ public sealed class HotJobAuthStateProvider(AuthSession session) : Authenticatio
         NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
     }
 
+    /// <summary>Captures the current session identity and revision before async work.</summary>
+    public AuthSessionSnapshot CaptureSession() => session.Capture();
+
     /// <summary>
-    /// Clears the session only while it still belongs to <paramref name="userId"/>, so a
-    /// late notification refresh cannot sign out a newer identity.
+    /// Clears only the exact captured session, so a late refresh cannot erase a replacement
+    /// session even when the same user signed back in.
     /// </summary>
-    public bool TrySignOutUser(string userId)
+    public bool TrySignOutSession(AuthSessionSnapshot snapshot)
     {
-        if (!session.TryClearIfUser(userId)) return false;
+        if (!session.TryClear(snapshot)) return false;
         NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
         return true;
     }

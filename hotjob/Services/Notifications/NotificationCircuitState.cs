@@ -35,6 +35,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
     private TaskCompletionSource? waiters;
     private IDisposable? subscription;
     private PeriodicTimer? timer;
+    private AuthSessionSnapshot? sessionSnapshot;
 
     public NotificationCircuitState(
         INotificationInboxService inbox,
@@ -169,15 +170,19 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             {
                 long readGeneration;
                 string? readUser;
+                AuthSessionSnapshot? readSession;
                 lock (sync)
                 {
                     if (disposed || !pending) break;
                     pending = false;
                     readGeneration = generation;
                     readUser = userId;
+                    // Stored by ApplyIdentity, so this snapshot belongs to the same
+                    // generation and was captured before the async read starts.
+                    readSession = sessionSnapshot;
                 }
 
-                await ReadAsync(readGeneration, readUser).ConfigureAwait(false);
+                await ReadAsync(readGeneration, readUser, readSession).ConfigureAwait(false);
             }
         }
         catch (Exception exception)
@@ -207,7 +212,8 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         }
     }
 
-    private async Task ReadAsync(long readGeneration, string? readUser)
+    private async Task ReadAsync(
+        long readGeneration, string? readUser, AuthSessionSnapshot? readSession)
     {
         if (readUser is null)
         {
@@ -261,11 +267,11 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             }
         }
 
-        if (unauthorized)
+        if (unauthorized && readSession is { } captured)
         {
-            // The auth provider owns its tokens. Conditional clear happens there, outside
-            // the state lock, so a newer sign-in cannot be erased by this older result.
-            var cleared = authStateProvider.TrySignOutUser(readUser);
+            // The auth provider owns its tokens. Conditional clear uses the revision
+            // captured before the read, so a replacement session for the same user survives.
+            var cleared = authStateProvider.TrySignOutSession(captured);
             lock (sync)
             {
                 if (disposed || readGeneration != generation || !cleared) return;
@@ -334,6 +340,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             userId = identity;
             generation++;
             transitionGeneration = generation;
+            sessionSnapshot = authStateProvider.CaptureSession();
             unreadCount = 0;
             isStale = false;
             if (refresh)

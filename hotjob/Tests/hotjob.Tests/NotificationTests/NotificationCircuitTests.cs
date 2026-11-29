@@ -311,6 +311,40 @@ public sealed class NotificationCircuitTests
     }
 
     [Fact]
+    public async Task StaleUnauthorized_DoesNotClearSameUserReauthentication()
+    {
+        // Only the read captured before reauthentication is Unauthorized; the new session
+        // must see a healthy inbox so the test isolates the stale-session clear.
+        var inbox = new ScriptedInbox(call => call == 1
+            ? ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Account is not active.")
+            : ServiceResult<int>.Ok(0))
+        {
+            FirstCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            ReleaseFirstCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var auth = SignInAs("user-1");
+        await using var state = new NotificationCircuitState(
+            inbox,
+            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance),
+            auth,
+            new CircuitDbGate(),
+            new ManualTimeProvider(Start));
+
+        var refresh = state.RefreshAsync();
+        await inbox.FirstCallStarted.Task.WaitAsync(Bounded);
+        auth.SignOut();
+        auth.SignIn(Tokens("user-1"));
+        inbox.ReleaseFirstCall!.TrySetResult();
+        await refresh.WaitAsync(Bounded);
+
+        var principal = await auth.GetAuthenticationStateAsync();
+        Assert.True(principal.User.Identity!.IsAuthenticated);
+        Assert.Equal("user-1", state.UserId);
+        Assert.Equal(0, state.UnreadCount);
+        Assert.False(state.IsStale);
+    }
+
+    [Fact]
     public async Task SubscriptionInstallation_IsDiscardedAfterDisposal()
     {
         var realtime = new BarricadedRealtime();
