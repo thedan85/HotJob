@@ -25,7 +25,7 @@
                 <div class="workspace-actions">
                     <span class="workspace-sub" aria-live="polite">@unreadCount unread</span>
                     <button class="workspace-btn workspace-btn-secondary" type="button"
-                            @onclick="MarkAllReadAsync" disabled="@(isMarking || unreadCount == 0)">
+                            @onclick="MarkAllReadAsync" disabled="@(isMarking || markingId is not null || unreadCount == 0)">
                         @(isMarking ? "Marking…" : "Mark all read")
                     </button>
                 </div>
@@ -35,14 +35,14 @@
             {
                 <div class="workspace-alert" role="status">@staleMessage
                     <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
-                            @onclick="() => LoadAsync()">Retry</button>
+                            @onclick="RetryAsync">Retry</button>
                 </div>
             }
             @if (!string.IsNullOrWhiteSpace(loadError))
             {
                 <div class="workspace-alert" role="alert">@loadError</div>
                 <div class="workspace-actions">
-                    <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="() => LoadAsync()">Retry</button>
+                    <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="RetryAsync">Retry</button>
                 </div>
             }
             else if (paged is null)
@@ -96,7 +96,7 @@
                                     {
                                         <div class="workspace-toolbar-actions">
                                             <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
-                                                    disabled="@(markingId == note.Id)"
+                                                    disabled="@(isMarking || markingId == note.Id)"
                                                     @onclick="() => MarkReadAsync(note.Id)">
                                                 @(markingId == note.Id ? "Marking…" : "Mark read")
                                             </button>
@@ -220,6 +220,17 @@
     private bool IsCurrent(int action, long expected) =>
         !disposed && action == actionVersion && expected == CircuitState.Generation;
 
+    // Explicit recovery drains the authoritative count first. Background Changed
+    // handlers never do this, so list refresh cannot feed back into another drain.
+    private async Task RetryAsync()
+    {
+        if (disposed) return;
+        await CircuitState.RefreshAsync();
+        if (disposed) return;
+        SyncGeneration();
+        await LoadAsync();
+    }
+
     private async Task LoadAsync(int requestedPage = 0)
     {
         SyncGeneration();
@@ -284,6 +295,7 @@
 
     private async Task MarkReadAsync(int notificationId)
     {
+        if (isMarking) return;
         SyncGeneration();
         actionMessage = null;
         var action = ++actionVersion;
@@ -321,6 +333,7 @@
 
     private async Task MarkAllReadAsync()
     {
+        if (markingId is not null) return;
         SyncGeneration();
         actionMessage = null;
         var action = ++actionVersion;

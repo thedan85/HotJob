@@ -14,12 +14,21 @@ internal sealed class ScriptedInbox(INotificationInboxService inner) : INotifica
     public bool FailList { get; set; }
     public bool FailCount { get; set; }
     public int? CountOverride { get; set; }
+    public bool FailMarkRead { get; set; }
+    public bool FailSecondMarkRead { get; set; }
+    public bool FailMarkAllRead { get; set; }
     public bool HoldList { get; set; }
     public bool HoldMarkRead { get; set; }
+    public bool HoldSecondMarkRead { get; set; }
+    public bool HoldMarkAllRead { get; set; }
     public TaskCompletionSource? ListStarted { get; set; }
     public TaskCompletionSource? ListGate { get; set; }
     public TaskCompletionSource? MarkReadStarted { get; set; }
     public TaskCompletionSource? MarkReadGate { get; set; }
+    public TaskCompletionSource? SecondMarkReadStarted { get; set; }
+    public TaskCompletionSource? SecondMarkReadGate { get; set; }
+    public TaskCompletionSource? MarkAllReadStarted { get; set; }
+    public TaskCompletionSource? MarkAllReadGate { get; set; }
 
     public async Task<ServiceResult<PagedResponse<NotificationDto>>> ListAsync(
         string? userId, int page, int pageSize, CancellationToken cancellationToken = default)
@@ -48,16 +57,34 @@ internal sealed class ScriptedInbox(INotificationInboxService inner) : INotifica
     public async Task<ServiceResult<NotificationDto>> MarkReadAsync(
         string? userId, int notificationId, CancellationToken cancellationToken = default)
     {
-        if (HoldMarkRead)
+        if (HoldSecondMarkRead)
+        {
+            SecondMarkReadStarted?.TrySetResult();
+            if (SecondMarkReadGate is not null) await SecondMarkReadGate.Task.WaitAsync(cancellationToken);
+        }
+        else if (HoldMarkRead)
         {
             MarkReadStarted?.TrySetResult();
             if (MarkReadGate is not null) await MarkReadGate.Task.WaitAsync(cancellationToken);
         }
 
-        return await inner.MarkReadAsync(userId, notificationId, cancellationToken);
+        var fail = HoldSecondMarkRead ? FailSecondMarkRead : FailMarkRead;
+        return fail
+            ? ServiceResult<NotificationDto>.Fail(ServiceErrorType.Validation, "Read failed.")
+            : await inner.MarkReadAsync(userId, notificationId, cancellationToken);
     }
 
-    public Task<ServiceResult<int>> MarkAllReadAsync(
-        string? userId, CancellationToken cancellationToken = default) =>
-        inner.MarkAllReadAsync(userId, cancellationToken);
+    public async Task<ServiceResult<int>> MarkAllReadAsync(
+        string? userId, CancellationToken cancellationToken = default)
+    {
+        if (HoldMarkAllRead)
+        {
+            MarkAllReadStarted?.TrySetResult();
+            if (MarkAllReadGate is not null) await MarkAllReadGate.Task.WaitAsync(cancellationToken);
+        }
+
+        return FailMarkAllRead
+            ? ServiceResult<int>.Fail(ServiceErrorType.Validation, "Mark all failed.")
+            : await inner.MarkAllReadAsync(userId, cancellationToken);
+    }
 }

@@ -295,7 +295,7 @@
                             {
                                 <div class="workspace-alert" role="status">@messagesError
                                     <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
-                                            @onclick="() => LoadNotificationsAsync()">Retry</button>
+                                            @onclick="RetryNotificationsAsync">Retry</button>
                                 </div>
                             }
 
@@ -585,6 +585,17 @@
 
     private bool IsCurrentMessageAction(int action, long expected) =>
         !disposed && action == messageActionVersion && expected == CircuitState.Generation;
+
+    // Explicit Retry drains the shared count before reloading; background Changed
+    // refreshes stay refresh-free so they cannot loop back into another drain.
+    private async Task RetryNotificationsAsync()
+    {
+        if (disposed) return;
+        await CircuitState.RefreshAsync();
+        if (disposed) return;
+        SyncNotificationGeneration();
+        await LoadNotificationsAsync();
+    }
 
     private async Task LoadNotificationsAsync()
     {

@@ -451,8 +451,9 @@ public sealed class NotificationUiTests
             inbox.ListGate!.TrySetResult();
         }
 
-        await ui.InvokeAsync(ui.Single<Notifications>(), "LoadAsync", 0);
-        Assert.Contains("Second user message", await ui.HtmlAsync());
+        inbox.HoldList = false;
+        await ui.Realtime.PublishAsync(second.Id);
+        await ui.WaitForHtmlAsync(html => html.Contains("Second user message"));
     }
 
     [Fact]
@@ -618,27 +619,35 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
-    public async Task OldAction_DoesNotWriteNewIdentityStatus()
+    public async Task OldFailedAction_DoesNotOverwriteCurrentErrorOrBusyOwner()
     {
         await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
-        var first = await SeedUserAsync(fixture, "action-one@example.test", AppRoles.Candidate);
-        var second = await SeedUserAsync(fixture, "action-two@example.test", AppRoles.Candidate);
-        var note = new Notification { UserId = first.Id, Title = "First user message", CreatedAt = SeededAt };
-        fixture.Db.Notifications.Add(note);
+        var user = await SeedUserAsync(fixture, "failed-action@example.test", AppRoles.Candidate);
+        var note = new Notification { UserId = user.Id, Title = "First user message", CreatedAt = SeededAt };
+        var secondNote = new Notification
+        {
+            UserId = user.Id,
+            Title = "Second user message",
+            CreatedAt = SeededAt.AddMinutes(1)
+        };
+        fixture.Db.Notifications.AddRange(note, secondNote);
         await fixture.Db.SaveChangesAsync();
 
         var inbox = new ScriptedInbox(new NotificationInboxService(
             fixture.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
         {
             HoldMarkRead = true,
+            FailMarkRead = true,
             MarkReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
-            MarkReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            MarkReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            SecondMarkReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            SecondMarkReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
         };
         var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             Fixture = fixture,
             Roles = [AppRoles.Candidate],
-            UserId = first.Id,
+            UserId = user.Id,
             Inbox = inbox
         });
         await using var context = ui;
@@ -646,22 +655,129 @@ public sealed class NotificationUiTests
         await RefreshUiAsync(ui);
         var page = ui.Single<Notifications>();
 
+        const string currentError = "Database unavailable.";
+        ui.SetField(page, "loadError", currentError);
+
         var oldAction = ui.InvokeAsync(page, "MarkReadAsync", note.Id);
+        Task? newAction = null;
         try
         {
             await inbox.MarkReadStarted.Task.WaitAsync(Bounded);
-            ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
-                second.Id, "action-two@example.test", [AppRoles.Candidate]));
-            await ui.WaitForHtmlAsync(html => !html.Contains("First user message"));
+            inbox.HoldMarkRead = false;
+            inbox.HoldSecondMarkRead = true;
+            newAction = ui.InvokeAsync(page, "MarkReadAsync", secondNote.Id);
+
+            // Release the older failure only after the newer action owns the row busy id.
+            inbox.MarkReadGate!.TrySetResult();
+            await oldAction.WaitAsync(Bounded);
+            await inbox.SecondMarkReadStarted.Task.WaitAsync(Bounded);
+
+            Assert.Equal(currentError, ui.GetField<string?>(page, "loadError"));
+            Assert.Equal(secondNote.Id, ui.GetField<int?>(page, "markingId"));
         }
         finally
         {
             inbox.MarkReadGate!.TrySetResult();
+            inbox.SecondMarkReadGate!.TrySetResult();
         }
 
-        await oldAction.WaitAsync(Bounded);
+        if (newAction is not null) await newAction.WaitAsync(Bounded);
+        Assert.Null(ui.GetField<int?>(page, "markingId"));
+    }
 
-        Assert.Null(ui.GetField<string?>(page, "actionMessage"));
+    [Fact]
+    public async Task MarkAllRead_OverlappingRowAction_DoesNotStickBusyState()
+    {
+        await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
+        var user = await SeedUserAsync(fixture, "overlap@example.test", AppRoles.Candidate);
+        var first = new Notification { UserId = user.Id, Title = "First", CreatedAt = SeededAt };
+        fixture.Db.Notifications.AddRange(
+            first,
+            new Notification { UserId = user.Id, Title = "Second", CreatedAt = SeededAt.AddMinutes(1) });
+        await fixture.Db.SaveChangesAsync();
+
+        var inbox = new ScriptedInbox(new NotificationInboxService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
+        {
+            HoldMarkAllRead = true,
+            FailMarkAllRead = true,
+            MarkAllReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            MarkAllReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Fixture = fixture,
+            Roles = [AppRoles.Candidate],
+            UserId = user.Id,
+            Inbox = inbox
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(Notifications));
+        await RefreshUiAsync(ui);
+        var page = ui.Single<Notifications>();
+
+        var all = ui.InvokeAsync(page, "MarkAllReadAsync");
+        Task? row = null;
+        try
+        {
+            await inbox.MarkAllReadStarted.Task.WaitAsync(Bounded);
+            Assert.True(ui.GetField<bool>(page, "isMarking"));
+
+            // Queue a row click while mark-all owns the gate, then release the gate so
+            // neither callback can block the other. The handler must refuse overlap.
+            row = ui.InvokeAsync(page, "MarkReadAsync", first.Id);
+        }
+        finally
+        {
+            inbox.MarkAllReadGate!.TrySetResult();
+        }
+
+        if (row is not null) await row.WaitAsync(Bounded);
+        await all.WaitAsync(Bounded);
+        Assert.Null(ui.GetField<int?>(page, "markingId"));
+        Assert.False(ui.GetField<bool>(page, "isMarking"));
+
+        var markAllButton = Regex.Match(await ui.HtmlAsync(),
+            "<button[^>]*>[\\s\\S]*?Mark all read[\\s\\S]*?</button>").Value;
+        Assert.DoesNotContain("disabled", markAllButton);
+        Assert.DoesNotContain("Marking…", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task Retry_DrainsSharedCountAndClearsStale()
+    {
+        await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
+        var user = await SeedUserAsync(fixture, "retry@example.test", AppRoles.Candidate);
+        fixture.Db.Notifications.Add(new Notification
+        {
+            UserId = user.Id,
+            Title = "Retry message",
+            CreatedAt = SeededAt
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var inbox = new ScriptedInbox(new NotificationInboxService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
+        {
+            FailCount = true
+        };
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Fixture = fixture,
+            Roles = [AppRoles.Candidate],
+            UserId = user.Id,
+            Inbox = inbox
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(Notifications));
+        Assert.Contains("may be out of date", await ui.HtmlAsync());
+
+        inbox.FailCount = false;
+        await ui.InvokeAsync(ui.Single<Notifications>(), "RetryAsync");
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("1 unread of 1", html);
+        Assert.DoesNotContain("may be out of date", html);
     }
 
     [Fact]

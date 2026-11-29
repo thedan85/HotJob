@@ -253,6 +253,28 @@ public sealed class MyApplicationsPageTests
     }
 
     [Fact]
+    public async Task Messages_RetryDrainsSharedCountAndClearsStale()
+    {
+        ScriptedInbox? inbox = null;
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            seedInbox: true,
+            inboxFactory: fx => inbox = new ScriptedInbox(new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster())));
+        inbox!.FailCount = true;
+        var user = ui.Fixture.Db.Users.Single(person => person.Email == "page@example.com");
+        await ui.Realtime.PublishAsync(user.Id);
+        await ui.WaitForHtmlAsync(html => html.Contains("may be out of date"));
+
+        inbox.FailCount = false;
+        await ui.InvokeAsync("RetryNotificationsAsync");
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("1 unread", html);
+        Assert.DoesNotContain("may be out of date", html);
+    }
+
+    [Fact]
     public async Task Messages_EncodedPayloadIsNotRenderedAsMarkup()
     {
         await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1);
