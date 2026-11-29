@@ -7,6 +7,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @inject ICandidatePremiumService PremiumService
 @inject IBillingService BillingService
+@inject hotjob.Services.Common.CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
 @inject NavigationManager Navigation
@@ -205,8 +206,9 @@
         try
         {
             var userId = await GetUserIdAsync();
-            status = await PremiumService.GetStatusAsync(userId);
-            offer = await PremiumService.GetOfferAsync();
+            // The gate keeps these queries from overlapping NavMenu's unread count on the shared DbContext.
+            status = await CircuitDbGate.RunAsync(() => PremiumService.GetStatusAsync(userId));
+            offer = await CircuitDbGate.RunAsync(() => PremiumService.GetOfferAsync());
         }
         catch (Exception exception)
         {
@@ -225,8 +227,9 @@
         isBuying = true;
         try
         {
-            var result = await BillingService.CreateCandidatePremiumCheckoutAsync(
-                await GetUserIdAsync(), offer?.Code ?? Plan.PremiumMonthlyCode, "127.0.0.1");
+            var userId = await GetUserIdAsync();
+            var result = await CircuitDbGate.RunAsync(() => BillingService.CreateCandidatePremiumCheckoutAsync(
+                userId, offer?.Code ?? Plan.PremiumMonthlyCode, "127.0.0.1"));
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the payment.";
