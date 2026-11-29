@@ -314,7 +314,7 @@
                                 <ul class="ma-notes">
                                     @foreach (var note in notifications)
                                     {
-                                        <li class="ma-note @(note.IsRead ? string.Empty : "is-unread")">
+                                        <li @key="note.Id" class="ma-note @(note.IsRead ? string.Empty : "is-unread")">
                                             <div class="ma-note-head">
                                                 <strong>
                                                     @if (!note.IsRead)
@@ -375,8 +375,10 @@
     private List<MyNotificationDto> notifications = new();
     private CancellationTokenSource? searchDelay;
     private string? messagesError;
+    private bool messagesStale;
     private long circuitGeneration;
     private int notesVersion;
+    private int messageActionVersion;
     private bool disposed;
 
     private int unreadCount;
@@ -406,17 +408,29 @@
     }
 
     // Only the message rail refreshes on an inbox invalidation. The ATS page keeps
-    // its filters, page number, and focused control.
+    // its filters, page number, and focused control. Personal rows are cleared before
+    // any query for a new identity; completion is fenced after the await.
     private void OnCircuitChanged()
     {
         if (disposed) return;
         var expected = CircuitState.Generation;
         _ = InvokeAsync(async () =>
         {
-            if (disposed || expected != CircuitState.Generation) return;
-            circuitGeneration = expected;
-            await LoadNotificationsAsync();
-            StateHasChanged();
+            try
+            {
+                if (disposed || expected != CircuitState.Generation) return;
+                SyncNotificationGeneration();
+                StateHasChanged();
+                await LoadNotificationsAsync();
+                if (disposed || expected != CircuitState.Generation) return;
+                StateHasChanged();
+            }
+            catch (Exception)
+            {
+                if (disposed || expected != CircuitState.Generation) return;
+                messagesError = "Messages may be out of date. Retry or wait for the next refresh.";
+                StateHasChanged();
+            }
         });
     }
 
@@ -437,6 +451,7 @@
     {
         disposed = true;
         notesVersion++;
+        messageActionVersion++;
         AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
         CircuitState.Changed -= OnCircuitChanged;
         searchDelay?.Cancel();
@@ -540,18 +555,49 @@
         }
     }
 
+    private void ClearNotificationData()
+    {
+        notifications.Clear();
+        unreadCount = 0;
+        messagesError = null;
+        messagesStale = false;
+        actionMessage = null;
+        actionError = null;
+        markingId = null;
+        messageActionVersion++;
+    }
+
+    private void SyncNotificationGeneration()
+    {
+        var current = CircuitState.Generation;
+        if (current == circuitGeneration) return;
+        circuitGeneration = current;
+        ClearNotificationData();
+    }
+
+    private void ApplySharedStatus()
+    {
+        unreadCount = CircuitState.UnreadCount;
+        messagesError = CircuitState.IsStale || messagesStale
+            ? "Messages may be out of date. Retry or wait for the next refresh."
+            : null;
+    }
+
+    private bool IsCurrentMessageAction(int action, long expected) =>
+        !disposed && action == messageActionVersion && expected == CircuitState.Generation;
+
     private async Task LoadNotificationsAsync()
     {
+        SyncNotificationGeneration();
         var version = ++notesVersion;
         var expected = circuitGeneration;
+        ApplySharedStatus();
         try
         {
             var userId = CircuitState.UserId;
             if (string.IsNullOrWhiteSpace(userId))
             {
-                notifications.Clear();
-                unreadCount = 0;
-                messagesError = null;
+                ClearNotificationData();
                 return;
             }
 
@@ -561,24 +607,24 @@
             {
                 if (notes.ErrorType == ServiceErrorType.Unauthorized)
                 {
-                    notifications.Clear();
-                    unreadCount = 0;
-                    messagesError = null;
+                    ClearNotificationData();
                     return;
                 }
                 // Keep the last good rows visible; the next invalidation retries.
-                messagesError = "Messages may be out of date. Retry or wait for the next refresh.";
+                messagesStale = true;
+                ApplySharedStatus();
                 return;
             }
 
+            messagesStale = false;
             notifications = notes.Data.Items.ToList();
-            unreadCount = CircuitState.UnreadCount;
-            messagesError = null;
+            ApplySharedStatus();
         }
         catch (Exception)
         {
             if (disposed || version != notesVersion || expected != CircuitState.Generation) return;
-            messagesError = "Messages may be out of date. Retry or wait for the next refresh.";
+            messagesStale = true;
+            ApplySharedStatus();
         }
     }
 
@@ -623,7 +669,10 @@
 
     private async Task MarkReadAsync(int notificationId)
     {
+        SyncNotificationGeneration();
         actionMessage = actionError = null;
+        var action = ++messageActionVersion;
+        var expected = circuitGeneration;
         markingId = notificationId;
         try
         {
@@ -634,20 +683,27 @@
             }
 
             var result = await NotificationFeed.MarkReadAsync(userId, notificationId);
+            if (!IsCurrentMessageAction(action, expected)) return;
             if (result.Success)
             {
                 CircuitState.RequestRefresh();
                 await LoadNotificationsAsync();
-                actionMessage = "Notification marked read.";
+                if (IsCurrentMessageAction(action, expected))
+                    actionMessage = "Notification marked read.";
             }
             else
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not update this notification.";
             }
         }
+        catch (Exception)
+        {
+            if (IsCurrentMessageAction(action, expected))
+                actionError = "Could not update this notification. Please retry.";
+        }
         finally
         {
-            markingId = null;
+            if (IsCurrentMessageAction(action, expected)) markingId = null;
         }
     }
 

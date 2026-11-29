@@ -148,6 +148,49 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
             if (method.Invoke(component, arguments) is Task task) await task;
         }).InvokeAsync());
 
+    /// <summary>
+    /// Waits for a real rendered effect using only state signals already raised by the
+    /// operation under test. No extra refresh is requested by the test.
+    /// </summary>
+    public async Task WaitForHtmlAsync(Func<string, bool> predicate, TimeSpan? timeout = null)
+    {
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            using var watch = new ChangeWatcher(State);
+            // Drain work queued by a signal that arrived before this watcher existed.
+            await Dispatcher.InvokeAsync(() => { });
+            var html = await HtmlAsync();
+            if (predicate(html)) return;
+
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException("Rendered effect did not appear before the deadline.");
+
+            await watch.Task.WaitAsync(remaining);
+            await Dispatcher.InvokeAsync(() => { });
+        }
+    }
+
+    private sealed class ChangeWatcher : IDisposable
+    {
+        private readonly NotificationCircuitState state;
+        private readonly TaskCompletionSource changed =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ChangeWatcher(NotificationCircuitState state)
+        {
+            this.state = state;
+            state.Changed += OnChanged;
+        }
+
+        public Task Task => changed.Task;
+
+        private void OnChanged() => changed.TrySetResult();
+
+        public void Dispose() => state.Changed -= OnChanged;
+    }
+
     public T Single<T>() where T : IComponent => Assert.Single(activator.Components.OfType<T>());
 
     public T? GetField<T>(IComponent component, string name) => (T?)component.GetType()

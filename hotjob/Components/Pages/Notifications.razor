@@ -23,6 +23,7 @@
                     <p class="workspace-lede">Status updates and messages. Job alerts live on their own page.</p>
                 </div>
                 <div class="workspace-actions">
+                    <span class="workspace-sub" aria-live="polite">@unreadCount unread</span>
                     <button class="workspace-btn workspace-btn-secondary" type="button"
                             @onclick="MarkAllReadAsync" disabled="@(isMarking || unreadCount == 0)">
                         @(isMarking ? "Marking…" : "Mark all read")
@@ -75,7 +76,7 @@
                     <ul class="review-list">
                         @foreach (var note in paged.Items)
                         {
-                            <li class="review-card notification-item @(note.IsRead ? null : "is-unread")">
+                            <li @key="note.Id" class="review-card notification-item @(note.IsRead ? null : "is-unread")">
                                 <div class="workspace-section-head">
                                     <div>
                                         <p class="notification-title">
@@ -135,8 +136,10 @@
     private bool isMarking;
     private int? markingId;
     private int unreadCount;
+    private bool listStale;
     private long circuitGeneration;
     private int requestVersion;
+    private int actionVersion;
     private bool disposed;
 
     protected override async Task OnInitializedAsync()
@@ -145,22 +148,37 @@
         CircuitState.Changed += OnCircuitChanged;
         if (AuthSession.IsAuthenticated && CircuitState.UserId is not null)
         {
+            // Inbox entry is an explicit recovery trigger: drain the shared count
+            // before rendering a list that may otherwise disagree with the badge.
+            await CircuitState.RefreshAsync();
+            SyncGeneration();
             await LoadAsync();
         }
     }
 
-    // Changed is synchronous and serialized with disposal: queue renderer work and
-    // discard results that belong to a replaced identity or an older page request.
+    // Changed is synchronous and serialized with disposal: queue renderer work, clear
+    // personal rows before any new query, and fence every write after an await.
     private void OnCircuitChanged()
     {
         if (disposed) return;
         var expected = CircuitState.Generation;
         _ = InvokeAsync(async () =>
         {
-            if (disposed || expected != CircuitState.Generation) return;
-            circuitGeneration = expected;
-            await LoadAsync();
-            StateHasChanged();
+            try
+            {
+                if (disposed || expected != CircuitState.Generation) return;
+                SyncGeneration();
+                StateHasChanged();
+                await LoadAsync();
+                if (disposed || expected != CircuitState.Generation) return;
+                StateHasChanged();
+            }
+            catch (Exception)
+            {
+                if (disposed || expected != CircuitState.Generation) return;
+                loadError = "Could not refresh notifications. Please retry.";
+                StateHasChanged();
+            }
         });
     }
 
@@ -168,23 +186,53 @@
     {
         disposed = true;
         requestVersion++;
+        actionVersion++;
         CircuitState.Changed -= OnCircuitChanged;
     }
 
+    private void ClearPersonalData()
+    {
+        paged = null;
+        unreadCount = 0;
+        loadError = null;
+        staleMessage = null;
+        actionMessage = null;
+        isMarking = false;
+        markingId = null;
+        listStale = false;
+        actionVersion++;
+    }
+
+    private void SyncGeneration()
+    {
+        var current = CircuitState.Generation;
+        if (current == circuitGeneration) return;
+        circuitGeneration = current;
+        ClearPersonalData();
+    }
+
+    private void ApplySharedStatus()
+    {
+        unreadCount = CircuitState.UnreadCount;
+        staleMessage = CircuitState.IsStale || listStale ? StaleCopy : null;
+    }
+
+    private bool IsCurrent(int action, long expected) =>
+        !disposed && action == actionVersion && expected == CircuitState.Generation;
+
     private async Task LoadAsync(int requestedPage = 0)
     {
+        SyncGeneration();
         var version = ++requestVersion;
         var expected = circuitGeneration;
         loadError = null;
-        staleMessage = null;
+        ApplySharedStatus();
         try
         {
             var userId = CircuitState.UserId;
             if (string.IsNullOrWhiteSpace(userId))
             {
-                paged = null;
-                unreadCount = 0;
-                actionMessage = null;
+                ClearPersonalData();
                 return;
             }
 
@@ -195,21 +243,21 @@
             {
                 if (result.ErrorType == ServiceErrorType.Unauthorized)
                 {
-                    paged = null;
-                    unreadCount = 0;
-                    actionMessage = null;
+                    ClearPersonalData();
                     return;
                 }
 
                 if (paged is not null)
                 {
-                    staleMessage = StaleCopy;
+                    listStale = true;
+                    ApplySharedStatus();
                     return;
                 }
                 loadError = result.Errors.FirstOrDefault() ?? "Could not load your notifications.";
                 return;
             }
 
+            listStale = false;
             paged = result.Data;
             if (paged.TotalCount > 0 && page > paged.TotalPages)
             {
@@ -217,14 +265,15 @@
                 return;
             }
 
-            unreadCount = CircuitState.UnreadCount;
+            ApplySharedStatus();
         }
         catch (Exception)
         {
             if (disposed || version != requestVersion || expected != CircuitState.Generation) return;
             if (paged is not null)
             {
-                staleMessage = StaleCopy;
+                listStale = true;
+                ApplySharedStatus();
             }
             else
             {
@@ -235,7 +284,10 @@
 
     private async Task MarkReadAsync(int notificationId)
     {
+        SyncGeneration();
         actionMessage = null;
+        var action = ++actionVersion;
+        var expected = circuitGeneration;
         markingId = notificationId;
         try
         {
@@ -246,6 +298,7 @@
             }
 
             var result = await NotificationFeed.MarkReadAsync(userId, notificationId);
+            if (!IsCurrent(action, expected)) return;
             if (!result.Success)
             {
                 loadError = result.Errors.FirstOrDefault() ?? "Could not update this notification.";
@@ -257,17 +310,21 @@
         }
         catch (Exception)
         {
-            loadError = "Could not update this notification. Please retry.";
+            if (IsCurrent(action, expected))
+                loadError = "Could not update this notification. Please retry.";
         }
         finally
         {
-            markingId = null;
+            if (IsCurrent(action, expected)) markingId = null;
         }
     }
 
     private async Task MarkAllReadAsync()
     {
+        SyncGeneration();
         actionMessage = null;
+        var action = ++actionVersion;
+        var expected = circuitGeneration;
         isMarking = true;
         try
         {
@@ -278,11 +335,13 @@
             }
 
             var result = await NotificationFeed.MarkAllReadAsync(userId);
+            if (!IsCurrent(action, expected)) return;
             if (result.Success)
             {
                 CircuitState.RequestRefresh();
                 await LoadAsync();
-                actionMessage = result.Data == 1 ? "1 message marked read." : $"{result.Data} messages marked read.";
+                if (IsCurrent(action, expected))
+                    actionMessage = result.Data == 1 ? "1 message marked read." : $"{result.Data} messages marked read.";
             }
             else
             {
@@ -291,11 +350,12 @@
         }
         catch (Exception)
         {
-            loadError = "Could not mark messages read. Please retry.";
+            if (IsCurrent(action, expected))
+                loadError = "Could not mark messages read. Please retry.";
         }
         finally
         {
-            isMarking = false;
+            if (IsCurrent(action, expected)) isMarking = false;
         }
     }
 

@@ -130,6 +130,149 @@ public sealed class MyApplicationsPageTests
         Assert.Contains("Late message", html);
     }
 
+    [Fact]
+    public async Task Messages_FailedIdentitySwitchClearsPreviousUsersRows()
+    {
+        ScriptedInbox? inbox = null;
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            seedInbox: true,
+            inboxFactory: fx => inbox = new ScriptedInbox(new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster())));
+
+        Assert.Contains("Older unread", await ui.HtmlAsync());
+
+        inbox!.FailList = true;
+        var second = await ui.Fixture.SeedUserAsync("switch-two@example.com");
+        ui.Fixture.Db.Candidates.Add(new Candidate { UserId = second.Id, FullName = "Second Candidate" });
+        await ui.Fixture.Db.SaveChangesAsync();
+        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
+            second.Id, "switch-two@example.com", ["Candidate"]));
+        await ui.WaitForHtmlAsync(html => !html.Contains("Older unread"));
+
+        Assert.DoesNotContain("Older unread", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task Messages_DelayedIdentitySwitchClearsPreviousRowsFirst()
+    {
+        ScriptedInbox? inbox = null;
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            seedInbox: true,
+            inboxFactory: fx => inbox = new ScriptedInbox(new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
+            {
+                ListStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+                ListGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+            });
+        Assert.Contains("Older unread", await ui.HtmlAsync());
+
+        var second = await ui.Fixture.SeedUserAsync("delay-two@example.com");
+        ui.Fixture.Db.Candidates.Add(new Candidate { UserId = second.Id, FullName = "Second Candidate" });
+        ui.Fixture.Db.Notifications.Add(new Notification
+        {
+            UserId = second.Id,
+            Title = "Second user message",
+            CreatedAt = new DateTime(2026, 11, 28, 9, 30, 0, DateTimeKind.Utc)
+        });
+        await ui.Fixture.Db.SaveChangesAsync();
+
+        inbox!.HoldList = true;
+        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
+            second.Id, "delay-two@example.com", ["Candidate"]));
+        try
+        {
+            await inbox!.ListStarted!.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await ui.WaitForHtmlAsync(html => !html.Contains("Older unread"));
+        }
+        finally
+        {
+            inbox!.ListGate!.TrySetResult();
+        }
+
+        inbox!.HoldList = false;
+        await ui.RefreshCircuitAsync();
+        await ui.Realtime.PublishAsync(second.Id);
+        await ui.WaitForHtmlAsync(html => html.Contains("Second user message"));
+    }
+
+    [Fact]
+    public async Task Messages_DisabledAccountClearsImmediately()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1, seedInbox: true);
+        Assert.Contains("Older unread", await ui.HtmlAsync());
+
+        var user = ui.Fixture.Db.Users.Single(person => person.Email == "page@example.com");
+        user.IsActive = false;
+        await ui.Fixture.Db.SaveChangesAsync();
+        await ui.Realtime.PublishAsync(user.Id);
+        await ui.State.RefreshAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        await ui.BarrierAsync();
+
+        Assert.Empty(ui.Messages);
+        Assert.Null(ui.State.UserId);
+    }
+
+    [Fact]
+    public async Task Messages_CountSuccessAndListFailure_UseAuthoritativeCount()
+    {
+        ScriptedInbox? inbox = null;
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            seedInbox: true,
+            inboxFactory: fx => inbox = new ScriptedInbox(new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
+            {
+                CountOverride = 7,
+                FailList = true
+            });
+        await ui.RefreshCircuitAsync();
+
+        Assert.Contains("7 unread", await ui.HtmlAsync());
+        Assert.Contains("may be out of date", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task Messages_CountFailureListSuccess_SharesStale()
+    {
+        ScriptedInbox? inbox = null;
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            seedInbox: true,
+            inboxFactory: fx => inbox = new ScriptedInbox(new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster())));
+        Assert.DoesNotContain("may be out of date", await ui.HtmlAsync());
+
+        inbox!.FailCount = true;
+        var user = ui.Fixture.Db.Users.Single(person => person.Email == "page@example.com");
+        await ui.Realtime.PublishAsync(user.Id);
+        await ui.WaitForHtmlAsync(html => html.Contains("may be out of date"));
+
+        Assert.Contains("Older unread", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task Messages_EncodedPayloadIsNotRenderedAsMarkup()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1);
+        var user = ui.Fixture.Db.Users.Single(person => person.Email == "page@example.com");
+        ui.Fixture.Db.Notifications.Add(new Notification
+        {
+            UserId = user.Id,
+            Title = "<script>alert(1)</script>&Co",
+            Content = "<b>bold</b>",
+            CreatedAt = new DateTime(2026, 11, 28, 9, 30, 0, DateTimeKind.Utc)
+        });
+        await ui.Fixture.Db.SaveChangesAsync();
+        await ui.RefreshCircuitAsync();
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("&lt;script&gt;alert(1)&lt;/script&gt;&amp;Co", html);
+        Assert.Contains("&lt;b&gt;bold&lt;/b&gt;", html);
+        Assert.DoesNotContain("<script>alert(1)</script>", html);
+    }
+
     private sealed class MyApplicationsPage(
         TestFixture fixture,
         ServiceProvider services,
@@ -140,11 +283,19 @@ public sealed class MyApplicationsPageTests
     {
         public int[] ApplicationIds => applicationIds;
         public TestFixture Fixture => fixture;
+        public HotJobAuthStateProvider Provider => services.GetRequiredService<HotJobAuthStateProvider>();
+        public INotificationRealtime Realtime => services.GetRequiredService<INotificationRealtime>();
         public NotificationCircuitState State => services.GetRequiredService<NotificationCircuitState>();
+        public List<MyNotificationDto> Messages => (List<MyNotificationDto>)typeof(MyApplications)
+            .GetField("notifications", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(Page)!;
         private MyApplications Page => activator.Page!;
 
         public static async Task<MyApplicationsPage> CreateAsync(
-            int applicationCount, DateTime? interviewAt = null, bool seedInbox = false)
+            int applicationCount,
+            DateTime? interviewAt = null,
+            bool seedInbox = false,
+            Func<TestFixture, INotificationInboxService>? inboxFactory = null)
         {
             var fixture = await TestFixture.CreateAsync();
             var user = await fixture.SeedUserAsync("page@example.com", "Str0ng!Pass", AppRoles.Candidate);
@@ -193,7 +344,7 @@ public sealed class MyApplicationsPageTests
             collection.AddSingleton<HotJobAuthStateProvider>();
             collection.AddSingleton<AuthenticationStateProvider>(
                 s => s.GetRequiredService<HotJobAuthStateProvider>());
-            var inbox = new NotificationInboxService(
+            var inbox = inboxFactory?.Invoke(fixture) ?? new NotificationInboxService(
                 fixture.Services.GetRequiredService<IServiceScopeFactory>(),
                 new RecordingBroadcaster());
             collection.AddSingleton<INotificationInboxService>(inbox);
@@ -248,11 +399,51 @@ public sealed class MyApplicationsPageTests
 
         public Task SettleAsync() => root.QuiescenceTask.WaitAsync(TimeSpan.FromSeconds(10));
 
+        public Task BarrierAsync() => renderer.Dispatcher.InvokeAsync(() => { });
+
         public async Task RefreshCircuitAsync()
         {
             await State.RefreshAsync().WaitAsync(TimeSpan.FromSeconds(10));
             await renderer.Dispatcher.InvokeAsync(() => { });
             await SettleAsync();
+        }
+
+        public async Task WaitForHtmlAsync(Func<string, bool> predicate, TimeSpan? timeout = null)
+        {
+            var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+            while (true)
+            {
+                using var watch = new ChangeWatcher(State);
+                await renderer.Dispatcher.InvokeAsync(() => { });
+                var html = await HtmlAsync();
+                if (predicate(html)) return;
+
+                var remaining = deadline - DateTime.UtcNow;
+                if (remaining <= TimeSpan.Zero)
+                    throw new TimeoutException("Rendered effect did not appear before the deadline.");
+
+                await watch.Task.WaitAsync(remaining);
+                await renderer.Dispatcher.InvokeAsync(() => { });
+            }
+        }
+
+        private sealed class ChangeWatcher : IDisposable
+        {
+            private readonly NotificationCircuitState state;
+            private readonly TaskCompletionSource changed =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public ChangeWatcher(NotificationCircuitState state)
+            {
+                this.state = state;
+                state.Changed += OnChanged;
+            }
+
+            public Task Task => changed.Task;
+
+            private void OnChanged() => changed.TrySetResult();
+
+            public void Dispose() => state.Changed -= OnChanged;
         }
 
         public async ValueTask DisposeAsync()
