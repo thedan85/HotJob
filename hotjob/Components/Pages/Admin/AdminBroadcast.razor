@@ -169,6 +169,10 @@
 
     private async Task SendAsync()
     {
+        // A second click can arrive before the disabled button reaches the browser.
+        if (busy)
+            return;
+
         actionMessage = null;
         if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(content))
         {

@@ -68,6 +68,8 @@ public sealed class InterviewService(
             repo.AddNotification(new Notification
             {
                 UserId = app.Candidate.UserId,
+                // Lets the admin dispute view find this message by job instead of by quoted title.
+                RelatedJobPostingId = app.JobPostingId,
                 Title = "Interview scheduled",
                 Content = Cap($"An interview for \"{app.JobPosting.Title}\" is scheduled at {interview.InterviewDate:u}."
                     + (string.IsNullOrWhiteSpace(interview.LocationOrLink) ? string.Empty : $" Location: {interview.LocationOrLink}.")),
@@ -147,6 +149,7 @@ public sealed class InterviewService(
             repo.AddNotification(new Notification
             {
                 UserId = interview.Application.Candidate.UserId,
+                RelatedJobPostingId = interview.Application.JobPostingId,
                 Title = "Interview updated",
                 Content = Cap($"The interview for \"{interview.Application.JobPosting.Title}\" was updated to {interview.InterviewDate:u}."
                     + (string.IsNullOrWhiteSpace(interview.LocationOrLink) ? string.Empty : $" Location: {interview.LocationOrLink}.")),
@@ -177,6 +180,7 @@ public sealed class InterviewService(
         repo.AddNotification(new Notification
         {
             UserId = interview.Application.Candidate.UserId,
+            RelatedJobPostingId = interview.Application.JobPostingId,
             Title = "Interview cancelled",
             Content = $"The interview for \"{interview.Application.JobPosting.Title}\" scheduled at {interview.InterviewDate:u} was cancelled.",
             IsRead = false,

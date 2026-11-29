@@ -212,7 +212,7 @@ public sealed class AdminService(
         return $"%{escaped}%";
     }
 
-    public async Task<ServiceResult<bool>> ToggleUserActiveAsync(string userId, CancellationToken cancellationToken = default)
+    public async Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default)
     {
         EnsureNoTransaction();
         if (string.IsNullOrWhiteSpace(userId))
@@ -225,7 +225,25 @@ public sealed class AdminService(
         if (user is null)
             return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "User not found.");
 
-        if (user.IsActive)
+        // A Blazor circuit keeps one context for the whole tab, so this may be a copy loaded by an
+        // earlier action that another admin has changed since. Decide on the stored state.
+        await dbContext.Entry(user).ReloadAsync(cancellationToken).ConfigureAwait(false);
+        if (dbContext.Entry(user).State == EntityState.Detached)
+            return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "User not found.");
+
+        if (user.IsActive == active)
+        {
+            return ServiceResult<bool>.Fail(
+                ServiceErrorType.Conflict,
+                active ? "This account is already enabled." : "This account is already disabled.");
+        }
+
+        if (active)
+        {
+            if (AdminPrivacyService.IsAnonymizedEmail(user.Email))
+                return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This account's personal data was erased; it stays disabled.");
+        }
+        else
         {
             // Locking: an admin can never lock themselves out, nor lock another administrator
             // (which would let two admins lock each other and leave the system without one).
@@ -244,33 +262,50 @@ public sealed class AdminService(
         var committed = false;
         try
         {
-        user.IsActive = !user.IsActive;
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            user.IsActive = active;
+            // ConcurrencyStamp is the optimistic-concurrency token: a concurrent change to this account
+            // makes the save fail instead of being silently overwritten.
+            user.ConcurrencyStamp = Guid.NewGuid().ToString();
+            if (!active)
+            {
+                // Rotating the stamp ends every access token and circuit at once, and keeps them dead
+                // if the account is re-enabled later.
+                user.SecurityStamp = Guid.NewGuid().ToString("N");
+            }
 
-        if (!user.IsActive)
-        {
-            // End every session. Refresh/restore already reject disabled users; revoking also
-            // means re-enabling the account does not revive the old sessions.
-            var now = DateTime.UtcNow;
-            await dbContext.RefreshTokens
-                .Where(token => token.UserId == user.Id && token.RevokedAtUtc == null)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(token => token.RevokedAtUtc, now)
-                    .SetProperty(token => token.RevokedReason, "AccountDisabled"), cancellationToken)
-                .ConfigureAwait(false);
-        }
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This account was changed by someone else. Reload and try again.");
+            }
 
-        await auditService.LogAsync(
-            user.IsActive ? AuditActions.UserUnlock : AuditActions.UserLock,
-            AuditTargetTypes.User,
-            user.Id,
-            user.IsActive
-                ? $"Enabled account for {user.Email}."
-                : $"Disabled account for {user.Email}.").ConfigureAwait(false);
+            if (!active)
+            {
+                // End every session. Refresh/restore already reject disabled users; revoking also
+                // means re-enabling the account does not revive the old sessions.
+                var now = clock.GetUtcNow().UtcDateTime;
+                await dbContext.RefreshTokens
+                    .Where(token => token.UserId == user.Id && token.RevokedAtUtc == null)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(token => token.RevokedAtUtc, now)
+                        .SetProperty(token => token.RevokedReason, "AccountDisabled"), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await auditService.LogAsync(
+                active ? AuditActions.UserUnlock : AuditActions.UserLock,
+                AuditTargetTypes.User,
+                user.Id,
+                active
+                    ? $"Enabled account for {user.Email}."
+                    : $"Disabled account for {user.Email}.").ConfigureAwait(false);
 
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        committed = true;
-        return ServiceResult<bool>.Ok(true);
+            committed = true;
+            return ServiceResult<bool>.Ok(true);
         }
         finally
         {

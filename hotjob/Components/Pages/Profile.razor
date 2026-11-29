@@ -14,6 +14,7 @@
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject HotJobAuthStateProvider AuthStateProvider
 @inject AuthSession AuthSession
+@inject IJSRuntime JS
 @inject IAccountService AccountService
 @inject IResumeService ResumeService
 @inject ICandidateSearchService CandidateSearchService
@@ -590,6 +591,14 @@ else
             PreferredLocation = profileForm.PreferredLocation
         });
         isSaving = false;
+        if (result.Success && result.Data is not null
+            && !string.Equals(state.User.FindFirstValue(ClaimTypes.Email), result.Data.Email, StringComparison.OrdinalIgnoreCase))
+        {
+            // Changing the email rotates the security stamp, which ends every session minted before it,
+            // this circuit included; re-sign with a fresh token so the user stays signed in here.
+            await RenewSessionAsync();
+        }
+
         if (result.Success && result.Data?.Candidate is not null)
         {
             var discoverResult = await CandidateSearchService.SetDiscoverableAsync(userId, profileForm.IsDiscoverable);
@@ -617,6 +626,22 @@ else
         }
         saveMessage = result.Success ? "Profile changes saved successfully." : result.Errors.FirstOrDefault() ?? "Unable to save your changes.";
         saveIsError = !result.Success;
+    }
+
+    private async Task RenewSessionAsync()
+    {
+        try
+        {
+            var session = await JS.InvokeAsync<AuthApiResult>("hotjobAuth.me");
+            if (session.Ok && session.Data is not null)
+            {
+                AuthStateProvider.SignIn(session.ToTokens());
+            }
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException)
+        {
+            // Without a fresh token the circuit signs out on its next account check; signing in again restores it.
+        }
     }
 
     private void OpenCreateChoice()

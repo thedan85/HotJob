@@ -37,9 +37,8 @@ else
         try
         {
             var result = await JS.InvokeAsync<AuthApiResult>("hotjobAuth.me");
-            if (result.Ok && result.Data is not null)
+            if (result.Ok && result.Data is not null && AuthStateProvider.SignIn(result.ToTokens()))
             {
-                AuthStateProvider.SignIn(result.ToTokens());
                 // AuthorizeView flips to Authorized; this component is disposed, no redirect.
                 return;
             }

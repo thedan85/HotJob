@@ -162,10 +162,22 @@ public sealed class JobAdminService(
 
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            var now = clock.GetUtcNow().UtcDateTime;
             job.Status = JobStatus.Approved;
-            job.ReviewedAt = DateTime.UtcNow;
+            job.ReviewedAt = now;
             job.ReviewedByAdminId = adminUserId;
             job.RejectionReason = null;
+            // Approval does not publish: tell the employers so the job does not sit idle (it can be
+            // reviewed again after edits, so no job id here: Kind + job id must stay unique).
+            await CompanyMemberNotifier.StageForActiveMembersAsync(
+                dbContext,
+                job.CompanyProfileId,
+                NotificationKinds.JobReview,
+                "Job approved",
+                $"\"{job.Title}\" was approved. Publish it from My jobs to show it to candidates.",
+                relatedJobId: null,
+                now,
+                cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -200,10 +212,20 @@ public sealed class JobAdminService(
 
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            var now = clock.GetUtcNow().UtcDateTime;
             job.Status = JobStatus.Rejected;
-            job.ReviewedAt = DateTime.UtcNow;
+            job.ReviewedAt = now;
             job.ReviewedByAdminId = adminUserId;
             job.RejectionReason = trimmed;
+            await CompanyMemberNotifier.StageForActiveMembersAsync(
+                dbContext,
+                job.CompanyProfileId,
+                NotificationKinds.JobReview,
+                "Job rejected",
+                $"\"{job.Title}\" was rejected by an administrator. Reason: {trimmed}",
+                relatedJobId: null,
+                now,
+                cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -248,8 +270,11 @@ public sealed class JobAdminService(
             job.ModeratedAt = now;
             job.ModeratedByAdminId = adminUserId;
             job.ModerationReason = trimmed;
-            rejected = JobClosure.RejectOpenApplications(
-                dbContext, job, adminUserId, ApplicationHistoryNotes.JobRemovedByAdmin, now);
+            // A removed job is never shown again, so a running feature window ends with it (no refund).
+            if (job.FeaturedUntil > now)
+                job.FeaturedUntil = now;
+            rejected = await JobClosure.RejectOpenApplicationsAsync(
+                dbContext, job, adminUserId, ApplicationHistoryNotes.JobRemovedByAdmin, now, cancellationToken);
             await CompanyMemberNotifier.StageForActiveMembersAsync(
                 dbContext,
                 job.CompanyProfileId,

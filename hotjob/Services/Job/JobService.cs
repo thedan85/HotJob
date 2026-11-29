@@ -179,7 +179,13 @@ public sealed class JobService(
         // mirroring CreateAsync.
         var submittingForApproval = requestedStatus == JobStatus.Published
             && job.Status is not (JobStatus.Approved or JobStatus.Published);
-        if (submittingForApproval)
+        // The approval covers the text and pay the admin read. Changing them on an approved or live job
+        // sends it back for review (hidden until approved again) so a vetted posting cannot be swapped
+        // for different content; skills, categories and the deadline come from fixed inputs and do not.
+        var editedAfterReview = job.Status is JobStatus.Approved or JobStatus.Published
+            && requestedStatus is JobStatus.Approved or JobStatus.Published
+            && ReviewedContentChanged(job, request);
+        if (submittingForApproval || editedAfterReview)
         {
             requestedStatus = JobStatus.PendingApproval;
             job.SubmittedForApprovalAt = DateTime.UtcNow;
@@ -250,8 +256,8 @@ public sealed class JobService(
         }
 
         job.Status = JobStatus.Closed;
-        JobClosure.RejectOpenApplications(
-            dbContext, job, userId, ApplicationHistoryNotes.JobClosed, DateTime.UtcNow);
+        await JobClosure.RejectOpenApplicationsAsync(
+            dbContext, job, userId, ApplicationHistoryNotes.JobClosed, DateTime.UtcNow, cancellationToken);
 
         await dbContext.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Employer {EmployerId} closed job {JobId}.", employer.Id, job.Id);
@@ -682,6 +688,13 @@ public sealed class JobService(
 
     private static List<JobSkillInput> DistinctSkills(List<JobSkillInput> skills) =>
         skills.GroupBy(skill => skill.SkillId).Select(group => group.Last()).ToList();
+
+    /// <summary>Free text and pay are what an admin vets; any change to them needs a new review.</summary>
+    private static bool ReviewedContentChanged(JobPosting job, CreateJobRequest request) =>
+        !string.Equals(job.Title, request.Title.Trim(), StringComparison.Ordinal)
+        || !string.Equals(job.Description, request.Description.Trim(), StringComparison.Ordinal)
+        || job.SalaryMin != request.SalaryMin
+        || job.SalaryMax != request.SalaryMax;
 
     private async Task<List<string>> ValidateAsync(CreateJobRequest request, CancellationToken cancellationToken)
     {

@@ -1,4 +1,3 @@
-using System.Text;
 using hotjob.Components;
 using hotjob.Data;
 using hotjob.Middleware;
@@ -24,7 +23,6 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
-using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -154,17 +152,8 @@ builder.Services.AddAuthentication(options =>
     })
     .AddJwtBearer(options =>
     {
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
-            ValidateIssuer = true,
-            ValidIssuer = jwtIssuer,
-            ValidateAudience = true,
-            ValidAudience = jwtAudience,
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.FromMinutes(1)
-        };
+        // Same rules the Blazor circuit applies to tokens relayed through the browser.
+        options.TokenValidationParameters = JwtValidation.Parameters(jwtSecret, jwtIssuer, jwtAudience);
         options.Events = new JwtBearerEvents
         {
             OnTokenValidated = hotjob.Services.Authentication.ActiveAccountTokenValidation.RejectInactiveAccountAsync

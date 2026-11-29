@@ -132,8 +132,11 @@ public sealed class JobAlertPublishTests
         var create = NewRequest(skillId, categoryId, JobStatus.Published);
         var job = await CreateApprovedAndPublishedAsync(fx, service, userId, create);
 
-        var updated = await service.UpdateAsync(
-            userId, job.Id, UpdateRequest(create, JobStatus.Published, "Lead .NET Developer"));
+        // An edit outside the reviewed text and pay keeps the job live (content edits go back to
+        // review instead; see JobReReviewTests).
+        var edit = UpdateRequest(create, JobStatus.Published);
+        edit.ExperienceRequired = create.ExperienceRequired + 1;
+        var updated = await service.UpdateAsync(userId, job.Id, edit);
 
         Assert.True(updated.Success, string.Join("; ", updated.Errors));
         Assert.Equal(JobStatus.Published, updated.Data!.Status);

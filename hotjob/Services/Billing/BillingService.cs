@@ -40,7 +40,7 @@ public sealed class BillingService(
         {
             return ServiceResult<CheckoutResponse>.Fail(
                 ServiceErrorType.Unauthorized,
-                "Only the owner of an approved company can purchase a plan.");
+                "Only the owner of an approved, active company can purchase a plan.");
         }
 
         var plan = await dbContext.Plans.FirstOrDefaultAsync(
@@ -83,7 +83,7 @@ public sealed class BillingService(
         {
             return ServiceResult<CheckoutResponse>.Fail(
                 ServiceErrorType.Unauthorized,
-                "Only the owner of an approved company can purchase a featured job.");
+                "Only the owner of an approved, active company can purchase a featured job.");
         }
 
         var job = await dbContext.JobPostings.FirstOrDefaultAsync(
@@ -290,6 +290,7 @@ public sealed class BillingService(
             paymentUrl));
     }
 
+    // A company (or owner) suspended by an admin cannot use what it would pay for, so it cannot pay.
     private async Task<Models.Users.Employer?> GetOwnerEmployerAsync(string userId, CancellationToken cancellationToken) =>
         await dbContext.Employers
             .Include(member => member.Company)
@@ -297,7 +298,9 @@ public sealed class BillingService(
                 member => member.UserId == userId
                     && member.IsOwner
                     && member.MembershipStatus == MembershipStatus.Active
-                    && member.Company.Status == CompanyStatus.Approved,
+                    && member.IsActive
+                    && member.Company.Status == CompanyStatus.Approved
+                    && member.Company.IsActive,
                 cancellationToken);
 
     private async Task GrantAsync(Payment payment, DateTime now, CancellationToken cancellationToken)

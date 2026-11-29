@@ -92,6 +92,9 @@ public sealed class AdminUserService(
             return ServiceResult<AdminPasswordResetDto>.Fail(ServiceErrorType.Conflict, "Change your own password from your profile instead.");
         if (await userManager.IsInRoleAsync(user, AppRoles.Admin))
             return ServiceResult<AdminPasswordResetDto>.Fail(ServiceErrorType.Conflict, "Administrator passwords cannot be reset here.");
+        // Giving an erased account a password would let someone sign in to what is left of it.
+        if (AdminPrivacyService.IsAnonymizedEmail(user.Email))
+            return ServiceResult<AdminPasswordResetDto>.Fail(ServiceErrorType.Conflict, "This account's personal data was erased; its password cannot be reset.");
 
         var temporaryPassword = GenerateTemporaryPassword();
         var token = await userManager.GeneratePasswordResetTokenAsync(user);

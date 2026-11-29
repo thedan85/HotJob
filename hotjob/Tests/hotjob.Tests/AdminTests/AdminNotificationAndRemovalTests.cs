@@ -298,4 +298,104 @@ public sealed class AdminNotificationAndRemovalTests
     [InlineData(null, false)]
     public void IsAutoRejection_MatchesSystemNotesOnly(string? note, bool expected) =>
         Assert.Equal(expected, ApplicationHistoryNotes.IsAutoRejection(note));
+
+    // ------------------------------------------------------------------ review regressions
+
+    private static async Task<Interview> ScheduleInterviewAsync(TestFixture fx, Application application, InterviewStatus status = InterviewStatus.Scheduled)
+    {
+        var interview = new Interview
+        {
+            ApplicationId = application.Id,
+            InterviewDate = DateTime.UtcNow.AddDays(2),
+            LocationOrLink = "Zoom",
+            Status = status
+        };
+        fx.Db.Interviews.Add(interview);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        return interview;
+    }
+
+    [Fact]
+    public async Task RemoveJob_CancelsScheduledInterviews_AndTellsTheCandidate()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var scheduled = await ScheduleInterviewAsync(fx, seed.Interviewing);
+        var completed = await ScheduleInterviewAsync(fx, seed.Interviewing, InterviewStatus.Completed);
+        var offeredInterview = await ScheduleInterviewAsync(fx, seed.Offered);
+
+        Assert.True((await fx.CreateJobAdminService().RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.")).Success);
+
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(i => i.Id, i => i.Status);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduled.Id]);
+        Assert.Equal(InterviewStatus.Completed, interviews[completed.Id]);
+        // An offer stands, and so does its interview.
+        Assert.Equal(InterviewStatus.Scheduled, interviews[offeredInterview.Id]);
+
+        var interviewingUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Interviewing.CandidateId).Select(c => c.UserId).SingleAsync();
+        var notice = await fx.Db.Notifications.AsNoTracking().SingleAsync(n => n.UserId == interviewingUserId);
+        Assert.Contains("interview was cancelled", notice.Content);
+    }
+
+    [Fact]
+    public async Task EmployerClose_AlsoCancelsScheduledInterviews()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var scheduled = await ScheduleInterviewAsync(fx, seed.Interviewing);
+
+        Assert.True((await CreateJobService(fx).DeleteOrCloseAsync(seed.Owner.UserId, seed.Job.Id)).Success);
+
+        Assert.Equal(InterviewStatus.Cancelled, (await fx.Db.Interviews.AsNoTracking().SingleAsync(i => i.Id == scheduled.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RemoveJob_EndsARunningFeatureWindow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var featured = await fx.Db.JobPostings.SingleAsync(j => j.Id == seed.Job.Id);
+        featured.FeaturedUntil = DateTime.UtcNow.AddDays(5);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        Assert.True((await fx.CreateJobAdminService().RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.")).Success);
+
+        var featuredUntil = (await fx.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == seed.Job.Id)).FeaturedUntil;
+        Assert.NotNull(featuredUntil);
+        Assert.True(featuredUntil <= DateTime.UtcNow);
+    }
+
+    [Fact]
+    public async Task JobApproveAndReject_TellActiveEmployers_EvenForARepeatedReview()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var (company, owner, _, _) = await SeedPendingCompanyAsync(fx);
+        company.Status = CompanyStatus.Approved;
+        await fx.Db.SaveChangesAsync();
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], status: JobStatus.PendingApproval, title: "Data engineer");
+        var service = fx.CreateJobAdminService();
+
+        Assert.True((await service.RejectAsync(job.Id, adminId, "Salary missing.")).Success);
+        // The employer resubmits; a second decision on the same job must not trip the notification index.
+        await fx.Db.JobPostings.Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, JobStatus.PendingApproval));
+        fx.Db.ChangeTracker.Clear();
+        Assert.True((await service.ApproveAsync(job.Id, adminId)).Success);
+        await fx.Db.JobPostings.Where(j => j.Id == job.Id).ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, JobStatus.PendingApproval));
+        fx.Db.ChangeTracker.Clear();
+        Assert.True((await service.ApproveAsync(job.Id, adminId)).Success);
+
+        var notices = await fx.Db.Notifications.AsNoTracking().OrderBy(n => n.Id).ToListAsync();
+        Assert.Equal(3, notices.Count);
+        Assert.All(notices, n =>
+        {
+            Assert.Equal(owner.UserId, n.UserId);
+            Assert.Equal(NotificationKinds.JobReview, n.Kind);
+        });
+        Assert.Equal(["Job rejected", "Job approved", "Job approved"], notices.Select(n => n.Title).ToArray());
+        Assert.Contains("Salary missing.", notices[0].Content);
+        Assert.Contains("Publish it", notices[1].Content);
+    }
 }

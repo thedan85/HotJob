@@ -9,6 +9,9 @@ public static class ApplicationHistoryNotes
     /// <summary>An administrator removed the job, auto-rejecting open applications.</summary>
     public const string JobRemovedByAdmin = "Job removed by admin";
 
+    /// <summary>An administrator erased the candidate's personal data, withdrawing open applications.</summary>
+    public const string CandidateDataErased = "Candidate data erased";
+
     /// <summary>True when the rejection came from closing the job, not from a hiring decision.</summary>
     public static bool IsAutoRejection(string? note) =>
         string.Equals(note, JobClosed, StringComparison.Ordinal)

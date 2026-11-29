@@ -17,7 +17,12 @@ public interface IAdminService
     Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(
         AdminUserQuery query,
         CancellationToken cancellationToken = default);
-    Task<ServiceResult<bool>> ToggleUserActiveAsync(string userId, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Enables (<paramref name="active"/> = true) or disables an account. The caller states the
+    /// outcome it wants, so a repeated or stale request returns Conflict instead of flipping the
+    /// account back. Disabling ends every session; erased accounts cannot be re-enabled.
+    /// </summary>
+    Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default);
     Task<ServiceResult<bool>> DeleteJobAsync(int jobId, CancellationToken cancellationToken = default);
 
     Task<ServiceResult<IReadOnlyList<AdminTrainingLogDto>>> GetTrainingLogsAsync(

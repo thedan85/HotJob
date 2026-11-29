@@ -2,8 +2,11 @@ using System.Globalization;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.Models.Admin;
+using hotjob.Models.Application;
+using hotjob.Models.Users;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.Job;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -14,10 +17,12 @@ public interface IAdminPrivacyService
 {
     /// <summary>
     /// Irreversibly anonymizes a candidate account. Profile, CV content and files, cover letters,
-    /// saved jobs and inbox are removed; the account is disabled under a placeholder email.
-    /// Applications (status, dates, history, interviews), reviews' ratings and payments stay so
-    /// employers' pipelines, company ratings and accounting remain consistent.
-    /// <paramref name="confirmEmail"/> must repeat the account's current email.
+    /// saved jobs, inbox and any pending or rejected company join request are removed, the name is
+    /// taken out of employers' "new application" notices, and the account is disabled under a
+    /// placeholder email. Open applications are withdrawn and scheduled interviews cancelled; the
+    /// applications themselves (dates, history, interviews), reviews' ratings and payments stay so
+    /// employers' pipelines, company ratings and accounting remain consistent. Active company
+    /// members are refused. <paramref name="confirmEmail"/> must repeat the account's current email.
     /// </summary>
     Task<ServiceResult<AdminAnonymizeResultDto>> AnonymizeCandidateAsync(
         string userId, string reason, string confirmEmail, CancellationToken cancellationToken = default);
@@ -32,8 +37,9 @@ public sealed class AdminPrivacyService(
 {
     public const string AnonymizedName = "Deleted user";
     public const string RemovedResumeTitle = "Removed resume";
-    private const string AnonymizedDomain = "@deleted.invalid";
-    private const string ScrubbedEmail = "[deleted user]";
+    /// <summary>Erased accounts keep an email at this domain, which never receives mail.</summary>
+    public const string AnonymizedDomain = "@deleted.invalid";
+    private const string ScrubbedText = "[deleted user]";
     private const int MaxReasonLength = 300;
 
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
@@ -72,8 +78,19 @@ public sealed class AdminPrivacyService(
             .ToListAsync(cancellationToken);
         if (roles.Contains(AppRoles.Admin))
             return Fail(ServiceErrorType.Conflict, "Administrator accounts cannot be erased here.");
-        if (await dbContext.Employers.AnyAsync(employer => employer.UserId == userId, cancellationToken))
-            return Fail(ServiceErrorType.Conflict, "This account is also an employer member. Remove its company membership first.");
+
+        // A join request that was never approved holds only a name and position, so it goes with the
+        // candidate. An active member's account is part of the company's own records and is refused.
+        var joinRequest = await dbContext.Employers
+            .Where(employer => employer.UserId == userId)
+            .Select(employer => new { employer.Id, employer.FullName, employer.MembershipStatus, employer.Company.CompanyName })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (joinRequest is { MembershipStatus: MembershipStatus.Active })
+        {
+            return Fail(
+                ServiceErrorType.Conflict,
+                $"This account is an active member of '{joinRequest.CompanyName}'. Only candidate accounts and pending or rejected join requests can be erased.");
+        }
 
         var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
         if (candidate is null)
@@ -81,6 +98,11 @@ public sealed class AdminPrivacyService(
 
         var candidateId = candidate.Id;
         var oldEmail = user.Email ?? string.Empty;
+        var formerName = candidate.FullName;
+        var appliedJobs = await dbContext.Applications
+            .Where(application => application.CandidateId == candidateId)
+            .Select(application => new { application.JobPostingId, application.JobPosting.Title })
+            .ToListAsync(cancellationToken);
         var resumes = await dbContext.Resumes
             .Where(resume => resume.CandidateId == candidateId)
             .Select(resume => new { resume.Id, resume.FileUrl, Referenced = resume.Applications.Any() })
@@ -97,6 +119,8 @@ public sealed class AdminPrivacyService(
             .ToList();
 
         var applicationsScrubbed = 0;
+        var applicationsWithdrawn = 0;
+        var interviewsCancelled = 0;
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
@@ -117,7 +141,7 @@ public sealed class AdminPrivacyService(
                     .SetProperty(resume => resume.FileUrl, (string?)null)
                     .SetProperty(resume => resume.IsPrimary, false), cancellationToken);
 
-            // Applications keep status, dates, history and interviews; the frozen CV and letter go.
+            // Applications keep dates, history and interviews; the frozen CV and letter go.
             applicationsScrubbed = await dbContext.Applications
                 .Where(application => application.CandidateId == candidateId)
                 .ExecuteUpdateAsync(setters => setters
@@ -125,6 +149,67 @@ public sealed class AdminPrivacyService(
                     .SetProperty(application => application.SnapshotJson, (string?)null)
                     .SetProperty(application => application.SnapshotSummary, (string?)null)
                     .SetProperty(application => application.SnapshotFileUrl, (string?)null), cancellationToken);
+
+            // Nobody is left to interview: open applications are withdrawn (Offered/closed ones keep their
+            // outcome) and scheduled interviews cancelled, so employers stop working on this candidate.
+            var openStatuses = JobClosure.OpenStatuses.ToList();
+            var openApplications = await dbContext.Applications
+                .Where(application => application.CandidateId == candidateId && openStatuses.Contains(application.CurrentStatus))
+                .ToListAsync(cancellationToken);
+            foreach (var application in openApplications)
+            {
+                application.CurrentStatus = ApplicationStatus.Withdrawn;
+                dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+                {
+                    ApplicationId = application.Id,
+                    Status = ApplicationStatus.Withdrawn,
+                    ChangedByUserId = actingAdminId,
+                    Notes = ApplicationHistoryNotes.CandidateDataErased,
+                    ChangedAt = now
+                });
+            }
+
+            applicationsWithdrawn = openApplications.Count;
+            interviewsCancelled = await dbContext.Interviews
+                .Where(interview => interview.Application.CandidateId == candidateId && interview.Status == InterviewStatus.Scheduled)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(interview => interview.Status, InterviewStatus.Cancelled), cancellationToken);
+
+            // Employers were told "<name> applied for ..."; keep the notice, drop the name and resume title.
+            foreach (var job in appliedJobs.DistinctBy(job => job.JobPostingId))
+            {
+                var jobId = job.JobPostingId;
+                var noticeTitle = $"New application for {job.Title}";
+                var namedPrefix = $"{formerName} applied for \"{job.Title}\"";
+                var neutral = $"A candidate applied for \"{job.Title}\". Their personal data has since been erased.";
+                await dbContext.Notifications
+                    .Where(notification => notification.Title == noticeTitle
+                        && notification.Content != null
+                        && notification.Content.StartsWith(namedPrefix)
+                        && (notification.RelatedJobPostingId == null || notification.RelatedJobPostingId == jobId))
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(notification => notification.Content, neutral), cancellationToken);
+            }
+
+            if (joinRequest is not null)
+            {
+                // The admin's decision on the request stays in the audit log, without the name.
+                var employerTarget = joinRequest.Id.ToString(CultureInfo.InvariantCulture);
+                var requestLogs = await dbContext.AdminAuditLogs
+                    .Where(log => log.TargetType == AuditTargetTypes.Employer && log.TargetId == employerTarget && log.Detail != null)
+                    .ToListAsync(cancellationToken);
+                if (joinRequest.FullName.Length > 0)
+                {
+                    foreach (var log in requestLogs)
+                    {
+                        log.Detail = log.Detail!.Replace(joinRequest.FullName, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+                    }
+                }
+
+                await dbContext.Employers.Where(employer => employer.Id == joinRequest.Id).ExecuteDeleteAsync(cancellationToken);
+                await dbContext.UserRoles
+                    .Where(userRole => userRole.UserId == userId
+                        && dbContext.Roles.Any(role => role.Id == userRole.RoleId && role.Name == AppRoles.Employer))
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
 
             await dbContext.SavedJobs.Where(row => row.CandidateId == candidateId).ExecuteDeleteAsync(cancellationToken);
             await dbContext.Notifications.Where(row => row.UserId == userId).ExecuteDeleteAsync(cancellationToken);
@@ -172,7 +257,7 @@ public sealed class AdminPrivacyService(
                     .ToListAsync(cancellationToken);
                 foreach (var log in quoting)
                 {
-                    log.Detail = log.Detail!.Replace(oldEmail, ScrubbedEmail, StringComparison.OrdinalIgnoreCase);
+                    log.Detail = log.Detail!.Replace(oldEmail, ScrubbedText, StringComparison.OrdinalIgnoreCase);
                 }
             }
 
@@ -183,7 +268,7 @@ public sealed class AdminPrivacyService(
                 AuditTargetTypes.User,
                 userId,
                 string.Create(CultureInfo.InvariantCulture,
-                    $"Erased candidate personal data ({resumes.Count} resume(s), {applicationsScrubbed} application(s) scrubbed): {trimmedReason}"));
+                    $"Erased candidate personal data ({resumes.Count} resume(s), {applicationsScrubbed} application(s) scrubbed, {applicationsWithdrawn} withdrawn, {interviewsCancelled} interview(s) cancelled): {trimmedReason}"));
         }, cancellationToken);
 
         // Files go only after the database commit, so a rollback never leaves rows pointing at deleted files.
@@ -206,7 +291,9 @@ public sealed class AdminPrivacyService(
             ResumesDeleted: resumes.Count(resume => !resume.Referenced),
             ResumesScrubbed: resumes.Count(resume => resume.Referenced),
             ApplicationsScrubbed: applicationsScrubbed,
-            FilesDeleted: filesDeleted));
+            FilesDeleted: filesDeleted,
+            ApplicationsWithdrawn: applicationsWithdrawn,
+            InterviewsCancelled: interviewsCancelled));
     }
 
     private static ServiceResult<AdminAnonymizeResultDto> Fail(ServiceErrorType type, string error) =>

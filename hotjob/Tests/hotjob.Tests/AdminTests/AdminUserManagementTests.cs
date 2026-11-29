@@ -105,7 +105,7 @@ public sealed class AdminUserManagementTests
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Backend dev");
         await MatchTestData.CreateApplicationAsync(fx, job, resume, candidate, ApplicationStatus.Interviewing);
-        await fx.CreateAdminService().ToggleUserActiveAsync(candidate.UserId);
+        await fx.CreateAdminService().SetUserActiveAsync(candidate.UserId, active: false);
 
         var result = await CreateUserService(fx).GetDetailAsync(candidate.UserId);
 

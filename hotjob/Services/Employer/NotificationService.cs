@@ -31,6 +31,8 @@ public sealed class NotificationService(IApplicantRepository repo) : INotificati
         var notification = new Notification
         {
             UserId = app.Candidate.UserId,
+            // Free-form messages rarely quote the job title; the job id lets admins find them in a dispute.
+            RelatedJobPostingId = app.JobPostingId,
             Title = title,
             Content = string.IsNullOrWhiteSpace(request.Content) ? null : request.Content.Trim(),
             IsRead = false,

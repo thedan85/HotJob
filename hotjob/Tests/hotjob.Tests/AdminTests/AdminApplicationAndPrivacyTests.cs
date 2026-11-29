@@ -160,15 +160,15 @@ public sealed class AdminApplicationAndPrivacyTests
         await using var fx = await TestFixture.CreateAsync();
         var adminId = await SignInAdminAsync(fx);
         var seed = await SeedAsync(fx);
-        await fx.CreateAdminService().ToggleUserActiveAsync(seed.Candidate.UserId); // audit entry quoting the email
-        await fx.CreateAdminService().ToggleUserActiveAsync(seed.Candidate.UserId);
+        await fx.CreateAdminService().SetUserActiveAsync(seed.Candidate.UserId, active: false); // audit entry quoting the email
+        await fx.CreateAdminService().SetUserActiveAsync(seed.Candidate.UserId, active: true);
         fx.Db.ChangeTracker.Clear();
         var storage = new RecordingCvStorage();
 
         var result = await PrivacyService(fx, storage).AnonymizeCandidateAsync(seed.Candidate.UserId, "Ticket #42", " Alice@Example.com ");
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(new AdminAnonymizeResultDto(1, 1, 1, 3), result.Data);
+        Assert.Equal(new AdminAnonymizeResultDto(1, 1, 1, 3, ApplicationsWithdrawn: 1, InterviewsCancelled: 1), result.Data);
         fx.Db.ChangeTracker.Clear();
 
         var user = await fx.Db.Users.AsNoTracking().SingleAsync(u => u.Id == seed.Candidate.UserId);
@@ -187,10 +187,16 @@ public sealed class AdminApplicationAndPrivacyTests
         Assert.False(await fx.Db.WorkExperiences.AnyAsync());
         Assert.False(await fx.Db.ResumeSkills.AnyAsync());
 
+        // The application stays for the employer's records but is withdrawn, and its interview cancelled.
         var application = await fx.Db.Applications.AsNoTracking().SingleAsync();
-        Assert.Equal((ApplicationStatus.Interviewing, null, null, null), (application.CurrentStatus, application.CoverLetter, application.SnapshotJson, application.SnapshotFileUrl));
-        Assert.True(await fx.Db.ApplicationStatusHistories.AnyAsync());
-        Assert.True(await fx.Db.Interviews.AnyAsync());
+        Assert.Equal((ApplicationStatus.Withdrawn, null, null, null), (application.CurrentStatus, application.CoverLetter, application.SnapshotJson, application.SnapshotFileUrl));
+        var latest = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .Where(h => h.ApplicationId == application.Id)
+            .OrderByDescending(h => h.Id)
+            .FirstAsync();
+        Assert.Equal((ApplicationStatus.Withdrawn, ApplicationHistoryNotes.CandidateDataErased, adminId), (latest.Status, latest.Notes, latest.ChangedByUserId));
+        Assert.Equal(2, await fx.Db.ApplicationStatusHistories.CountAsync(h => h.ApplicationId == application.Id));
+        Assert.Equal(InterviewStatus.Cancelled, (await fx.Db.Interviews.AsNoTracking().SingleAsync()).Status);
 
         Assert.False(await fx.Db.SavedJobs.AnyAsync());
         Assert.False(await fx.Db.Notifications.AnyAsync(n => n.UserId == seed.Candidate.UserId));

@@ -214,7 +214,7 @@ public sealed class AdminAuthorizationTests
         fx.AuthStateProvider.SignIn(Principal(role, "intruder-1"));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            fx.CreateAdminService().ToggleUserActiveAsync(target.Id));
+            fx.CreateAdminService().SetUserActiveAsync(target.Id, active: false));
 
         var reloaded = await fx.Db.Users.AsNoTracking().SingleAsync(user => user.Id == target.Id);
         Assert.True(reloaded.IsActive);

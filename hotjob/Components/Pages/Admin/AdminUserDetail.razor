@@ -63,11 +63,15 @@
                     {
                         <p class="workspace-sub">@(detail.UserId == currentUserId ? "This is your account. Use your profile to change your password." : "Administrator accounts cannot be disabled or reset here.")</p>
                     }
+                    else if (IsErased)
+                    {
+                        <p class="workspace-sub">This account's personal data was erased. It stays disabled and its password cannot be reset.</p>
+                    }
                     else
                     {
                         <div class="workspace-toolbar-actions">
                             <button class="workspace-btn workspace-btn-small @(detail.IsActive ? "workspace-btn-danger" : "workspace-btn-secondary")" type="button"
-                                    disabled="@busy" @onclick="ToggleAsync">@(detail.IsActive ? "Disable account" : "Enable account")</button>
+                                    disabled="@busy" @onclick="() => SetActiveAsync(!detail.IsActive)">@(detail.IsActive ? "Disable account" : "Enable account")</button>
                             <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button"
                                     disabled="@busy" @onclick="ResetPasswordAsync">@(confirmReset ? "Confirm password reset?" : "Reset password")</button>
                         </div>
@@ -186,7 +190,7 @@
                         <div class="workspace-section-head">
                             <div>
                                 <h2 id="erase-heading">Erase personal data</h2>
-                                <p class="workspace-sub">Use only on the candidate's verified request. Removes the profile, CV content and files, cover letters, saved jobs and inbox, and disables the account under a placeholder email. Applications (status, dates, history, interviews), review ratings and payments are kept. This cannot be undone.</p>
+                                <p class="workspace-sub">Use only on the candidate's verified request. Removes the profile, CV content and files, cover letters, saved jobs, inbox and any pending or rejected company join request, removes the name from employers' "new application" notices, and disables the account under a placeholder email. Open applications are withdrawn and scheduled interviews cancelled; applications (dates, history, interviews), review ratings and payments are kept. This cannot be undone.</p>
                             </div>
                         </div>
                         <div class="admin-reject-form">
@@ -251,9 +255,13 @@
     private string? eraseReason;
     private string? eraseConfirmEmail;
 
-    private bool CanErase => detail is { Candidate: not null, Employer: null }
+    // A pending or rejected join request is erased along with the candidate; an active membership is not.
+    private bool CanErase => detail is { Candidate: not null }
+        && detail.Employer?.MembershipStatus is null or not hotjob.Models.Users.MembershipStatus.Active
         && !IsProtected
-        && !AdminPrivacyService.IsAnonymizedEmail(detail.Email);
+        && !IsErased;
+
+    private bool IsErased => detail is not null && AdminPrivacyService.IsAnonymizedEmail(detail.Email);
     private string? errorMessage;
     private string? actionMessage;
     private bool actionSucceeded;
@@ -318,13 +326,13 @@
         }
     }
 
-    private async Task ToggleAsync()
+    private async Task SetActiveAsync(bool active)
     {
         confirmReset = false;
-        var wasActive = detail?.IsActive == true;
+        // The service only succeeds when the account ends up in this state, so the message is accurate.
         await RunAsync(
-            async () => await AdminService.ToggleUserActiveAsync(UserId),
-            wasActive ? "Account disabled and its sessions ended." : "Account enabled.");
+            async () => await AdminService.SetUserActiveAsync(UserId, active),
+            active ? "Account enabled." : "Account disabled and its sessions ended.");
     }
 
     private async Task ResetPasswordAsync()
@@ -391,7 +399,7 @@
 
         if (actionSucceeded && outcome is not null)
         {
-            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed, {outcome.FilesDeleted} file(s) removed.";
+            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed ({outcome.ApplicationsWithdrawn} withdrawn, {outcome.InterviewsCancelled} interview(s) cancelled), {outcome.FilesDeleted} file(s) removed.";
             eraseReason = null;
             eraseConfirmEmail = null;
         }
@@ -399,6 +407,10 @@
 
     private async Task RunAsync(Func<Task<ServiceResult>> write, string successMessage)
     {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return;
+
         busy = true;
         actionMessage = null;
         actionSucceeded = false;

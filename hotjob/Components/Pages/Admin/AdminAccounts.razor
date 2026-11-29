@@ -109,9 +109,14 @@
                                                 {
                                                     <span class="workspace-sub" title="Administrator accounts cannot be disabled.">Protected</span>
                                                 }
+                                                else if (!user.IsActive && AdminPrivacyService.IsAnonymizedEmail(user.Email))
+                                                {
+                                                    <span class="workspace-sub" title="Personal data was erased; the account stays disabled.">Erased</span>
+                                                }
                                                 else
                                                 {
-                                                    <button class="workspace-btn workspace-btn-small @(user.IsActive ? "workspace-btn-danger" : "workspace-btn-secondary")" type="button" @onclick="() => ToggleUserAsync(user.UserId)">
+                                                    <button class="workspace-btn workspace-btn-small @(user.IsActive ? "workspace-btn-danger" : "workspace-btn-secondary")" type="button"
+                                                            disabled="@busy" @onclick="() => SetUserActiveAsync(user.UserId, !user.IsActive)">
                                                         @(user.IsActive ? "Disable" : "Enable")
                                                     </button>
                                                 }
@@ -170,6 +175,7 @@
 
     private PagedResponse<AdminUserListItemDto>? paged;
     private bool isLoading = true;
+    private bool busy;
     private string? errorMessage;
     private string? actionError;
     private string? currentUserId;
@@ -241,24 +247,33 @@
         }
     }
 
-    private async Task ToggleUserAsync(string userId)
+    private async Task SetUserActiveAsync(string userId, bool active)
     {
+        // The button stays clickable until the re-render reaches the browser; ignore repeats.
+        if (busy)
+            return;
+
+        busy = true;
         actionError = null;
         try
         {
-            var result = await AdminService.ToggleUserActiveAsync(userId);
+            var result = await AdminService.SetUserActiveAsync(userId, active);
             if (!result.Success)
             {
-                // Keep the table on screen; a refused toggle is not a page-level failure.
+                // Keep the table on screen; a refused change is not a page-level failure.
                 actionError = string.Join("; ", result.Errors);
-                return;
             }
 
+            // Reload either way: a Conflict usually means another admin changed the account.
             await LoadAsync();
         }
         catch (Exception ex)
         {
             errorMessage = ex.Message;
+        }
+        finally
+        {
+            busy = false;
         }
     }
 

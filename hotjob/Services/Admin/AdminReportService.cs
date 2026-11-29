@@ -48,7 +48,14 @@ public sealed class AdminReportService(
             .ToListAsync(cancellationToken);
 
         var candidateRows = await NewUsersByMonthAsync(AppRoles.Candidate, from, to, cancellationToken);
-        var employerRows = await NewUsersByMonthAsync(AppRoles.Employer, from, to, cancellationToken);
+        // Most employers upgrade an existing candidate account, so the account's CreatedAt would file
+        // them under the month they first signed up (and keep changing past months). Count the
+        // month the employer profile was created instead: a new company or a join request.
+        var employerRows = await dbContext.Employers
+            .Where(employer => employer.JoinedAt >= from && employer.JoinedAt < to)
+            .GroupBy(employer => new { employer.JoinedAt.Year, employer.JoinedAt.Month })
+            .Select(group => new MonthCount(group.Key.Year, group.Key.Month, group.Count()))
+            .ToListAsync(cancellationToken);
 
         // Summed in memory: SQLite cannot aggregate decimal columns.
         var payments = await dbContext.Payments

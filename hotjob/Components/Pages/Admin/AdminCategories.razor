@@ -225,6 +225,10 @@
 
     private async Task<bool> RunAsync(Func<Task<ServiceResult>> write, string successMessage)
     {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return false;
+
         busy = true;
         actionMessage = null;
         actionSucceeded = false;

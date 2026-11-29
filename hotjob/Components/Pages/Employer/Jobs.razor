@@ -682,7 +682,11 @@
         else
         {
             var updated = await JobService.UpdateAsync(userId, editingId.Value, (UpdateJobRequest)jobForm);
-            actionMessage = updated.Success ? $"Job \"{updated.Data!.Title}\" updated." : null;
+            actionMessage = !updated.Success
+                ? null
+                : updated.Data!.Status == JobStatus.PendingApproval
+                    ? $"Job \"{updated.Data.Title}\" updated and sent for admin review. It stays hidden from candidates until it is approved."
+                    : $"Job \"{updated.Data.Title}\" updated.";
             actionError = updated.Success ? null : updated.Errors.FirstOrDefault() ?? "Could not update this job.";
             if (updated.Success) showForm = false;
         }

@@ -124,7 +124,7 @@ public sealed class AdminSkillsControllerTests
         public Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(int page, int pageSize, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<ServiceResult<bool>> ToggleUserActiveAsync(string userId, CancellationToken cancellationToken = default) =>
+        public Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<ServiceResult<bool>> DeleteJobAsync(int jobId, CancellationToken cancellationToken = default) =>

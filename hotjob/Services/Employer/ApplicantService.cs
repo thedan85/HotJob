@@ -115,6 +115,7 @@ public sealed class ApplicantService(
                 repo.AddNotification(new Notification
                 {
                     UserId = app.Candidate.UserId,
+                    RelatedJobPostingId = app.JobPostingId,
                     Title = $"Application {target}",
                     Content = string.IsNullOrWhiteSpace(notes)
                         ? $"Your application for \"{app.JobPosting.Title}\" is now {target}."

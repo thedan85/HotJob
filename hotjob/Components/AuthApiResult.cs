@@ -26,6 +26,9 @@ public sealed class AuthApiResult
     /// Maps an API response to in-memory circuit tokens. The raw refresh token is never
     /// present in the body (HttpOnly cookie only), so it stays empty here — the cookie
     /// drives session restore (<c>GET /api/auth/me</c>) and logout.
+    /// This data comes back from the browser and can be forged: pass it to
+    /// <see cref="HotJobAuthStateProvider.SignIn"/>, which validates the access token and reads
+    /// the identity and roles from it rather than from these fields.
     /// </summary>
     /// <exception cref="InvalidOperationException">Response body missing (<c>Data</c> is null).</exception>
     public AuthTokens ToTokens()

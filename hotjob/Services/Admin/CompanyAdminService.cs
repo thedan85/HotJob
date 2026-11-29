@@ -218,17 +218,20 @@ public sealed class CompanyAdminService(
 
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            // Approval and suspension are separate decisions: approving does not lift a suspension,
+            // which only Reactivate does (with its own audit entry and notice).
             company.Status = CompanyStatus.Approved;
             company.VerifiedAt = DateTime.UtcNow;
             company.VerifiedByAdminId = adminUserId;
             company.RejectionReason = null;
-            company.IsActive = true;
             await CompanyMemberNotifier.StageForActiveMembersAsync(
                 dbContext,
                 company.Id,
                 NotificationKinds.CompanyReview,
                 "Company approved",
-                $"\"{company.CompanyName}\" has been approved. You can now post jobs and review applicants.",
+                company.IsActive
+                    ? $"\"{company.CompanyName}\" has been approved. You can now post jobs and review applicants."
+                    : $"\"{company.CompanyName}\" has been approved, but it is still suspended by an administrator, so its jobs stay hidden until it is reactivated.",
                 relatedJobId: null,
                 company.VerifiedAt.Value,
                 cancellationToken);

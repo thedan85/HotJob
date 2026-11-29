@@ -183,6 +183,8 @@ public sealed class ApplicationService(
                 dbContext.Notifications.Add(new Notification
                 {
                     UserId = employerUserId,
+                    // Kind stays null, so the (UserId, Kind, job) unique index does not limit these.
+                    RelatedJobPostingId = job.Id,
                     Title = $"New application for {job.Title}",
                     Content = $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".",
                     IsRead = false,

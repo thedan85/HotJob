@@ -18,6 +18,12 @@ public interface ITokenService
 
     /// <summary>SHA-256 hex of a raw refresh token. Only hashes are persisted.</summary>
     string HashToken(string token);
+
+    /// <summary>
+    /// The claims of an access token this server issued and that is still valid (signature, issuer,
+    /// audience, lifetime), or <c>null</c> for anything else.
+    /// </summary>
+    ClaimsPrincipal? ValidateAccessToken(string? accessToken);
 }
 
 public sealed class TokenService(IOptions<JwtOptions> options) : ITokenService
@@ -34,7 +40,8 @@ public sealed class TokenService(IOptions<JwtOptions> options) : ITokenService
             new(JwtRegisteredClaimNames.Sub, user.Id),
             new(ClaimTypes.NameIdentifier, user.Id),
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N")),
-            new(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty)
+            new(JwtRegisteredClaimNames.Email, user.Email ?? string.Empty),
+            new(SessionStamp.ClaimType, SessionStamp.Fingerprint(user.SecurityStamp))
         };
         claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
 
@@ -47,6 +54,21 @@ public sealed class TokenService(IOptions<JwtOptions> options) : ITokenService
             expires: expiresAtUtc,
             signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
         return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
+    public ClaimsPrincipal? ValidateAccessToken(string? accessToken)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken))
+            return null;
+
+        try
+        {
+            return new JwtSecurityTokenHandler().ValidateToken(accessToken, JwtValidation.Parameters(_options), out _);
+        }
+        catch (Exception exception) when (exception is SecurityTokenException or ArgumentException)
+        {
+            return null;
+        }
     }
 
     public string GenerateRefreshToken() => Base64UrlEncode(RandomNumberGenerator.GetBytes(32));

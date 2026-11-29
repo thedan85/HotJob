@@ -122,8 +122,8 @@ public sealed class EmployerAdminService(
 
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            // Approving does not lift an admin deactivation; only Reactivate does.
             employer.MembershipStatus = MembershipStatus.Active;
-            employer.IsActive = true;
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -223,6 +223,10 @@ public sealed class EmployerAdminService(
         var employer = await FindAsync(employerId, cancellationToken);
         if (employer is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
+        // A rejected request is stored as deactivated with the rejection reason; "reactivating" it
+        // would erase that reason and leave a Rejected-but-active membership.
+        if (employer.MembershipStatus == MembershipStatus.Rejected)
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "A rejected membership cannot be reactivated.");
         if (employer.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is already active.");
 
