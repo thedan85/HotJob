@@ -140,6 +140,27 @@ public sealed class NotificationTextTests
     }
 
     [Fact]
+    public void Title_ShowsEllipsisOnlyWhenItShortens()
+    {
+        var exact = new string('x', 200);
+        var shortened = NotificationText.Title(new string('x', 250));
+
+        Assert.Equal(exact, NotificationText.Title(exact));
+        Assert.InRange(shortened.Length, 1, 200);
+        Assert.EndsWith("…", shortened);
+        Assert.Equal(new string('x', 199) + "…", shortened);
+    }
+
+    [Fact]
+    public void Title_DoesNotSplitSurrogatePairsWhenShortening()
+    {
+        var title = NotificationText.Title(new string('a', 198) + "😀" + new string('b', 10));
+
+        Assert.InRange(title.Length, 1, 200);
+        Assert.False(HasIsolatedSurrogate(title));
+    }
+
+    [Fact]
     public void TitlesAndLegacyKind_AreBoundedAndStable()
     {
         Assert.Equal("JobAlert", NotificationKinds.JobAlert);

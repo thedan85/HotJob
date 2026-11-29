@@ -13,7 +13,7 @@ internal static class NotificationText
     private const string NotesPrefix = " Notes: ";
     private const string LocationPrefix = " Location: ";
 
-    public static string Title(string text) => Clamp(text, TitleLimit);
+    public static string Title(string text) => Shorten(text, TitleLimit);
 
     public static string Content(string text) => Clamp(text, ContentLimit);
 

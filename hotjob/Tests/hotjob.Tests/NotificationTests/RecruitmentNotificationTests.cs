@@ -181,6 +181,27 @@ public sealed class RecruitmentNotificationTests
     }
 
     [Fact]
+    public async Task Apply_MaximumJobTitle_UsesEllipsisInTitleAndFullTitleInContent()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var company = await SeedCompanyAsync(fx);
+        await SeedEmployerAsync(fx, "owner@example.com", company.Id);
+        var jobTitle = new string('J', 200);
+        var job = await SeedJobAsync(fx, company.Id, jobTitle);
+        var (candidateUserId, _, resumeId) = await SeedCandidateAsync(fx);
+
+        var result = await new ApplicationService(fx.Db, new FakeTimeProvider(Clock),
+            NullLogger<ApplicationService>.Instance).ApplyAsync(candidateUserId, job.Id, resumeId, null);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var note = await fx.Db.Notifications.AsNoTracking().SingleAsync();
+        Assert.InRange(note.Title.Length, 1, 200);
+        Assert.EndsWith("…", note.Title);
+        Assert.Contains(jobTitle, note.Content);
+        Assert.InRange(note.Content!.Length, 1, 2000);
+    }
+
+    [Fact]
     public async Task DuplicateApply_DoesNotCreateMoreNotifications()
     {
         await using var fx = await TestFixture.CreateAsync();
