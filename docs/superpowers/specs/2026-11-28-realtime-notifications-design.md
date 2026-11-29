@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Approved for implementation planning on 2026-11-28. Product implementation still requires approval of the written implementation plan.
+Status: Approved for implementation planning on 2026-11-28. Product implementation completed through commit `8215789313c55a6e9acc28bc160d72a95225fac0`. Verification status (2026-11-30): Release build, full 1282-test suite, additive migration-script regeneration and disposable-wrapper browser checks passed; MySQL provider gates and approved production-app startup are NOT RUN, so release readiness is blocked. See `docs/testing/realtime-notifications.md`.
 
 ## 1. Confirmed intent and scope
 
@@ -388,6 +388,14 @@ The implementation plan must attach named executable tests to these acceptance g
 10. **Browser/API/privacy acceptance:** with separate candidate/employer/admin sessions, submit an application, move status, schedule/reschedule/cancel interview, decide company/membership requests, send each broadcast audience, mark read across tabs, disconnect/reconnect, and verify text encoding, focus, loading/error states, UTC timestamps, stable returned ordering, and no manual reload. Route-level integration tests exercise the exact personal and admin API URLs and authentication attributes, rather than only calling controller methods. Logger-capture tests assert manual/admin title/body and interview locations never appear in notification fan-out logs. Use existing styles and controls; browser checks are not replaced by source-text assertions.
 
 Run the full existing suite after implementation, not just notification tests. Record command outputs and any unavailable MySQL/browser checks honestly.
+
+### Implementation verification status (2026-11-30)
+
+- RUN: Release build (0 errors), full suite (1282 passed / 0 failed / 0 skipped), additive migration script regenerated from the design-time factory with a dummy loopback connection, `git diff --check`, and disposable-wrapper browser checks of inbox, two-tab read convergence, live signal, real 30-second reconciliation recovery, keyboard focus, role-neutral links, encoding, UTC labels, responsive widths and the admin composer.
+- NOT RUN: MySQL preservation fixture, real two-connection races and recipient-delete rollback, and the approved disposable production app. No explicitly approved disposable MySQL database or named connection existed; Docker daemon pipe and MySQL clients were absent. No migration was applied to any database.
+- NOT VERIFIED: browser disconnect/reconnect, production JWT validation, MySQL behaviour. Renderer tests cover reconnect deterministically but are not browser proof.
+- Open concern: at 320 px the candidate inbox showed `scrollWidth = 357` against `innerWidth = 320` with long notification content; see the reproduction in `docs/testing/realtime-notifications.md`.
+- Release readiness blocked until the NOT RUN gates pass against an approved disposable database and the single-process production app.
 
 ## 12. Review workflow and approval gate
 

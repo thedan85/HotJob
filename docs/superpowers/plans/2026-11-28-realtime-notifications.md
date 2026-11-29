@@ -421,7 +421,7 @@ Each task has RED, implementation, GREEN, and commit steps. Missing-type/member 
 - Consumes both generated migrations, complete event producers, circuit state, and all personal/admin surfaces.
 - Produces a verification record with build/test counts, MySQL migration/concurrency results, browser observations, unresolved environment checks, and single-process deployment limits.
 
-- [ ] **Step 1: Run the complete local verification commands.**
+- [x] **Step 1: Run the complete local verification commands.** RUN: build exit 0 (2 pre-existing NU1902 warnings); full suite 1282 passed / 0 failed / 0 skipped; migration script regenerated exit 0 with dummy loopback connection; `git diff --check` exit 0. Recorded in `docs/testing/realtime-notifications.md`.
 
 ```powershell
 dotnet build hotjob/hotjob.csproj --configuration Release
@@ -432,7 +432,7 @@ git diff --check
 
 Require exit 0 and record actual test counts. Triage new warnings separately from existing MySqlConnector/SQLitePCLRaw advisories; this feature does not silently fix or waive dependency risks.
 
-- [ ] **Step 2: Obtain an explicitly approved disposable MySQL database and verify migration preservation.** If unavailable, record “not run: disposable MySQL unavailable” and do not claim release readiness. Never use the default real database. Before the first migration command, require a new empty database; never downgrade a populated database. Before both commands, verify that HOTJOB_NOTIFICATION_TEST_CONNECTION is nonempty and still identifies that approved disposable database. Supply its connection via that process environment variable without printing it:
+- [ ] **Step 2: Obtain an explicitly approved disposable MySQL database and verify migration preservation. NOT RUN: disposable MySQL unavailable.** If unavailable, record “not run: disposable MySQL unavailable” and do not claim release readiness. Never use the default real database. Before the first migration command, require a new empty database; never downgrade a populated database. Before both commands, verify that HOTJOB_NOTIFICATION_TEST_CONNECTION is nonempty and still identifies that approved disposable database. Supply its connection via that process environment variable without printing it:
 
 ```powershell
 dotnet ef database update 20261126154350_RestoreLegacyCompanyAndEmployerActivity --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
@@ -492,16 +492,24 @@ dotnet ef database update AddNotificationBroadcasts --project hotjob/hotjob.cspr
 
 Re-run the two SELECTs in the same SQL session and compare every recorded value, then run `SELECT Revision FROM Interviews WHERE Id = @verify_interview;` and require 0. Assert legacy IDs/values/read flags survive, nullable broadcast keys coexist, duplicate non-null broadcast copies fail, JobAlert uniqueness remains, and user-delete cascade/restrictive broadcast FK behave as specified. Constraint/destructive assertions use additional fixture rows in this disposable database, not deletion of the preservation fixture or real data.
 
-- [ ] **Step 3: Verify real MySQL races with separate connections.** For each case, coordinate two sessions to read the same initial status/revision before releasing writes: ATS status versus job close, owner versus admin membership decision, identical interview changes, and the same broadcast key. Also delete a selected broadcast recipient on a second connection before notification insertion and verify complete rollback, not partial delivery. Assert one guarded winner, no duplicate event/audit, no overwritten offer, and safe retry of an in-flight broadcast. A deadlock/lock-timeout may abort an attempt; it must not commit partial notifications or be mislabeled a successful replay. Record actual database error/HTTP outcomes and retry using the original broadcast key when applicable.
-- [ ] **Step 4: Start only the approved disposable app and verify browser behavior.** Preserve existing environment values for restoration afterward. Set both DOTNET_ENVIRONMENT and ASPNETCORE_ENVIRONMENT to `NotificationVerification` and ConnectionStrings__DefaultConnection to the approved test connection. This deliberately avoids DevelopmentEnvironmentFile.Load, which adds `.env.local` after other sources and could override the safe connection. Supply non-production Jwt options explicitly because user secrets are not automatically loaded in this non-Development environment. Use no launch profile:
+- [ ] **Step 3: Verify real MySQL races with separate connections. NOT RUN: disposable MySQL unavailable.** For each case, coordinate two sessions to read the same initial status/revision before releasing writes: ATS status versus job close, owner versus admin membership decision, identical interview changes, and the same broadcast key. Also delete a selected broadcast recipient on a second connection before notification insertion and verify complete rollback, not partial delivery. Assert one guarded winner, no duplicate event/audit, no overwritten offer, and safe retry of an in-flight broadcast. A deadlock/lock-timeout may abort an attempt; it must not commit partial notifications or be mislabeled a successful replay. Record actual database error/HTTP outcomes and retry using the original broadcast key when applicable.
+- [ ] **Step 4: Start only the approved disposable app and verify browser behavior. NOT RUN: no approved disposable database.** Real-browser checks ran only against the ignored disposable wrapper; results and omissions are in `docs/testing/realtime-notifications.md`. Preserve existing environment values for restoration afterward. Set both DOTNET_ENVIRONMENT and ASPNETCORE_ENVIRONMENT to `NotificationVerification` and ConnectionStrings__DefaultConnection to the approved test connection. This deliberately avoids DevelopmentEnvironmentFile.Load, which adds `.env.local` after other sources and could override the safe connection. Supply non-production Jwt options explicitly because user secrets are not automatically loaded in this non-Development environment. Use no launch profile:
 
 ```powershell
 dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099
 ```
 
 Do not start unless the effective connection is known to be the approved disposable database. Startup applies migrations and seeds. Use separate candidate/employer/admin sessions and two tabs for one user; verify every spec event row, each broadcast audience, pending/rejected-member access, no duplicate dual-role message, correct live count/list, explicit reads across tabs, dropped-hint recovery within the next successful 30-second reconciliation, offline/reconnect recovery, UTC dates/full details, no read-on-render, HTML escaping, keyboard focus, busy/empty/error states, and role-neutral personal inbox. Real browser checks are required; static renderer tests do not prove SignalR reconnect or focus behavior.
-- [ ] **Step 5: Record evidence and review the final branch.** Cross-check all ten acceptance groups in spec section 11 against named test output or actual provider/browser observations. Mark unavailable checks honestly. Read the complete diff with review skills; fix supported defects and rerun affected/full checks before stating completion. Keep the server single-process; an unapproved multi-process deployment is not supported.
-- [ ] **Step 6: Commit evidence only after checks.** `git commit -m "docs: record realtime notification verification and rollout limits"`
+- [ ] **Step 5: Record evidence and review the final branch. PARTIAL: evidence cross-check for all ten groups recorded; whole-branch review deferred to controller.** Cross-check all ten acceptance groups in spec section 11 against named test output or actual provider/browser observations. Mark unavailable checks honestly. Read the complete diff with review skills; fix supported defects and rerun affected/full checks before stating completion. Keep the server single-process; an unapproved multi-process deployment is not supported.
+- [x] **Step 6: Commit evidence only after checks.** `git commit -m "docs: record realtime notification verification and rollout limits"`
+
+**Task 15 verification status (2026-11-30):** Steps 1 and 6 complete. Steps 2–4 are
+`NOT RUN` because no explicitly approved disposable MySQL database or named connection
+was available; Docker daemon pipe and MySQL clients were absent. Step 5 is partial:
+acceptance cross-check and disposable-wrapper browser evidence are recorded in
+`docs/testing/realtime-notifications.md`; the independent whole-branch review remains
+with the controller. Browser reconnect was not established; MySQL migration safety,
+real races, production JWT validation and production startup remain release blockers.
 
 ## Self-review and handoff
 

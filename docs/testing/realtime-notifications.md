@@ -1,0 +1,271 @@
+# Realtime notifications verification record
+
+Date: 2026-11-30 (verification run). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`.
+
+Verdict: **local build, full test suite, migration-script generation and disposable-wrapper browser checks passed; MySQL provider gates and production-app startup were NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task.
+
+## 1. What ran and what did not
+
+| Gate | Status | Evidence |
+| --- | --- | --- |
+| Release build of `hotjob/hotjob.csproj` | RUN, exit 0 | 0 errors, 2 pre-existing `NU1902` warnings (MySqlConnector 2.4.0) |
+| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 passed, 0 failed, 0 skipped, 1 m 10 s |
+| Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
+| `git diff --check` | RUN, exit 0 | no whitespace errors |
+| Disposable wrapper browser checks | RUN | section 5; real product components/services, synthetic identities, isolated SQLite, loopback only |
+| MySQL migration preservation / legacy fixture | **NOT RUN** | no approved disposable MySQL database; section 3 |
+| Real MySQL two-connection races / recipient-delete rollback | **NOT RUN** | same reason; section 3 |
+| Approved disposable production app startup (`NotificationVerification`) | **NOT RUN** | no approved DB; production `Program.cs` was never executed; section 3 |
+| Browser disconnect/reconnect | **NOT VERIFIED** | `browse emulate offline` did not drop the existing Blazor WebSocket; section 5.7 |
+
+Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
+
+## 2. Exact commands and results
+
+Run from the worktree root in PowerShell. Logs are in the ignored
+`.superpowers/sdd/2026-11-28-realtime-notifications/browser-host/verify-logs/` directory.
+
+```powershell
+dotnet build hotjob/hotjob.csproj --configuration Release
+# Build succeeded. 0 Error(s), 2 Warning(s) (NU1902). Exit 0.
+
+dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release
+# Passed! - Failed: 0, Passed: 1282, Skipped: 0, Total: 1282, Duration: 1 m 10 s. Exit 0.
+# Restore also reported pre-existing NU1903 for SQLitePCLRaw.lib.e_sqlite3 2.1.10.
+
+$env:ConnectionStrings__DefaultConnection = "Server=127.0.0.1;Port=3306;Database=hotjob_notification_script_only;User=dummy;Password=dummy;"
+dotnet ef migrations script 20261126154350_RestoreLegacyCompanyAndEmployerActivity AddNotificationBroadcasts --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj
+Remove-Item Env:ConnectionStrings__DefaultConnection
+# Build succeeded, full script emitted (section 4). Exit 0. No connection attempted.
+
+git diff --check
+# no output. Exit 0.
+```
+
+Assembly hashes (SHA256), all matched between product build, test output and wrapper output before browser work:
+
+```
+product hotjob.dll        D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D2698A4C43E
+test hotjob.dll           D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D2698A4C43E
+wrapper hotjob.dll        D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D2698A4C43E
+test hotjob.Tests.dll     558DE2D62ECFBECB540548EEDE5B17DD708A98BE65702B997EFBB12F0C8B3535
+wrapper hotjob.Tests.dll  558DE2D62ECFBECB540548EEDE5B17DD708A98BE65702B997EFBB12F0C8B3535
+```
+
+## 3. MySQL and production gates: NOT RUN
+
+Preflight evidence (ignored log `environment-gates.log`):
+
+```
+docker version  -> failed to connect to the docker API at npipe:////./pipe/dockerDesktopLinuxEngine
+mysql on PATH               : False
+mysqld on PATH              : False
+HOTJOB_NOTIFICATION_TEST_CONNECTION present : False
+Docker daemon was not started, no packages were installed, no secrets were read.
+```
+
+No connection string was used, printed or invented. No environment was switched to
+`NotificationVerification`; no `dotnet run` of the product project was attempted.
+No migration was applied anywhere. Therefore the following remain **blocked**:
+
+- Step 2 preservation of legacy rows, interviews acquiring `Revision = 0`, nullable
+  broadcast keys, duplicate-key and cascade/restrict behaviour on real MySQL.
+- Step 3 two-connection races (ATS close, owner/admin membership, identical interview
+  edits, same broadcast key) and the second-connection recipient-delete rollback.
+- Step 4 production JWT validation, real MySQL fan-out and production startup/seeding.
+
+### Required fixture SQL when an approved disposable database exists
+
+Before the first migration command, require a **new, empty, explicitly approved** database.
+Verify `HOTJOB_NOTIFICATION_TEST_CONNECTION` is nonempty and still points to that database
+without printing its value. Keep this SQL session open, stop on any error, and roll back
+rather than continuing after a failed insert. This supplies the Identity/profile/job/
+application foreign-key prerequisites; the SQLite `TestFixture` cannot seed MySQL.
+
+```sql
+START TRANSACTION;
+SET @verify_user = CONCAT('notification-verify-', REPLACE(UUID(), '-', ''));
+SET @verify_stamp = '2026-11-28 09:30:00.000000';
+INSERT INTO AspNetUsers
+    (Id, CreatedAt, IsActive, UserName, NormalizedUserName,
+     EmailConfirmed, PhoneNumberConfirmed, TwoFactorEnabled, LockoutEnabled, AccessFailedCount)
+VALUES (@verify_user, @verify_stamp, TRUE, @verify_user, UPPER(@verify_user),
+        FALSE, FALSE, FALSE, FALSE, 0);
+INSERT INTO Candidates (UserId, FullName, IsDiscoverable)
+VALUES (@verify_user, 'Notification verification fixture', FALSE);
+SET @verify_candidate = LAST_INSERT_ID();
+INSERT INTO Resumes (CandidateId, Title, IsPrimary, CreatedAt)
+VALUES (@verify_candidate, 'Verification resume', TRUE, @verify_stamp);
+SET @verify_resume = LAST_INSERT_ID();
+INSERT INTO CompanyProfiles (CompanyName, Status, IsActive)
+VALUES (CONCAT('Verification company ', @verify_user), 1, TRUE);
+SET @verify_company = LAST_INSERT_ID();
+INSERT INTO JobPostings
+    (CompanyProfileId, Title, Description, ExperienceRequired, JobType, Status, CreatedAt)
+VALUES (@verify_company, 'Verification job', 'Fixture only', 0, 0, 1, @verify_stamp);
+SET @verify_job = LAST_INSERT_ID();
+INSERT INTO Applications
+    (JobPostingId, ResumeId, CandidateId, CurrentStatus, AppliedAt)
+VALUES (@verify_job, @verify_resume, @verify_candidate, 3, @verify_stamp);
+SET @verify_application = LAST_INSERT_ID();
+INSERT INTO Interviews
+    (ApplicationId, Round, InterviewDate, LocationOrLink, InterviewType, Notes, Status)
+VALUES (@verify_application, 2, '2026-12-01 10:30:00.000000',
+        'Verification room', 0, 'Fixture only', 0);
+SET @verify_interview = LAST_INSERT_ID();
+INSERT INTO Notifications
+    (UserId, Title, Content, Kind, RelatedJobPostingId, IsRead, CreatedAt)
+VALUES
+    (@verify_user, 'Legacy unread', 'Fixture only', NULL, NULL, FALSE, @verify_stamp),
+    (@verify_user, 'Legacy read', 'Fixture only', NULL, NULL, TRUE, @verify_stamp),
+    (@verify_user, 'Legacy alert', 'Fixture only', 'JobAlert', @verify_job, FALSE, @verify_stamp);
+COMMIT;
+SELECT Id, Title, Content, Kind, RelatedJobPostingId, IsRead, CreatedAt
+FROM Notifications WHERE UserId = @verify_user ORDER BY Id;
+SELECT Id, ApplicationId, Round, InterviewDate, LocationOrLink, InterviewType, Notes, Status
+FROM Interviews WHERE Id = @verify_interview;
+```
+
+Record the two non-personal result sets, then run:
+
+```powershell
+dotnet ef database update 20261126154350_RestoreLegacyCompanyAndEmployerActivity --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
+# re-run both SELECTs and compare every value
+dotnet ef database update AddNotificationBroadcasts --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
+SELECT Revision FROM Interviews WHERE Id = @verify_interview;  # require 0
+```
+
+Then run the two-connection race cases and destructive assertions with **additional**
+fixture rows in that disposable database. Do not delete preservation rows or real data.
+Do not label a lock-timeout/deadlock an aborted attempt as a successful replay.
+
+## 4. Regenerated additive migration script
+
+Generated with `DesignTimeDbContextFactory` and the dummy loopback connection above; the
+entire script is reproduced here for review (no database was contacted):
+
+```sql
+START TRANSACTION;
+ALTER TABLE `Interviews` ADD `Revision` bigint NOT NULL DEFAULT 0;
+
+INSERT INTO `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`)
+VALUES ('20261129135044_AddInterviewNotificationRevision', '9.0.0');
+
+ALTER TABLE `Notifications` ADD `BroadcastId` int NULL;
+
+CREATE TABLE `NotificationBroadcasts` (
+    `Id` int NOT NULL AUTO_INCREMENT,
+    `AdminUserId` varchar(255) CHARACTER SET utf8mb4 NOT NULL,
+    `RequestId` char(36) COLLATE ascii_general_ci NOT NULL,
+    `Audience` varchar(20) CHARACTER SET utf8mb4 NOT NULL,
+    `Title` varchar(200) CHARACTER SET utf8mb4 NOT NULL,
+    `Content` varchar(2000) CHARACTER SET utf8mb4 NOT NULL,
+    `RecipientCount` int NOT NULL,
+    `CreatedAt` datetime(6) NOT NULL,
+    CONSTRAINT `PK_NotificationBroadcasts` PRIMARY KEY (`Id`)
+) CHARACTER SET=utf8mb4;
+
+CREATE INDEX `IX_Notifications_BroadcastId` ON `Notifications` (`BroadcastId`);
+
+CREATE UNIQUE INDEX `IX_Notifications_UserId_BroadcastId` ON `Notifications` (`UserId`, `BroadcastId`);
+
+CREATE INDEX `IX_Notifications_UserId_CreatedAt_Id` ON `Notifications` (`UserId`, `CreatedAt`, `Id`);
+
+CREATE UNIQUE INDEX `IX_NotificationBroadcasts_AdminUserId_RequestId` ON `NotificationBroadcasts` (`AdminUserId`, `RequestId`);
+
+ALTER TABLE `Notifications` ADD CONSTRAINT `FK_Notifications_NotificationBroadcasts_BroadcastId` FOREIGN KEY (`BroadcastId`) REFERENCES `NotificationBroadcasts` (`Id`) ON DELETE RESTRICT;
+
+INSERT INTO `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`)
+VALUES ('20261129144953_AddNotificationBroadcasts', '9.0.0');
+
+COMMIT;
+```
+
+## 5. Disposable-wrapper browser evidence
+
+The wrapper is an ignored, disposable host under
+`.superpowers/sdd/2026-11-28-realtime-notifications/browser-host/`. It references the
+**real product** `App`, Razor components, `NotificationInboxService`, `NotificationFeed`,
+`NotificationCircuitState`, `NotificationBroadcaster`, `NotificationRealtime`,
+`AdminBroadcastService`, `AdminAuditService` and `HotJobAuthStateProvider`. It never runs
+production `Program.cs`. Data uses an isolated SQLite file in the temp folder
+(`opencode-task15-notify-shared.db`), shared-cache, loopback-only, ephemeral data protection,
+randomized antiforgery cookie, warning-level logging. Synthetic users: `cand`, `emp`, `dual`,
+`admin`, `pending`, `rejected`, `disabled`. Each wrapper process has one synthetic identity
+from `--identity`; identity is **not** real authentication. Fault modes are deterministic
+harness injection, not proof of production timing or transport failures.
+
+### 5.1 Candidate inbox, ordering, UTC, encoding, event kinds
+
+- `GET /notifications` 200, title `Notifications | HotJob`, summary `8 unread of 9 · page 1 of 1`.
+- One navbar inbox link: `a.nav-link-notifications`, href `notifications`, text `Notifications 8`, badge `8`. No duplicate link; footer links are separate and were not counted.
+- All nine seeded rows rendered in `CreatedAt` descending order. Kinds visible: `ApplicationSubmitted`, `ApplicationStatusChanged`, `InterviewScheduled`, `InterviewUpdated`, `InterviewCancelled`, `EmployerMessage`, `CompanyApproved`, `MembershipApproved`, and a legacy null `Kind`.
+- Interview detail row text: `Round 2: interview for "Verification job" updated to 2026-12-01 10:30 UTC. Status: Scheduled. Type: Onsite. Notes: Bring portfolio. Location: Verification room 42.` This is injected notification content, not the MyApplications page.
+- Machine time: `<time datetime="2026-11-28T09:38:00.0000000Z">28 Nov 2026, 09:38 UTC</time>`.
+- Encoded payload: `.notification-content` innerHTML was `Plain &lt;b&gt;tag&lt;/b&gt; stays text in the inbox.` — no `<b>` element produced.
+- Reading the rendered page did not change persisted state: the pre-render `/__test/state` showed 39 rows / 38 unread, matching the seed plus one pre-read row; only an explicit UI click changed it.
+
+### 5.2 Mark-read and two-tab convergence
+
+- Two owned tabs on the same candidate identity both showed `8 unread of 9 · page 1 of 1`.
+- Real UI click on `Mark read` for `Membership approved` in tab A. `wait_for` text `7 unread of 9` succeeded in both tabs (2 ms and 5 ms). Both badges became `7`; both showed 7 `Mark read` buttons; neither URL changed; no manual reload.
+
+### 5.3 Live signal, dropped-hint recovery
+
+- Real `INotificationBroadcaster` path: `POST /__test/notify?user=cand&title=LiveSignalProbe` (signal=true) appeared in both tabs in ~5 ms; count went `7 unread of 9` → `8 unread of 10`.
+- Dropped post-commit hint: `POST /__test/notify?user=cand&title=DroppedHintProbe&signal=false` inserted a row without publishing. Before: badge `8`, no probe text. `wait_for` text `DroppedHintProbe` succeeded after 9.3 s via the real 30-second reconciliation timer; after: badge `9`, `9 unread of 11`, probe first. This is a deterministic wrapper omission of the signal, not a production transport failure.
+
+### 5.4 Keyboard focus under background refresh
+
+Real `Tab` press focused the `Mark read` button of `Company approved`. A live signal was then injected. `wait_for` title `FocusPreservationProbe` succeeded; URL unchanged; `document.activeElement` remained the same `Mark read` button on the same notification title while its row index shifted.
+
+### 5.5 Admin composer (real `AdminBroadcastService`)
+
+- Draft rendered with `#ab-audience`, `#ab-title` (`maxlength="200"`), `#ab-content` (`maxlength="2000"`).
+- Empty submit produced `The Title field is required.` and `The Content field is required.`; phase stayed `Message details`.
+- Filled `Admin <b>bold</b> title` / `Body <script>alert(1)</script> stays text`, audience `All`. Review moved to `Confirm broadcast`; the confirmation `<dd>` innerHTML was escaped (`Admin &lt;b&gt;bold&lt;/b&gt; title`, `Body &lt;script&gt;...`).
+- Harness fault `unknown` (real send committed, wrapper reported failure) produced `Delivery result unknown`, `Retry same broadcast`, `Start a new broadcast`. Server `/__test/state` then showed `broadcasts: 1`, `notifications: 49` (six active recipients; the disabled synthetic user was excluded).
+- Fault reset to `none`; `Retry same broadcast` (same `RequestId`) produced `Broadcast sent` / `6 recipients notified.` and state stayed `broadcasts: 1`, `notifications: 49` — original result replayed with no duplicate fan-out. The server log showed the expected SQLite unique-key collision on the duplicate claim, handled by the service's replay path.
+- `Send another broadcast` showed the warned new-intent dialog and disabled the send button. `Yes, start a new broadcast` returned to an empty draft.
+- Harness fault `slow` (2 s delay) showed button label `Sending…` with `disabled: true`; after 1.9 s `Broadcast sent` appeared. State then `broadcasts: 2`, `notifications: 55`, proving the busy lock prevented a duplicate second send.
+- Admin console: one `info` entry (WebSocket connected), zero errors/warnings. The earlier `/api/auth/me` 404 was a harness endpoint omission, fixed by mapping that endpoint; it is not a product finding.
+
+### 5.6 Role-neutral personal inbox and audiences
+
+- `dual` identity: one navbar inbox link (`Notifications 3`), both Candidate and Employer menus, inbox titles `Second broadcast`, `Admin <b>bold</b> title`, `Dual-role notice` — one copy per broadcast, no duplicate dual-role message.
+- `pending` identity: inbox accessible, `3 unread of 3`, one notifications link, received both broadcasts.
+- `rejected` identity: inbox accessible, `2 unread of 2`, received both broadcasts. Role-based broadcast eligibility confirmed; the empty-inbox state was not rendered because this user received broadcasts.
+- `disabled` identity was seeded but its inbox was not opened in the browser.
+
+### 5.7 Responsive, console, and explicit omissions
+
+- Viewports 320/768/1024/1440 measured. Toggle visible and `#site-menu` hidden at 320/768/1024; at 1440 menu visible without toggle, link rect `x=403,y=14,w=140,h=44`.
+- **Potential defect:** at 320, `document.documentElement.scrollWidth = 357` while `innerWidth = 320` (37 px horizontal overflow). Overflowing elements begin at `section.workspace-header`/`section.workspace-card` (width 341) on the candidate page with long notification content. Screenshot: `C:/Users/phat/AppData/Local/Temp/opencode/task15-width320.png`. Repro: candidate identity, `/notifications`, 320 px viewport. Task 4 reported no overflow at 320 with shorter employer seed content, so this may be content-driven min-width behaviour; it needs product triage, not a product edit in this task.
+- Console on the candidate tab after the harness fix: `info` entries for `_blazor` normalization and WebSocket connected; zero `error`, zero `warning`, zero uncaught exceptions.
+- **Not verified:** disconnect/reconnect. `browse emulate offline` set the flag but the existing Blazor WebSocket stayed connected (the probe arrived while "offline"), so no reconnect claim is made. Deterministic renderer test `Disconnect_PausesUntilReconnect` passed in the suite; it is not browser proof.
+- **Not exercised in browser:** production JWT validation, MySQL behaviour, MyApplications interview page UTC label, 10,000-recipient boundary, sign-out clearing, disabled-account sign-out, transient DB failure/retry, 10,001-recipient rejection, empty-inbox state.
+
+## 6. Acceptance group traceability (spec section 11)
+
+| Group | Evidence |
+| --- | --- |
+| 1 Inbox ownership/compatibility | Suite: `NotificationInboxTests.List_UsesUserOwnershipNotProfiles`, `AllOperations_RejectDisabledOrMissingUser`, `MarkAll_LaterInsertRemainsUnread`, `InboxOperations_UseFreshDisposedScopes`; `NotificationBroadcastModelTests.LegacyAlertUniquenessAndUserCascade_ArePreserved`; browser: candidate nine-row list, legacy null `Kind`, encoded payload, role-neutral single link. |
+| 2 Recruitment producers | Suite: `RecruitmentNotificationTests.Apply_NotifiesDistinctEligibleCompanyEmployers`, `DuplicateApply_DoesNotCreateMoreNotifications`, `Rollback_WritesNoNotificationAndDoesNotSignal`; `ApplicationStatusNotificationTests.EveryAllowedStatusTransition_NotifiesOnce`, `CloseJob_RejectsOnlyOpenApplicationsAtomically`. No browser producer run (wrapper seeds rows). |
+| 3 Interview/manual messages | Suite: `InterviewNotificationTests.Schedule_ContainsDetailsAndAutoAdvancesWithOneNotification`, `RealUpdate_AdvancesRevisionAndNotifiesOnce`, `ConcurrentSameRevision_HasOneWinner`, `MaximumInterviewFields_AreStoredFullyWithBoundedNotification`; `NotificationTextTests.Interview_ContainsRequiredDetailsInUtc`; browser: full interview detail text and UTC `datetime` in the candidate inbox. |
+| 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. No browser producer run. |
+| 5 Broadcast security/audiences | Suite: `AdminBroadcastTests.Send_RequiresActiveDatabaseAdmin`, `Audiences_AreDatabaseRoleSnapshots`, `EmptyRoleAudience_IsValidationWithNoSideEffects`, `RecipientLimit_IsAtomic`; browser: pending/rejected received broadcasts, disabled excluded, one copy for dual role. |
+| 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
+| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect NOT VERIFIED. |
+| 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
+| 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. **MySQL portion NOT RUN** (section 3). |
+| 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Production startup/JWT and real DB NOT RUN. |
+
+## 7. Rollout limits
+
+- First release supports **one application process only**. The wrapper used sequential
+  single-process runs with one synthetic identity per process to cover roles; that is a
+  harness technique, not a supported multi-instance deployment.
+- This record does not establish MySQL migration safety, real concurrency correctness,
+  production JWT validation, or browser reconnect. Those gates must pass before release.
+- Existing deferred Minor review items are retained for the final whole-branch review;
+  none were silently discarded by this verification task.
