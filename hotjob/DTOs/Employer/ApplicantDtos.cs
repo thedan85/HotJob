@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using hotjob.DTOs.Common;
 using hotjob.Models.Application;
 
 namespace hotjob.DTOs.Employer;
@@ -165,10 +166,11 @@ public sealed class UpdateInterviewRequest
 
 public sealed class SendNotificationRequest
 {
-    [Required, MaxLength(200)]
+    // Boundaries match NotifyAsync, which validates after trimming rather than truncating.
+    [Required, TrimmedMaxLength(200)]
     public string Title { get; set; } = string.Empty;
 
-    [MaxLength(2000)]
+    [TrimmedMaxLength(2000)]
     public string? Content { get; set; }
 }
 

@@ -39,6 +39,9 @@ public interface IApplicantRepository
         int applicationId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Checks an application user's active flag without loading private profile data.</summary>
+    Task<bool> IsUserActiveAsync(string userId, CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<Interview>> ListInterviewsAsync(
         int applicationId,
         CancellationToken cancellationToken = default);

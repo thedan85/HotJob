@@ -143,6 +143,22 @@ public sealed class ApplicationService(
         if (alreadyApplied)
             return DuplicateApplication();
 
+        // Resolve the audience server-side and dedupe by ordinal user id. Inactive
+        // employers and disabled accounts are excluded from generated messages.
+        var employerUserIds = (await dbContext.Employers
+            .AsNoTracking()
+            .Where(employer => employer.CompanyProfileId == job.CompanyProfileId
+                && employer.MembershipStatus == MembershipStatus.Active
+                && employer.IsActive
+                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
+            .Select(employer => employer.UserId)
+            .ToListAsync(cancellationToken))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var notificationTitle = NotificationText.Title($"New application for {job.Title}");
+        var notificationContent = NotificationText.Content(
+            $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".");
+
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         Application? application = null;
         ApplicationStatusHistory? history = null;
@@ -173,21 +189,14 @@ public sealed class ApplicationService(
             };
             dbContext.ApplicationStatusHistories.Add(history);
 
-            var employerUserIds = await dbContext.Employers
-                .AsNoTracking()
-                .Where(employer => employer.CompanyProfileId == job.CompanyProfileId
-                    && employer.MembershipStatus == MembershipStatus.Active)
-                .Select(employer => employer.UserId)
-                .Distinct()
-                .ToListAsync(cancellationToken);
-
             foreach (var employerUserId in employerUserIds)
             {
                 dbContext.Notifications.Add(new Notification
                 {
                     UserId = employerUserId,
-                    Title = $"New application for {job.Title}",
-                    Content = $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".",
+                    Title = notificationTitle,
+                    Content = notificationContent,
+                    Kind = NotificationKinds.ApplicationSubmitted,
                     IsRead = false,
                     CreatedAt = now
                 });
@@ -195,11 +204,6 @@ public sealed class ApplicationService(
 
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
-            if (broadcaster is not null)
-            {
-                foreach (var employerUserId in employerUserIds)
-                    await broadcaster.NotifyAsync(employerUserId, $"New application for {job.Title}", cancellationToken);
-            }
         }
         catch (DbUpdateException exception)
         {
@@ -229,6 +233,13 @@ public sealed class ApplicationService(
             logger.LogError(exception, "Apply to job {JobId} for candidate {CandidateId} failed.",
                 jobId, candidate.Data.Id);
             throw;
+        }
+
+        // Post-commit only: rollback and cancellation paths above never reach here.
+        if (broadcaster is not null)
+        {
+            foreach (var employerUserId in employerUserIds)
+                await broadcaster.NotifyAsync(employerUserId, notificationTitle, cancellationToken);
         }
 
         logger.LogInformation("Candidate {CandidateId} applied to job {JobId} with resume {ResumeId}.",

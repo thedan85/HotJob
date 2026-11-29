@@ -67,16 +67,21 @@ public sealed class EmployerApplicationsController(
         return FromResult(result);
     }
 
-    /// <summary>2.3.5 Send a manual notification to the candidate of this application.</summary>
+    /// <summary>
+    /// 2.3.5 Send a manual notification to the candidate of this application.
+    /// This endpoint is not retry-idempotent: automatic retries can duplicate the message.
+    /// </summary>
     /// <response code="200">Created notification.</response>
-    /// <response code="400">Title required (max 200).</response>
+    /// <response code="400">Title required (max 200 trimmed); content max 2000 trimmed.</response>
     /// <response code="401">Not an active employer.</response>
     /// <response code="404">Application not found in own company.</response>
+    /// <response code="409">The candidate account is unavailable; the message was not sent.</response>
     [HttpPost("{id:int}/notify")]
     [ProducesResponseType(typeof(ApiResponse<NotificationResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Notify(
         int id,
         [FromBody] SendNotificationRequest request,

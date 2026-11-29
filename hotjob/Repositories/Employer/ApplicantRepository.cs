@@ -144,6 +144,11 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
             cancellationToken);
 
+    public Task<bool> IsUserActiveAsync(string userId, CancellationToken cancellationToken = default) =>
+        db.Users.AsNoTracking().AnyAsync(
+            user => user.Id == userId && user.IsActive,
+            cancellationToken);
+
     public async Task<IReadOnlyList<Interview>> ListInterviewsAsync(
         int applicationId,
         CancellationToken cancellationToken = default) =>

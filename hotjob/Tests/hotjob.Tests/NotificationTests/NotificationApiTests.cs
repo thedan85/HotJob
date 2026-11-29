@@ -1,11 +1,19 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Claims;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using hotjob.Controllers;
 using hotjob.Data;
 using hotjob.Models;
+using hotjob.Models.Application;
+using hotjob.Models.Job;
+using hotjob.Models.Resume;
+using hotjob.Models.Users;
+using hotjob.Repositories.Employer;
+using hotjob.Services.Common;
+using hotjob.Services.Employer;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Authentication;
@@ -14,6 +22,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace hotjob.Tests.NotificationTests;
@@ -164,6 +173,104 @@ public sealed class NotificationApiTests
             .SingleAsync(row => row.Id == alert.Id)).IsRead);
     }
 
+    [Fact]
+    public async Task ManualMessage_PaddedLimitsAgreeAcrossRouteAndService()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var employer = await fx.SeedUserAsync("hr-route@example.com", role: AppRoles.Employer);
+        var company = new CompanyProfile { CompanyName = "Route Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = employer.Id,
+            CompanyProfileId = company.Id,
+            FullName = "HR",
+            MembershipStatus = MembershipStatus.Active
+        });
+        var candidate = await fx.SeedUserAsync("candidate-route@example.com", role: AppRoles.Candidate);
+        var profile = new Candidate { UserId = candidate.Id, FullName = "Route Candidate" };
+        fx.Db.Candidates.Add(profile);
+        await fx.Db.SaveChangesAsync();
+        var resume = new Resume { CandidateId = profile.Id, Title = "CV", IsPrimary = true };
+        fx.Db.Resumes.Add(resume);
+        await fx.Db.SaveChangesAsync();
+        var job = new JobPosting
+        {
+            CompanyProfileId = company.Id,
+            Title = "Route Job",
+            Description = "Build APIs.",
+            Status = JobStatus.Published
+        };
+        fx.Db.JobPostings.Add(job);
+        await fx.Db.SaveChangesAsync();
+        var application = new Application
+        {
+            JobPostingId = job.Id,
+            ResumeId = resume.Id,
+            CandidateId = profile.Id,
+            CurrentStatus = ApplicationStatus.Pending
+        };
+        fx.Db.Applications.Add(application);
+        await fx.Db.SaveChangesAsync();
+
+        await using var app = await CreateAppAsync(fx);
+        using var client = CreateClient(app, employer.Id, AppRoles.Employer);
+        var paddedTitle = " " + new string('a', 200) + " ";
+        var paddedContent = " " + new string('b', 2000) + " ";
+
+        using (var response = await PostNotifyAsync(client, application.Id, paddedTitle, paddedContent))
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var body = await ReadBodyAsync(response);
+            Assert.True(body.RootElement.GetProperty("success").GetBoolean());
+        }
+        var routed = await fx.Db.Notifications.AsNoTracking().SingleAsync();
+        Assert.Equal(new string('a', 200), routed.Title);
+        Assert.Equal(new string('b', 2000), routed.Content);
+        Assert.Equal(NotificationKinds.EmployerMessage, routed.Kind);
+
+        var service = app.Services.GetRequiredService<INotificationService>();
+        var direct = await service.NotifyAsync(employer.Id, application.Id,
+            new hotjob.DTOs.Employer.SendNotificationRequest
+            {
+                Title = paddedTitle,
+                Content = paddedContent
+            });
+        Assert.True(direct.Success, string.Join("; ", direct.Errors));
+        var notes = await fx.Db.Notifications.AsNoTracking().OrderBy(note => note.Id).ToListAsync();
+        Assert.Equal(2, notes.Count);
+        Assert.Equal(new string('a', 200), notes[1].Title);
+        Assert.Equal(new string('b', 2000), notes[1].Content);
+
+        using (var response = await PostNotifyAsync(client, application.Id, new string('a', 201), null))
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var directTitle = await service.NotifyAsync(employer.Id, application.Id,
+            new hotjob.DTOs.Employer.SendNotificationRequest { Title = new string('a', 201) });
+        Assert.False(directTitle.Success);
+        Assert.Equal(ServiceErrorType.Validation, directTitle.ErrorType);
+
+        using (var response = await PostNotifyAsync(client, application.Id, "OK", new string('c', 2001)))
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var directContent = await service.NotifyAsync(employer.Id, application.Id,
+            new hotjob.DTOs.Employer.SendNotificationRequest
+            {
+                Title = "OK",
+                Content = new string('c', 2001)
+            });
+        Assert.False(directContent.Success);
+        Assert.Equal(ServiceErrorType.Validation, directContent.ErrorType);
+        Assert.Equal(2, await fx.Db.Notifications.CountAsync());
+    }
+
+    private static Task<HttpResponseMessage> PostNotifyAsync(
+        HttpClient client, int applicationId, string title, string? content)
+    {
+        var json = JsonSerializer.Serialize(new { title, content });
+        return client.PostAsync($"/api/employer/applications/{applicationId}/notify",
+            new StringContent(json, Encoding.UTF8, "application/json"));
+    }
+
     private static string NamedConnection() =>
         $"Data Source=notification-api-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
 
@@ -183,6 +290,13 @@ public sealed class NotificationApiTests
             new NotificationInboxService(
                 fx.Services.GetRequiredService<IServiceScopeFactory>(),
                 new RecordingBroadcaster()));
+        var repo = new ApplicantRepository(fx.Db);
+        builder.Services.AddSingleton<IApplicantRepository>(repo);
+        builder.Services.AddSingleton<IApplicantService>(
+            new ApplicantService(repo, NullLogger<ApplicantService>.Instance));
+        builder.Services.AddSingleton<IInterviewService>(
+            new InterviewService(repo, TimeProvider.System, NullLogger<InterviewService>.Instance));
+        builder.Services.AddSingleton<INotificationService>(new NotificationService(repo, TimeProvider.System));
 
         var app = builder.Build();
         app.UseAuthentication();
