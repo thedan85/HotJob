@@ -165,6 +165,31 @@ public sealed class NotificationInboxTests
     }
 
     [Fact]
+    public async Task MarkRead_ConcurrentDeleteAfterUpdate_ReturnsNotFoundAndPublishes()
+    {
+        var connectionString = $"Data Source=notification-delete-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var interceptor = new DeleteAfterUpdateInterceptor(connectionString);
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(
+                options => options.AddInterceptors(interceptor)),
+            connectionString);
+        var user = await fx.SeedUserAsync("delete-race@example.com");
+        var note = new Notification { UserId = user.Id, Title = "Vanishing" };
+        fx.Db.Notifications.Add(note);
+        await fx.Db.SaveChangesAsync();
+        interceptor.NotificationId = note.Id;
+        var push = new RecordingBroadcaster();
+        var service = CreateService(fx, push);
+
+        var result = await service.MarkReadAsync(user.Id, note.Id);
+
+        Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+        Assert.Equal(1, interceptor.AffectedRows);
+        Assert.Single(push.UserIds);
+        Assert.False(await fx.Db.Notifications.AsNoTracking().AnyAsync(row => row.Id == note.Id));
+    }
+
+    [Fact]
     public async Task AllOperations_RejectDisabledOrMissingUser()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -322,6 +347,36 @@ public sealed class NotificationInboxTests
         if (!await fx.RoleManager.RoleExistsAsync(role))
         {
             Assert.True((await fx.RoleManager.CreateAsync(new IdentityRole(role))).Succeeded);
+        }
+    }
+
+    private sealed class DeleteAfterUpdateInterceptor(string connectionString) : DbCommandInterceptor
+    {
+        public int NotificationId { get; set; }
+        public int AffectedRows { get; private set; }
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (AffectedRows == 0
+                && NotificationId != 0
+                && command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && result > 0)
+            {
+                AffectedRows = result;
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                await db.Notifications
+                    .Where(notification => notification.Id == NotificationId)
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
+
+            return result;
         }
     }
 

@@ -125,11 +125,11 @@ public sealed class NotificationInboxService(
                 .FirstOrDefaultAsync(cancellationToken);
         }
 
-        if (item is null)
-            return ServiceResult<NotificationDto>.Fail(ServiceErrorType.NotFound, "Notification not found.");
-
         if (changed)
             await broadcaster.NotifyAsync(userId, InvalidationTitle, cancellationToken);
+
+        if (item is null)
+            return ServiceResult<NotificationDto>.Fail(ServiceErrorType.NotFound, "Notification not found.");
 
         return ServiceResult<NotificationDto>.Ok(item);
     }
