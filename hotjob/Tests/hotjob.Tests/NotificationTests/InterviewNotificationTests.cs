@@ -1,0 +1,767 @@
+using System.Data.Common;
+using hotjob.Data;
+using hotjob.DTOs.Employer;
+using hotjob.Models;
+using hotjob.Models.Application;
+using hotjob.Models.Job;
+using hotjob.Models.Resume;
+using hotjob.Models.Users;
+using hotjob.Repositories.Employer;
+using hotjob.Services.Common;
+using hotjob.Services.Employer;
+using hotjob.Services.Notifications;
+using hotjob.Tests.Support;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace hotjob.Tests.NotificationTests;
+
+/// <summary>
+/// Interview events: revision-guarded updates/cancellations, one transaction per
+/// event, active-recipient filtering and post-commit realtime pushes.
+/// </summary>
+public sealed class InterviewNotificationTests
+{
+    private static readonly DateTimeOffset Clock = new(2026, 11, 29, 9, 0, 0, TimeSpan.Zero);
+    private static readonly DateTime InterviewDate = new(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc);
+
+    private static string NamedConnection() =>
+        $"Data Source=interview-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+
+    private static InterviewService Interviews(
+        TestFixture fx, TimeProvider clock, INotificationBroadcaster? broadcaster = null) =>
+        new(new ApplicantRepository(fx.Db), clock, NullLogger<InterviewService>.Instance, broadcaster);
+
+    private static CreateInterviewRequest ScheduleRequest() => new()
+    {
+        Round = 4,
+        InterviewDate = InterviewDate,
+        LocationOrLink = "  https://meet.example/room  ",
+        InterviewType = InterviewType.Onsite,
+        Notes = "  bring portfolio  "
+    };
+
+    private static async Task<CompanyProfile> SeedCompanyAsync(TestFixture fx, string title = "Status Co")
+    {
+        var company = new CompanyProfile { CompanyName = title, Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        return company;
+    }
+
+    private static async Task<string> SeedEmployerAsync(TestFixture fx, int companyId)
+    {
+        var user = await fx.SeedUserAsync($"hr-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = companyId,
+            FullName = "HR",
+            MembershipStatus = MembershipStatus.Active,
+            IsOwner = true
+        });
+        await fx.Db.SaveChangesAsync();
+        return user.Id;
+    }
+
+    private static async Task<JobPosting> SeedJobAsync(TestFixture fx, int companyId, string title = "Backend Engineer")
+    {
+        var job = new JobPosting
+        {
+            CompanyProfileId = companyId,
+            Title = title,
+            Description = "Build APIs.",
+            Status = JobStatus.Published
+        };
+        fx.Db.JobPostings.Add(job);
+        await fx.Db.SaveChangesAsync();
+        return job;
+    }
+
+    private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(
+        TestFixture fx, bool active = true)
+    {
+        var user = await fx.SeedUserAsync(
+            $"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        if (!active)
+        {
+            user.IsActive = false;
+            await fx.UserManager.UpdateAsync(user);
+        }
+        var candidate = new Candidate { UserId = user.Id, FullName = "Candidate" };
+        fx.Db.Candidates.Add(candidate);
+        await fx.Db.SaveChangesAsync();
+        return (user.Id, candidate.Id);
+    }
+
+    private static async Task<(int ApplicationId, string CandidateUserId)> SeedApplicationAsync(
+        TestFixture fx, int jobId, int candidateId, ApplicationStatus status = ApplicationStatus.Pending)
+    {
+        var resume = new Resume { CandidateId = candidateId, Title = "CV", IsPrimary = true };
+        fx.Db.Resumes.Add(resume);
+        await fx.Db.SaveChangesAsync();
+        var application = new Application
+        {
+            JobPostingId = jobId,
+            ResumeId = resume.Id,
+            CandidateId = candidateId,
+            CurrentStatus = status,
+            AppliedAt = Clock.UtcDateTime
+        };
+        fx.Db.Applications.Add(application);
+        await fx.Db.SaveChangesAsync();
+        var candidateUserId = await fx.Db.Candidates.AsNoTracking()
+            .Where(c => c.Id == candidateId).Select(c => c.UserId).SingleAsync();
+        return (application.Id, candidateUserId);
+    }
+
+    private static void Detach(TestFixture fx)
+    {
+        foreach (var entry in fx.Db.ChangeTracker.Entries().ToArray())
+            entry.State = EntityState.Detached;
+    }
+
+    private static async Task<long> RevisionOf(TestFixture fx, int interviewId) =>
+        await fx.Db.Interviews.AsNoTracking().Where(i => i.Id == interviewId)
+            .Select(i => i.Revision).SingleAsync();
+
+    private static async Task<(TestFixture Fx, string Owner, string CandidateUserId, int ApplicationId)> SeedAsync(
+        string? connectionString = null,
+        ApplicationStatus status = ApplicationStatus.Pending,
+        bool active = true,
+        string jobTitle = "Backend Engineer",
+        TimeProvider? clock = null,
+        INotificationBroadcaster? broadcaster = null)
+    {
+        var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString ?? NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id, jobTitle);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx, active);
+        var (applicationId, _) = await SeedApplicationAsync(fx, job.Id, candidateId, status);
+        Detach(fx);
+        return (fx, owner, candidateUserId, applicationId);
+    }
+
+    private static async Task<int> ScheduleAsync(
+        TestFixture fx, string owner, int applicationId, TimeProvider clock,
+        INotificationBroadcaster? broadcaster = null)
+    {
+        var created = await Interviews(fx, clock, broadcaster).CreateAsync(owner, applicationId, ScheduleRequest());
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        return created.Data!.Id;
+    }
+
+    [Fact]
+    public async Task Schedule_ContainsDetailsAndAutoAdvancesWithOneNotification()
+    {
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(status: ApplicationStatus.Shortlisted);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+
+        var created = await Interviews(fx, clock, push).CreateAsync(owner, applicationId, ScheduleRequest());
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var stored = Assert.Single(fx.Db.Interviews.AsNoTracking());
+        Assert.Equal(4, stored.Round);
+        Assert.Equal(InterviewDate, stored.InterviewDate);
+        Assert.Equal("https://meet.example/room", stored.LocationOrLink);
+        Assert.Equal(InterviewType.Onsite, stored.InterviewType);
+        Assert.Equal("bring portfolio", stored.Notes);
+        Assert.Equal(InterviewStatus.Scheduled, stored.Status);
+        Assert.Equal(0L, stored.Revision);
+        Assert.Equal(ApplicationStatus.Interviewing,
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.CurrentStatus).SingleAsync());
+        var history = Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(applicationId, history.ApplicationId);
+        Assert.Equal(ApplicationStatus.Interviewing, history.Status);
+        Assert.Equal(Clock.UtcDateTime, history.ChangedAt);
+
+        var scheduled = Assert.Single(fx.Db.Notifications.AsNoTracking(),
+            note => note.Kind == NotificationKinds.InterviewScheduled);
+        Assert.Equal(candidateUserId, scheduled.UserId);
+        Assert.Equal("Interview scheduled", scheduled.Title);
+        Assert.Null(scheduled.RelatedJobPostingId);
+        Assert.Equal(Clock.UtcDateTime, scheduled.CreatedAt);
+        Assert.False(scheduled.IsRead);
+        Assert.Contains("Round 4", scheduled.Content!);
+        Assert.Contains("Onsite", scheduled.Content!);
+        Assert.Contains("2026-12-01 09:30 UTC", scheduled.Content!);
+        Assert.Contains("https://meet.example/room", scheduled.Content!);
+        Assert.Contains("bring portfolio", scheduled.Content!);
+        Assert.Contains("Backend Engineer", scheduled.Content!);
+        Assert.InRange(scheduled.Content!.Length, 1, 2000);
+        Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(ApplicationStatus.Pending)]
+    [InlineData(ApplicationStatus.Viewed)]
+    public async Task Schedule_PendingAndViewedRetainStatus(ApplicationStatus status)
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(status: status);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+
+        var created = await Interviews(fx, clock, push).CreateAsync(owner, applicationId, ScheduleRequest());
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        Assert.Equal(status, await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+            .Select(a => a.CurrentStatus).SingleAsync());
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(ApplicationStatus.Offered)]
+    [InlineData(ApplicationStatus.Rejected)]
+    [InlineData(ApplicationStatus.Withdrawn)]
+    public async Task Schedule_TerminalApplicationsFail(ApplicationStatus status)
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(status: status);
+        var push = new RecordingBroadcaster();
+
+        var result = await Interviews(fx, new FakeTimeProvider(Clock), push)
+            .CreateAsync(owner, applicationId, ScheduleRequest());
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Empty(fx.Db.Interviews.AsNoTracking());
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task IdenticalNormalizedUpdate_IsSilent()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        var before = await RevisionOf(fx, interviewId);
+
+        var updated = await Interviews(fx, clock, push).UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest
+            {
+                Round = 4,
+                InterviewDate = new DateTimeOffset(InterviewDate).UtcDateTime,
+                LocationOrLink = " https://meet.example/room ",
+                InterviewType = InterviewType.Onsite,
+                Notes = " bring portfolio ",
+                Status = InterviewStatus.Scheduled
+            });
+
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        Assert.Equal(before, await RevisionOf(fx, interviewId));
+        Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task RealUpdate_AdvancesRevisionAndNotifiesOnce()
+    {
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+        var nextDate = InterviewDate.AddDays(1);
+
+        var updated = await Interviews(fx, clock, push).UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest
+            {
+                Round = 7,
+                InterviewDate = nextDate,
+                LocationOrLink = "  Room 9  ",
+                InterviewType = InterviewType.Phone,
+                Notes = "  new notes  "
+            });
+
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        Assert.Equal(1L, await RevisionOf(fx, interviewId));
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync();
+        Assert.Equal(7, stored.Round);
+        Assert.Equal(nextDate, stored.InterviewDate);
+        Assert.Equal("Room 9", stored.LocationOrLink);
+        Assert.Equal(InterviewType.Phone, stored.InterviewType);
+        Assert.Equal("new notes", stored.Notes);
+        Assert.Equal(InterviewStatus.Scheduled, stored.Status);
+        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(NotificationKinds.InterviewUpdated, note.Kind);
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal("Interview updated", note.Title);
+        Assert.Contains("Round 7", note.Content!);
+        Assert.Contains("Phone", note.Content!);
+        Assert.Contains("Room 9", note.Content!);
+        Assert.Contains("new notes", note.Content!);
+        Assert.Contains("2026-12-02 09:30 UTC", note.Content!);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task CancelViaEitherEndpoint_UsesCancelledKindOnce()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var firstId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        var secondId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+        var service = Interviews(fx, clock, push);
+
+        var viaUpdate = await service.UpdateAsync(owner, firstId,
+            new UpdateInterviewRequest { Status = InterviewStatus.Cancelled });
+        Assert.True(viaUpdate.Success, string.Join("; ", viaUpdate.Errors));
+        Assert.Equal(InterviewStatus.Cancelled, viaUpdate.Data!.Status);
+        Assert.Equal(1L, await RevisionOf(fx, firstId));
+
+        var viaCancel = await service.CancelAsync(owner, secondId);
+        Assert.True(viaCancel.Success, string.Join("; ", viaCancel.Errors));
+        Assert.Equal(InterviewStatus.Cancelled, viaCancel.Data!.Status);
+        Assert.Equal(1L, await RevisionOf(fx, secondId));
+
+        var notes = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notes.Count);
+        Assert.All(notes, note =>
+        {
+            Assert.Equal(NotificationKinds.InterviewCancelled, note.Kind);
+            Assert.Equal("Interview cancelled", note.Title);
+            Assert.Contains("Status: Cancelled", note.Content!);
+            Assert.DoesNotContain("InterviewUpdated", note.Kind!);
+        });
+        Assert.Equal(2, push.UserIds.Count);
+
+        // Repeats are silent: no revision bump, no extra event, no extra push.
+        var repeatUpdate = await service.UpdateAsync(owner, firstId,
+            new UpdateInterviewRequest { Status = InterviewStatus.Cancelled });
+        var repeatCancel = await service.CancelAsync(owner, secondId);
+        Assert.True(repeatUpdate.Success);
+        Assert.True(repeatCancel.Success);
+        Assert.Equal(1L, await RevisionOf(fx, firstId));
+        Assert.Equal(1L, await RevisionOf(fx, secondId));
+        Assert.Equal(2, await fx.Db.Notifications.AsNoTracking().CountAsync());
+        Assert.Equal(2, push.UserIds.Count);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task ConcurrentSameRevision_HasOneWinner()
+    {
+        await RaceAsync(
+            (service, id, owner) => service.UpdateAsync(owner, id,
+                new UpdateInterviewRequest { Round = 2 }),
+            (service, id, owner) => service.UpdateAsync(owner, id,
+                new UpdateInterviewRequest { Round = 2 }),
+            NotificationKinds.InterviewUpdated);
+
+        await RaceAsync(
+            (service, id, owner) => service.CancelAsync(owner, id),
+            (service, id, owner) => service.UpdateAsync(owner, id,
+                new UpdateInterviewRequest { Round = 2 }),
+            NotificationKinds.InterviewCancelled);
+
+        await RaceAsync(
+            (service, id, owner) => service.CancelAsync(owner, id),
+            (service, id, owner) => service.CancelAsync(owner, id),
+            NotificationKinds.InterviewCancelled);
+    }
+
+    private static async Task RaceAsync(
+        Func<InterviewService, int, string, Task<ServiceResult<InterviewResponse>>> winner,
+        Func<InterviewService, int, string, Task<ServiceResult<InterviewResponse>>> loser,
+        string expectedKind)
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) =
+            await SeedAsync(connectionString: connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+
+        var race = new CompetingServiceInterceptor(connectionString)
+        {
+            InterviewId = interviewId,
+            Owner = owner,
+            Clock = clock,
+            Broadcaster = push,
+            Winner = service => winner(service, interviewId, owner)
+        };
+        await using var losingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var losingService = Interviews(losingFx, clock, push);
+        race.Arm();
+
+        var lost = await loser(losingService, interviewId, owner);
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.True(race.WinnerResult!.Success, string.Join("; ", race.WinnerResult.Errors));
+        Assert.Equal(1L, await RevisionOf(fx, interviewId));
+        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(expectedKind, note.Kind);
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+        await fx.DisposeAsync();
+        await losingFx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task MaximumInterviewFields_AreStoredFullyWithBoundedNotification()
+    {
+        var jobTitle = new string('J', 200);
+        var location = new string('L', 2048);
+        var notes = new string('n', 2000);
+        var (fx, owner, _, applicationId) = await SeedAsync(jobTitle: jobTitle);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+
+        var created = await service.CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 100,
+            InterviewDate = InterviewDate,
+            LocationOrLink = location,
+            InterviewType = InterviewType.Onsite,
+            Notes = notes
+        });
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var stored = Assert.Single(fx.Db.Interviews.AsNoTracking());
+        Assert.Equal(100, stored.Round);
+        Assert.Equal(location, stored.LocationOrLink);
+        Assert.Equal(notes, stored.Notes);
+        var scheduled = Assert.Single(fx.Db.Notifications.AsNoTracking(),
+            note => note.Kind == NotificationKinds.InterviewScheduled);
+        Assert.InRange(scheduled.Content!.Length, 1, 2000);
+        Assert.Contains("Full interview details are available in Applications.", scheduled.Content!);
+
+        Detach(fx);
+        var updated = await service.UpdateAsync(owner, created.Data!.Id,
+            new UpdateInterviewRequest { LocationOrLink = new string('R', 2048), Notes = new string('u', 2000) });
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        Assert.Equal(new string('R', 2048),
+            (await fx.Db.Interviews.AsNoTracking().SingleAsync()).LocationOrLink);
+        Assert.Equal(new string('u', 2000),
+            (await fx.Db.Interviews.AsNoTracking().SingleAsync()).Notes);
+        var updatedNote = Assert.Single(fx.Db.Notifications.AsNoTracking(),
+            note => note.Kind == NotificationKinds.InterviewUpdated);
+        Assert.InRange(updatedNote.Content!.Length, 1, 2000);
+        Assert.Equal(1L, await RevisionOf(fx, created.Data!.Id));
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task NotificationSaveFailure_RollsBackInterviewAndHistory()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) =
+            await SeedAsync(connectionString: connectionString, status: ApplicationStatus.Shortlisted);
+        var fail = new FailNotificationInsertInterceptor();
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(failingFx, clock, push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            service.CreateAsync(owner, applicationId, ScheduleRequest()));
+
+        Assert.Empty(failingFx.Db.Interviews.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Shortlisted,
+            await failingFx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.CurrentStatus).SingleAsync());
+        Assert.Empty(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // Same context retry: failed call's own Added rows must not leak.
+        var retry = await service.CreateAsync(owner, applicationId, ScheduleRequest());
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(1, await failingFx.Db.Interviews.AsNoTracking().CountAsync());
+        Assert.Equal(ApplicationStatus.Interviewing,
+            await failingFx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.CurrentStatus).SingleAsync());
+        Assert.Single(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(NotificationKinds.InterviewScheduled, note.Kind);
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+        await failingFx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LostRevisionCas_RetryOnSameContextSucceeds()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(connectionString: connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+
+        var race = new RevisionBumpInterceptor(connectionString) { InterviewId = interviewId, Round = 6 };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var service = Interviews(racingFx, clock, push);
+        race.Arm();
+
+        var lost = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Round = 2 });
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // No Detach between calls: the same scoped context must read the winner.
+        var retry = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Round = 3 });
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(2L, await RevisionOf(racingFx, interviewId));
+        Assert.Equal(3, (await racingFx.Db.Interviews.AsNoTracking().SingleAsync()).Round);
+        var note = Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(NotificationKinds.InterviewUpdated, note.Kind);
+        Assert.Contains("Round 3", note.Content!);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+        await fx.DisposeAsync();
+        await racingFx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task FailedInterviewSave_DetachesOnlyItsOwnAddedEntities()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(connectionString: connectionString);
+        var fail = new FailNotificationInsertInterceptor();
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var unrelated = new Notification
+        {
+            UserId = candidateUserId,
+            Title = "Unrelated",
+            CreatedAt = Clock.UtcDateTime
+        };
+        failingFx.Db.Notifications.Add(unrelated);
+        await failingFx.Db.SaveChangesAsync();
+        // Track a second, unrelated Added row on the same context.
+        var unrelatedAdded = new Notification
+        {
+            UserId = owner,
+            Title = "Unrelated added",
+            CreatedAt = Clock.UtcDateTime
+        };
+        failingFx.Db.Notifications.Add(unrelatedAdded);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(failingFx, clock, push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            service.CreateAsync(owner, applicationId, ScheduleRequest()));
+
+        Assert.Equal(EntityState.Added, failingFx.Db.Entry(unrelatedAdded).State);
+        Assert.DoesNotContain(failingFx.Db.ChangeTracker.Entries<Interview>(),
+            entry => entry.State == EntityState.Added);
+        Assert.DoesNotContain(failingFx.Db.ChangeTracker.Entries<ApplicationStatusHistory>(),
+            entry => entry.State == EntityState.Added);
+        Assert.DoesNotContain(failingFx.Db.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added && entry.Entity != unrelatedAdded);
+
+        var retry = await service.CreateAsync(owner, applicationId, ScheduleRequest());
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(3, await failingFx.Db.Notifications.AsNoTracking().CountAsync());
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+        await failingFx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task CancelledSave_LeavesNoRowsNoPushAndNoStaleAddedEntities()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, _, applicationId) =
+            await SeedAsync(connectionString: connectionString, status: ApplicationStatus.Shortlisted);
+        using var cancel = new CancellationTokenSource();
+        var fail = new FailNotificationInsertInterceptor(cancel);
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(failingFx, new FakeTimeProvider(Clock), push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            service.CreateAsync(owner, applicationId, ScheduleRequest(), cancel.Token));
+
+        Assert.Empty(failingFx.Db.Interviews.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Shortlisted,
+            await failingFx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.CurrentStatus).SingleAsync());
+        Assert.Empty(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        Assert.DoesNotContain(failingFx.Db.ChangeTracker.Entries<Interview>(),
+            entry => entry.State == EntityState.Added);
+        Assert.DoesNotContain(failingFx.Db.ChangeTracker.Entries<ApplicationStatusHistory>(),
+            entry => entry.State == EntityState.Added);
+        await fx.DisposeAsync();
+        await failingFx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task InactiveCandidate_StillUpdatesButDoesNotNotifyOrPush()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(active: false);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+
+        var created = await service.CreateAsync(owner, applicationId, ScheduleRequest());
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var updated = await service.UpdateAsync(owner, created.Data!.Id,
+            new UpdateInterviewRequest { Round = 5 });
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        var cancelled = await service.CancelAsync(owner, created.Data!.Id);
+        Assert.True(cancelled.Success, string.Join("; ", cancelled.Errors));
+
+        Assert.Equal(2L, await RevisionOf(fx, created.Data!.Id));
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    /// <summary>
+    /// Fires once after selection but before the guarded write: a real second
+    /// context performs the winning service call over the same named database.
+    /// </summary>
+    private sealed class CompetingServiceInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int InterviewId { get; init; }
+        public string Owner { get; init; } = default!;
+        public TimeProvider Clock { get; init; } = TimeProvider.System;
+        public INotificationBroadcaster? Broadcaster { get; init; }
+        public Func<InterviewService, Task<ServiceResult<InterviewResponse>>> Winner { get; init; } = default!;
+        public int ExternalWrites { get; private set; }
+        public ServiceResult<InterviewResponse>? WinnerResult { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var service = new InterviewService(
+                    new ApplicantRepository(db), Clock, NullLogger<InterviewService>.Instance, Broadcaster);
+                WinnerResult = await Winner(service);
+                ExternalWrites++;
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Advances the winner's row without emitting a notification.</summary>
+    private sealed class RevisionBumpInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int InterviewId { get; init; }
+        public int Round { get; init; }
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Interviews
+                    .Where(interview => interview.Id == InterviewId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(interview => interview.Round, Round)
+                        .SetProperty(interview => interview.Revision, interview => interview.Revision + 1),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Fails or cancels on the first notification insert of one call.</summary>
+    private sealed class FailNotificationInsertInterceptor(CancellationTokenSource? cancel = null)
+        : SaveChangesInterceptor
+    {
+        private int armed;
+
+        public void Arm() => Volatile.Write(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) == 1
+                && eventData.Context!.ChangeTracker.Entries<Notification>()
+                    .Any(entry => entry.State == EntityState.Added))
+            {
+                Interlocked.Exchange(ref armed, 0);
+                if (cancel is not null)
+                {
+                    cancel.Cancel();
+                    throw new OperationCanceledException(cancel.Token);
+                }
+                throw new DbUpdateException("Notification insert failed.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+}

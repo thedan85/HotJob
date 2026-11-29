@@ -194,6 +194,37 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
                 i => i.Id == interviewId && i.Application.JobPosting.CompanyProfileId == companyProfileId,
                 cancellationToken);
 
+    public async Task<int> TryUpdateInterviewAsync(
+        int companyProfileId,
+        int interviewId,
+        long expectedRevision,
+        Interview replacement,
+        CancellationToken cancellationToken = default)
+    {
+        var affected = await db.Interviews
+            .Where(interview => interview.Id == interviewId
+                && interview.Application.JobPosting.CompanyProfileId == companyProfileId
+                && interview.Revision == expectedRevision)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(interview => interview.Round, replacement.Round)
+                .SetProperty(interview => interview.InterviewDate, replacement.InterviewDate)
+                .SetProperty(interview => interview.LocationOrLink, replacement.LocationOrLink)
+                .SetProperty(interview => interview.InterviewType, replacement.InterviewType)
+                .SetProperty(interview => interview.Notes, replacement.Notes)
+                .SetProperty(interview => interview.Status, replacement.Status)
+                .SetProperty(interview => interview.Revision, expectedRevision + 1),
+                cancellationToken);
+
+        // Detach on a lost CAS too: the next call on this scoped context must
+        // read the winning revision instead of replaying the stale tracked row.
+        var tracked = db.ChangeTracker.Entries<Interview>()
+            .FirstOrDefault(entry => entry.Entity.Id == interviewId);
+        if (tracked is not null)
+            tracked.State = EntityState.Detached;
+
+        return affected;
+    }
+
     public void AddHistory(ApplicationStatusHistory history) => db.ApplicationStatusHistories.Add(history);
 
     public void AddNotification(Notification notification) => db.Notifications.Add(notification);
@@ -205,6 +236,8 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         db.Entry(notification).State = EntityState.Detached;
 
     public void AddInterview(Interview interview) => db.Interviews.Add(interview);
+
+    public void DetachInterview(Interview interview) => db.Entry(interview).State = EntityState.Detached;
 
     public Task<int> SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);

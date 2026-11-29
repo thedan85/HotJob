@@ -32,7 +32,13 @@ public sealed class InterviewService(
         if (request.Round is < 1 or > 100)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Round must be between 1 and 100.");
 
-        Interview interview;
+        Interview? addedInterview = null;
+        ApplicationStatusHistory? addedHistory = null;
+        Notification? addedNotification = null;
+        string? recipient = null;
+        string? notificationTitle = null;
+        var committed = false;
+
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -45,7 +51,34 @@ public sealed class InterviewService(
                     ServiceErrorType.Conflict, $"Cannot schedule an interview for an application with status {app.CurrentStatus}.");
 
             var candidateUserId = app.Candidate.UserId;
-            interview = new Interview
+            var jobTitle = app.JobPosting.Title;
+
+            // ponytail: auto-advance only Shortlisted→Interviewing; other states schedule without status change.
+            if (app.CurrentStatus == ApplicationStatus.Shortlisted)
+            {
+                var advanced = await repo.TryUpdateApplicationStatusAsync(
+                    employerResult.Data!.CompanyProfileId, applicationId,
+                    ApplicationStatus.Shortlisted, ApplicationStatus.Interviewing, cancellationToken);
+                if (advanced == 0)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return ServiceResult<InterviewResponse>.Fail(
+                        ServiceErrorType.Conflict,
+                        $"Application changed from {ApplicationStatus.Shortlisted} before the interview was scheduled.");
+                }
+
+                addedHistory = new ApplicationStatusHistory
+                {
+                    ApplicationId = app.Id,
+                    Status = ApplicationStatus.Interviewing,
+                    ChangedByUserId = userId,
+                    Notes = "Interview scheduled.",
+                    ChangedAt = now
+                };
+                repo.AddHistory(addedHistory);
+            }
+
+            addedInterview = new Interview
             {
                 ApplicationId = app.Id,
                 Round = request.Round,
@@ -53,38 +86,32 @@ public sealed class InterviewService(
                 LocationOrLink = string.IsNullOrWhiteSpace(request.LocationOrLink) ? null : request.LocationOrLink.Trim(),
                 InterviewType = request.InterviewType,
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
-                Status = InterviewStatus.Scheduled
+                Status = InterviewStatus.Scheduled,
+                Revision = 0
             };
-            repo.AddInterview(interview);
+            repo.AddInterview(addedInterview);
 
-            // ponytail: auto-advance only Shortlisted→Interviewing; other states schedule without status change.
-            if (app.CurrentStatus == ApplicationStatus.Shortlisted)
+            notificationTitle = NotificationText.Title("Interview scheduled");
+            if (await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
             {
-                app.CurrentStatus = ApplicationStatus.Interviewing;
-                repo.AddHistory(new ApplicationStatusHistory
+                addedNotification = new Notification
                 {
-                    ApplicationId = app.Id,
-                    Status = ApplicationStatus.Interviewing,
-                    ChangedByUserId = userId,
-                    Notes = "Interview scheduled.",
-                    ChangedAt = now
-                });
+                    UserId = candidateUserId,
+                    Title = notificationTitle,
+                    Content = NotificationText.InterviewContent(
+                        NotificationKinds.InterviewScheduled, jobTitle, addedInterview),
+                    Kind = NotificationKinds.InterviewScheduled,
+                    RelatedJobPostingId = null,
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                repo.AddNotification(addedNotification);
+                recipient = candidateUserId;
             }
-
-            repo.AddNotification(new Notification
-            {
-                UserId = candidateUserId,
-                Title = "Interview scheduled",
-                Content = Cap($"Round {interview.Round}: an interview for \"{app.JobPosting.Title}\" is scheduled at {interview.InterviewDate:u}."
-                    + (string.IsNullOrWhiteSpace(interview.LocationOrLink) ? string.Empty : $" Location: {interview.LocationOrLink}.")),
-                IsRead = false,
-                CreatedAt = now
-            });
 
             await repo.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            if (broadcaster is not null)
-                await broadcaster.NotifyAsync(candidateUserId, "Interview scheduled", cancellationToken);
+            committed = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -92,8 +119,26 @@ public sealed class InterviewService(
             logger.LogError(ex, "Create interview for application {ApplicationId} failed.", applicationId);
             throw;
         }
+        finally
+        {
+            // Conflict, save/commit failure and cancellation all land here.
+            // Only this call's instances are detached; unrelated tracked work is untouched.
+            if (!committed)
+            {
+                if (addedInterview is not null)
+                    repo.DetachInterview(addedInterview);
+                if (addedHistory is not null)
+                    repo.DetachHistory(addedHistory);
+                if (addedNotification is not null)
+                    repo.DetachNotification(addedNotification);
+            }
+        }
 
-        return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
+        // Persistence is confirmed; a canceled realtime push must not undo the write.
+        if (recipient is not null && broadcaster is not null)
+            await broadcaster.NotifyAsync(recipient, notificationTitle!, cancellationToken);
+
+        return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(addedInterview!));
     }
 
     public async Task<ServiceResult<IReadOnlyList<InterviewResponse>>> ListAsync(
@@ -133,44 +178,29 @@ public sealed class InterviewService(
         if (request.Round is < 1 or > 100)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Round must be between 1 and 100.");
 
-        var hasChanges = request.Round.HasValue || request.InterviewDate.HasValue || request.LocationOrLink is not null
-            || request.InterviewType.HasValue || request.Notes is not null || request.Status.HasValue;
-
         var interview = await repo.GetOwnedInterviewForUpdateAsync(
             employerResult.Data!.CompanyProfileId, interviewId, cancellationToken);
         if (interview is null)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.NotFound, "Interview not found.");
 
+        var replacement = Snapshot(interview);
         if (request.Round.HasValue)
-            interview.Round = request.Round.Value;
+            replacement.Round = request.Round.Value;
         if (request.InterviewDate.HasValue)
-            interview.InterviewDate = request.InterviewDate.Value.ToUniversalTime();
+            replacement.InterviewDate = request.InterviewDate.Value.ToUniversalTime();
         if (request.LocationOrLink is not null)
-            interview.LocationOrLink = string.IsNullOrWhiteSpace(request.LocationOrLink) ? null : request.LocationOrLink.Trim();
+            replacement.LocationOrLink = Normalize(request.LocationOrLink);
         if (request.InterviewType.HasValue)
-            interview.InterviewType = request.InterviewType;
+            replacement.InterviewType = request.InterviewType;
         if (request.Notes is not null)
-            interview.Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim();
+            replacement.Notes = Normalize(request.Notes);
         if (request.Status.HasValue)
-            interview.Status = request.Status.Value;
+            replacement.Status = request.Status.Value;
 
-        if (hasChanges)
-        {
-            repo.AddNotification(new Notification
-            {
-                UserId = interview.Application.Candidate.UserId,
-                Title = "Interview updated",
-                Content = Cap($"Round {interview.Round}: the interview for \"{interview.Application.JobPosting.Title}\" was updated to {interview.InterviewDate:u}."
-                    + (string.IsNullOrWhiteSpace(interview.LocationOrLink) ? string.Empty : $" Location: {interview.LocationOrLink}.")),
-                IsRead = false,
-                CreatedAt = now
-            });
-        }
+        if (SameVisibleValues(interview, replacement))
+            return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
-        await repo.SaveChangesAsync(cancellationToken);
-        if (hasChanges && broadcaster is not null)
-            await broadcaster.NotifyAsync(interview.Application.Candidate.UserId, "Interview updated", cancellationToken);
-        return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
+        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, cancellationToken);
     }
 
     public async Task<ServiceResult<InterviewResponse>> CancelAsync(
@@ -187,21 +217,105 @@ public sealed class InterviewService(
         if (interview is null)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.NotFound, "Interview not found.");
 
-        interview.Status = InterviewStatus.Cancelled;
-        repo.AddNotification(new Notification
-        {
-            UserId = interview.Application.Candidate.UserId,
-            Title = "Interview cancelled",
-            Content = $"Round {interview.Round}: the interview for \"{interview.Application.JobPosting.Title}\" scheduled at {interview.InterviewDate:u} was cancelled.",
-            IsRead = false,
-            CreatedAt = timeProvider.GetUtcNow().UtcDateTime
-        });
+        var replacement = Snapshot(interview);
+        replacement.Status = InterviewStatus.Cancelled;
+        if (SameVisibleValues(interview, replacement))
+            return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
-        await repo.SaveChangesAsync(cancellationToken);
-        if (broadcaster is not null)
-            await broadcaster.NotifyAsync(interview.Application.Candidate.UserId, "Interview cancelled", cancellationToken);
-        return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
+        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, cancellationToken);
     }
 
-    private static string Cap(string content) => content.Length <= 2000 ? content : content[..2000];
+    /// <summary>One guarded write, history-free notification and post-commit push.</summary>
+    private async Task<ServiceResult<InterviewResponse>> PersistAsync(
+        int companyProfileId,
+        Interview current,
+        Interview replacement,
+        CancellationToken cancellationToken)
+    {
+        var candidateUserId = current.Application.Candidate.UserId;
+        var jobTitle = current.Application.JobPosting.Title;
+        var isCancel = replacement.Status == InterviewStatus.Cancelled;
+        var kind = isCancel ? NotificationKinds.InterviewCancelled : NotificationKinds.InterviewUpdated;
+        var title = NotificationText.Title(isCancel ? "Interview cancelled" : "Interview updated");
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        Notification? addedNotification = null;
+        string? recipient = null;
+        var committed = false;
+
+        await using var tx = await repo.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            var affected = await repo.TryUpdateInterviewAsync(
+                companyProfileId, current.Id, current.Revision, replacement, cancellationToken);
+            if (affected == 0)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<InterviewResponse>.Fail(
+                    ServiceErrorType.Conflict,
+                    $"Interview changed from revision {current.Revision} before the update.");
+            }
+
+            // Generated messages go only to a still-active candidate account.
+            if (await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
+            {
+                addedNotification = new Notification
+                {
+                    UserId = candidateUserId,
+                    Title = title,
+                    Content = NotificationText.InterviewContent(kind, jobTitle, replacement),
+                    Kind = kind,
+                    RelatedJobPostingId = null,
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                repo.AddNotification(addedNotification);
+                recipient = candidateUserId;
+            }
+
+            await repo.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+            committed = true;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            logger.LogError(ex, "Update interview {InterviewId} failed.", current.Id);
+            throw;
+        }
+        finally
+        {
+            if (!committed && addedNotification is not null)
+                repo.DetachNotification(addedNotification);
+        }
+
+        if (recipient is not null && broadcaster is not null)
+            await broadcaster.NotifyAsync(recipient, title, cancellationToken);
+
+        return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(replacement));
+    }
+
+    /// <summary>Detached replacement: the guarded write never trusts tracked state or request keys.</summary>
+    private static Interview Snapshot(Interview interview) => new()
+    {
+        Id = interview.Id,
+        ApplicationId = interview.ApplicationId,
+        Round = interview.Round,
+        InterviewDate = interview.InterviewDate,
+        LocationOrLink = interview.LocationOrLink,
+        InterviewType = interview.InterviewType,
+        Notes = interview.Notes,
+        Status = interview.Status,
+        Revision = interview.Revision
+    };
+
+    private static string? Normalize(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool SameVisibleValues(Interview current, Interview candidate) =>
+        current.Round == candidate.Round
+        && current.InterviewDate == candidate.InterviewDate
+        && current.LocationOrLink == candidate.LocationOrLink
+        && current.InterviewType == candidate.InterviewType
+        && current.Notes == candidate.Notes
+        && current.Status == candidate.Status;
 }

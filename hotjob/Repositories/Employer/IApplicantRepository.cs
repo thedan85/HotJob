@@ -63,6 +63,19 @@ public interface IApplicantRepository
         int interviewId,
         CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Conditional update of an owned interview's editable fields, guarded by
+    /// revision. Never trusts the replacement's keys, ownership or revision.
+    /// Detaches the tracked interview on both success and a lost CAS so a later
+    /// SaveChanges cannot replay stale values.
+    /// </summary>
+    Task<int> TryUpdateInterviewAsync(
+        int companyProfileId,
+        int interviewId,
+        long expectedRevision,
+        Interview replacement,
+        CancellationToken cancellationToken = default);
+
     void AddHistory(ApplicationStatusHistory history);
 
     void AddNotification(Notification notification);
@@ -74,6 +87,9 @@ public interface IApplicantRepository
     void DetachNotification(Notification notification);
 
     void AddInterview(Interview interview);
+
+    /// <summary>Detaches only the exact entity instance added by the caller.</summary>
+    void DetachInterview(Interview interview);
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 

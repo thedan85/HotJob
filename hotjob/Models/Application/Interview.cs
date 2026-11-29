@@ -41,6 +41,9 @@ public class Interview
 
     public InterviewStatus Status { get; set; } = InterviewStatus.Scheduled;
 
+    /// <summary>Internal concurrency token for interview notifications; not exposed in DTOs.</summary>
+    public long Revision { get; set; }
+
     /// <summary>Application this interview belongs to.</summary>
     public Application Application { get; set; } = default!;
 }
