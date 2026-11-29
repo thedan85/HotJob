@@ -149,6 +149,32 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             user => user.Id == userId && user.IsActive,
             cancellationToken);
 
+    public async Task<int> TryUpdateApplicationStatusAsync(
+        int companyProfileId,
+        int applicationId,
+        ApplicationStatus expectedStatus,
+        ApplicationStatus targetStatus,
+        CancellationToken cancellationToken = default)
+    {
+        var affected = await db.Applications
+            .Where(application => application.Id == applicationId
+                && application.JobPosting.CompanyProfileId == companyProfileId
+                && application.CurrentStatus == expectedStatus)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(application => application.CurrentStatus, targetStatus),
+                cancellationToken);
+
+        if (affected > 0)
+        {
+            var tracked = db.ChangeTracker.Entries<Application>()
+                .FirstOrDefault(entry => entry.Entity.Id == applicationId);
+            if (tracked is not null)
+                tracked.State = EntityState.Detached;
+        }
+
+        return affected;
+    }
+
     public async Task<IReadOnlyList<Interview>> ListInterviewsAsync(
         int applicationId,
         CancellationToken cancellationToken = default) =>

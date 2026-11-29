@@ -284,7 +284,7 @@ public sealed class AdminModerationTests
             Skills = [new() { SkillId = skill.Id, ImportanceWeight = 5 }],
             CategoryIds = [category.Id]
         });
-        var applicants = await new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance)
+        var applicants = await new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System)
             .ListAsync(employer.UserId, new hotjob.DTOs.Employer.ApplicantListQuery());
 
         Assert.Equal(ServiceErrorType.Unauthorized, created.ErrorType);

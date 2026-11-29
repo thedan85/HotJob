@@ -25,7 +25,7 @@ namespace hotjob.Tests;
 public sealed class EmployerAtsTests
 {
     private static ApplicantService Applicants(TestFixture fx) =>
-        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
 
     private static InterviewService Interviews(TestFixture fx) =>
         new(new ApplicantRepository(fx.Db), TimeProvider.System, NullLogger<InterviewService>.Instance);

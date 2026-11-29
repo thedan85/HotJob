@@ -144,7 +144,7 @@ public sealed class CompanyVisibilityRegressionTests
         await fx.Db.SaveChangesAsync();
 
         var service = new ApplicantService(
-            new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+            new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
         var result = await service.GetDetailAsync(employerUser.Id, application.Id);
 
         Assert.False(result.Success);

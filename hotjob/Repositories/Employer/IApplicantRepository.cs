@@ -42,6 +42,18 @@ public interface IApplicantRepository
     /// <summary>Checks an application user's active flag without loading private profile data.</summary>
     Task<bool> IsUserActiveAsync(string userId, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Conditional status update scoped to the employer's application and its
+    /// expected status. Returns the affected row count and detaches that row's
+    /// tracked entry on success so a later SaveChanges cannot overwrite the CAS.
+    /// </summary>
+    Task<int> TryUpdateApplicationStatusAsync(
+        int companyProfileId,
+        int applicationId,
+        ApplicationStatus expectedStatus,
+        ApplicationStatus targetStatus,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<Interview>> ListInterviewsAsync(
         int applicationId,
         CancellationToken cancellationToken = default);

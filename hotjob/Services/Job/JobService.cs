@@ -26,14 +26,6 @@ public sealed class JobService(
 {
     private readonly TimeProvider clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
-    private static readonly ApplicationStatus[] OpenStatuses =
-    [
-        ApplicationStatus.Pending,
-        ApplicationStatus.Viewed,
-        ApplicationStatus.Shortlisted,
-        ApplicationStatus.Interviewing
-    ];
-
     public async Task<ServiceResult<JobDetailResponse>> CreateAsync(
         string userId,
         CreateJobRequest request,
@@ -238,40 +230,125 @@ public sealed class JobService(
             return ServiceResult<JobDeleteResponse>.Ok(new JobDeleteResponse(id, Closed: false, JobStatus.Draft));
         }
 
-        job.Status = JobStatus.Closed;
+        var originalStatus = job.Status;
+        var companyProfileId = job.CompanyProfileId;
         var changedAt = clock.GetUtcNow().UtcDateTime;
+        // Read statuses fresh: the identity map may still hold a pre-status-change
+        // application from an earlier ATS operation on this same context.
+        var openApplications = await dbContext.Applications
+            .AsNoTracking()
+            .Where(application => application.JobPostingId == id
+                && (application.CurrentStatus == ApplicationStatus.Pending
+                    || application.CurrentStatus == ApplicationStatus.Viewed
+                    || application.CurrentStatus == ApplicationStatus.Shortlisted
+                    || application.CurrentStatus == ApplicationStatus.Interviewing))
+            .Select(application => new
+            {
+                application.Id,
+                Status = application.CurrentStatus,
+                CandidateUserId = application.Candidate.UserId
+            })
+            .ToListAsync(cancellationToken);
         var notifiedUserIds = new List<string>();
-        foreach (var application in job.Applications.Where(application => OpenStatuses.Contains(application.CurrentStatus)))
+
+        await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
         {
-            application.CurrentStatus = ApplicationStatus.Rejected;
-            dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+            var jobAffected = await dbContext.JobPostings
+                .Where(posting => posting.Id == id
+                    && posting.CompanyProfileId == companyProfileId
+                    && posting.Status == originalStatus)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(posting => posting.Status, JobStatus.Closed),
+                    cancellationToken);
+            if (jobAffected == 0)
             {
-                ApplicationId = application.Id,
-                Status = ApplicationStatus.Rejected,
-                ChangedByUserId = userId,
-                Notes = "Job closed",
-                ChangedAt = changedAt
-            });
-            dbContext.Notifications.Add(new Notification
+                await tx.RollbackAsync(cancellationToken);
+                return ConflictClose("Job");
+            }
+            dbContext.Entry(job).State = EntityState.Detached;
+
+            foreach (var application in openApplications)
             {
-                UserId = application.Candidate.UserId,
-                Title = "Application Rejected",
-                Content = $"Your application for \"{job.Title}\" was rejected. Reason: Job closed.",
-                IsRead = false,
-                CreatedAt = changedAt
-            });
-            notifiedUserIds.Add(application.Candidate.UserId);
+                var affected = await dbContext.Applications
+                    .Where(row => row.Id == application.Id
+                        && row.JobPostingId == id
+                        && row.CurrentStatus == application.Status)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Rejected),
+                        cancellationToken);
+                if (affected == 0)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    DetachPendingWrites();
+                    return ConflictClose($"Application {application.Id}");
+                }
+
+                var tracked = dbContext.ChangeTracker.Entries<Application>()
+                    .FirstOrDefault(entry => entry.Entity.Id == application.Id);
+                if (tracked is not null)
+                    tracked.State = EntityState.Detached;
+
+                dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+                {
+                    ApplicationId = application.Id,
+                    Status = ApplicationStatus.Rejected,
+                    ChangedByUserId = userId,
+                    Notes = "Job closed",
+                    ChangedAt = changedAt
+                });
+
+                if (await dbContext.Users.AsNoTracking().AnyAsync(
+                        user => user.Id == application.CandidateUserId && user.IsActive, cancellationToken))
+                {
+                    dbContext.Notifications.Add(new Notification
+                    {
+                        UserId = application.CandidateUserId,
+                        Title = NotificationText.Title("Application Rejected"),
+                        Content = NotificationText.Content(
+                            $"Your application for \"{job.Title}\" was rejected. Reason: Job closed."),
+                        Kind = NotificationKinds.ApplicationStatusChanged,
+                        RelatedJobPostingId = null,
+                        IsRead = false,
+                        CreatedAt = changedAt
+                    });
+                    notifiedUserIds.Add(application.CandidateUserId);
+                }
+            }
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await tx.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            DetachPendingWrites();
+            logger.LogError(ex, "Closing job {JobId} failed.", id);
+            throw;
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+        // Commit is confirmed; a failed realtime push must not report a failed close.
         if (broadcaster is not null)
         {
-            foreach (var userIdToNotify in notifiedUserIds)
+            foreach (var userIdToNotify in notifiedUserIds.Distinct(StringComparer.Ordinal))
                 await broadcaster.NotifyAsync(userIdToNotify, "Application Rejected", cancellationToken);
         }
 
         logger.LogInformation("Employer {EmployerId} closed job {JobId}.", employer.Id, job.Id);
         return ServiceResult<JobDeleteResponse>.Ok(new JobDeleteResponse(id, Closed: true, JobStatus.Closed));
+
+        static ServiceResult<JobDeleteResponse> ConflictClose(string what) =>
+            ServiceResult<JobDeleteResponse>.Fail(ServiceErrorType.Conflict, $"{what} changed during close.");
+
+        void DetachPendingWrites()
+        {
+            foreach (var entry in dbContext.ChangeTracker.Entries<ApplicationStatusHistory>()
+                         .Where(entry => entry.State == EntityState.Added).ToArray())
+                entry.State = EntityState.Detached;
+            foreach (var entry in dbContext.ChangeTracker.Entries<Notification>()
+                         .Where(entry => entry.State == EntityState.Added).ToArray())
+                entry.State = EntityState.Detached;
+        }
     }
 
     public async Task<ServiceResult<JobDetailResponse>> AssignCategoriesAsync(

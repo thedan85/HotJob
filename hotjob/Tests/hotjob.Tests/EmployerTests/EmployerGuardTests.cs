@@ -67,7 +67,7 @@ public sealed class EmployerGuardTests
         await using var fx = await TestFixture.CreateAsync();
         var (userId, companyId) = await SeedEmployerAsync(fx, "hr@example.com", CompanyStatus.Approved);
         var appId = await SeedApplicationAsync(fx, companyId);
-        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
 
         // ponytail: guard now loads Company; detach everything so the check reads fresh state.
         foreach (var e in fx.Db.ChangeTracker.Entries().ToArray()) e.State = EntityState.Detached;
@@ -82,7 +82,7 @@ public sealed class EmployerGuardTests
         await using var fx = await TestFixture.CreateAsync();
         var (userId, companyId) = await SeedEmployerAsync(fx, "hr@example.com", CompanyStatus.Rejected);
         var appId = await SeedApplicationAsync(fx, companyId);
-        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
 
         foreach (var e in fx.Db.ChangeTracker.Entries().ToArray()) e.State = EntityState.Detached;
         var result = await svc.GetDetailAsync(userId, appId);
@@ -97,7 +97,7 @@ public sealed class EmployerGuardTests
         await using var fx = await TestFixture.CreateAsync();
         var (userId, companyId) = await SeedEmployerAsync(fx, "hr@example.com", CompanyStatus.Rejected);
         var appId = await SeedApplicationAsync(fx, companyId);
-        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+        var svc = new ApplicantService(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
 
         foreach (var e in fx.Db.ChangeTracker.Entries().ToArray()) e.State = EntityState.Detached;
         var result = await svc.UpdateStatusAsync(userId, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed });

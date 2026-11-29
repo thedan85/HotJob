@@ -310,7 +310,7 @@ public sealed class NotificationApiTests
         var repo = new ApplicantRepository(fx.Db);
         builder.Services.AddSingleton<IApplicantRepository>(repo);
         builder.Services.AddSingleton<IApplicantService>(
-            new ApplicantService(repo, NullLogger<ApplicantService>.Instance));
+            new ApplicantService(repo, NullLogger<ApplicantService>.Instance, TimeProvider.System));
         builder.Services.AddSingleton<IInterviewService>(
             new InterviewService(repo, TimeProvider.System, NullLogger<InterviewService>.Instance));
         builder.Services.AddSingleton<INotificationService>(new NotificationService(repo, TimeProvider.System));
