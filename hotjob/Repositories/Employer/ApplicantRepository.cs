@@ -164,13 +164,12 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
                 setters => setters.SetProperty(application => application.CurrentStatus, targetStatus),
                 cancellationToken);
 
-        if (affected > 0)
-        {
-            var tracked = db.ChangeTracker.Entries<Application>()
-                .FirstOrDefault(entry => entry.Entity.Id == applicationId);
-            if (tracked is not null)
-                tracked.State = EntityState.Detached;
-        }
+        // Detach on a lost CAS too: the next call on this scoped context must
+        // read the winning status instead of replaying the stale expected value.
+        var tracked = db.ChangeTracker.Entries<Application>()
+            .FirstOrDefault(entry => entry.Entity.Id == applicationId);
+        if (tracked is not null)
+            tracked.State = EntityState.Detached;
 
         return affected;
     }

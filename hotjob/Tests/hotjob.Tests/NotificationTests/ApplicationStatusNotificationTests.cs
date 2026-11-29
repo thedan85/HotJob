@@ -398,6 +398,156 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
+    public async Task LostStatusCas_RetryOnSameContextSucceeds()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+
+        var race = new WriteAfterSelectionInterceptor(connectionString)
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Viewed
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var service = Applicants(racingFx, new FakeTimeProvider(Clock), push);
+        race.Arm();
+
+        var lost = await service.UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // No Detach between calls: the same scoped context must read the winner.
+        var retry = await service.UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Shortlisted });
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Shortlisted, retry.Data!.CurrentStatus);
+        Assert.Equal(ApplicationStatus.Shortlisted, await StatusOf(racingFx, appId));
+        Assert.Single(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+    }
+
+    [Fact]
+    public async Task LostJobCloseCas_RetryOnSameContextSucceeds()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+
+        var race = new WriteAfterSelectionInterceptor(connectionString)
+        {
+            JobId = job.Id,
+            JobTargetStatus = JobStatus.Closed
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var service = Jobs(racingFx, new FakeTimeProvider(Clock), push);
+        race.Arm();
+
+        var lost = await service.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Equal(JobStatus.Closed,
+            await racingFx.Db.JobPostings.AsNoTracking().Where(row => row.Id == job.Id)
+                .Select(row => row.Status).SingleAsync());
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+
+        // Same context, no detached-by-test reset: the retry must read Closed.
+        var retry = await service.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(JobStatus.Closed,
+            await racingFx.Db.JobPostings.AsNoTracking().Where(row => row.Id == job.Id)
+                .Select(row => row.Status).SingleAsync());
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(racingFx, appId));
+        Assert.Single(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+    }
+
+    [Fact]
+    public async Task LostCloseApplicationCas_LeavesNoStaleApplicationForAts()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+
+        var race = new WriteAfterSelectionInterceptor(connectionString)
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Viewed
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var jobs = Jobs(racingFx, new FakeTimeProvider(Clock), push);
+        var applicants = Applicants(racingFx, new FakeTimeProvider(Clock), push);
+        race.Arm();
+
+        var lost = await jobs.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.Equal(ServiceErrorType.Conflict, lost.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Equal(JobStatus.Published,
+            await racingFx.Db.JobPostings.AsNoTracking().Where(row => row.Id == job.Id)
+                .Select(row => row.Status).SingleAsync());
+        Assert.Equal(ApplicationStatus.Viewed, await StatusOf(racingFx, appId));
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+
+        var changed = await applicants.UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Shortlisted });
+
+        Assert.True(changed.Success, string.Join("; ", changed.Errors));
+        Assert.Equal(ApplicationStatus.Shortlisted, await StatusOf(racingFx, appId));
+
+        var closed = await jobs.DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(closed.Success, string.Join("; ", closed.Errors));
+        Assert.Equal(JobStatus.Closed,
+            await racingFx.Db.JobPostings.AsNoTracking().Where(row => row.Id == job.Id)
+                .Select(row => row.Status).SingleAsync());
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(racingFx, appId));
+        Assert.Equal(2, await racingFx.Db.ApplicationStatusHistories.AsNoTracking().CountAsync());
+        Assert.Equal(2, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+        Assert.Equal(2, push.UserIds.Count);
+        Assert.All(racingFx.Db.Notifications.AsNoTracking(),
+            note => Assert.Equal(candidateUserId, note.UserId));
+    }
+
+    [Fact]
     public async Task DisabledCandidate_StatusStillChangesWithoutNotification()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
@@ -460,6 +610,8 @@ public sealed class ApplicationStatusNotificationTests
 
         public int ApplicationId { get; init; }
         public ApplicationStatus Status { get; init; }
+        public int JobId { get; init; }
+        public JobStatus? JobTargetStatus { get; init; }
         public int ExternalWrites { get; private set; }
 
         public void Arm() => Interlocked.Exchange(ref armed, 1);
@@ -476,11 +628,22 @@ public sealed class ApplicationStatusNotificationTests
                     new DbContextOptionsBuilder<ApplicationDbContext>()
                         .UseSqlite(connectionString)
                         .Options);
-                ExternalWrites = await db.Applications
-                    .Where(application => application.Id == ApplicationId)
-                    .ExecuteUpdateAsync(
-                        setters => setters.SetProperty(application => application.CurrentStatus, Status),
-                        cancellationToken);
+                if (JobTargetStatus.HasValue)
+                {
+                    ExternalWrites += await db.JobPostings
+                        .Where(posting => posting.Id == JobId)
+                        .ExecuteUpdateAsync(
+                            setters => setters.SetProperty(posting => posting.Status, JobTargetStatus.Value),
+                            cancellationToken);
+                }
+                if (ApplicationId != 0)
+                {
+                    ExternalWrites += await db.Applications
+                        .Where(application => application.Id == ApplicationId)
+                        .ExecuteUpdateAsync(
+                            setters => setters.SetProperty(application => application.CurrentStatus, Status),
+                            cancellationToken);
+                }
             }
 
             return result;

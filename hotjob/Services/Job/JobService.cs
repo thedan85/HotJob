@@ -230,6 +230,12 @@ public sealed class JobService(
             return ServiceResult<JobDeleteResponse>.Ok(new JobDeleteResponse(id, Closed: false, JobStatus.Draft));
         }
 
+        // The Include above exists for the Draft delete path. Non-Draft close
+        // reads statuses fresh below; stale tracked applications could poison a
+        // later ATS call on this same context after a lost CAS.
+        foreach (var entry in dbContext.ChangeTracker.Entries<Application>().ToArray())
+            entry.State = EntityState.Detached;
+
         var originalStatus = job.Status;
         var companyProfileId = job.CompanyProfileId;
         var changedAt = clock.GetUtcNow().UtcDateTime;
@@ -261,12 +267,13 @@ public sealed class JobService(
                 .ExecuteUpdateAsync(
                     setters => setters.SetProperty(posting => posting.Status, JobStatus.Closed),
                     cancellationToken);
+            // Detach on a lost CAS too: a retry must re-read the winning status.
+            dbContext.Entry(job).State = EntityState.Detached;
             if (jobAffected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ConflictClose("Job");
             }
-            dbContext.Entry(job).State = EntityState.Detached;
 
             foreach (var application in openApplications)
             {
@@ -277,17 +284,16 @@ public sealed class JobService(
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Rejected),
                         cancellationToken);
+                var tracked = dbContext.ChangeTracker.Entries<Application>()
+                    .FirstOrDefault(entry => entry.Entity.Id == application.Id);
+                if (tracked is not null)
+                    tracked.State = EntityState.Detached;
                 if (affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
                     DetachPendingWrites();
                     return ConflictClose($"Application {application.Id}");
                 }
-
-                var tracked = dbContext.ChangeTracker.Entries<Application>()
-                    .FirstOrDefault(entry => entry.Entity.Id == application.Id);
-                if (tracked is not null)
-                    tracked.State = EntityState.Detached;
 
                 dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
                 {
