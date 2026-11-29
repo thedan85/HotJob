@@ -54,7 +54,7 @@ public sealed class TestFixture : IAsyncDisposable
         new(Db, CreateAuditService(), NullLogger<CompanyAdminService>.Instance, TimeProvider.System);
 
     public EmployerAdminService CreateEmployerAdminService() =>
-        new(Db, CreateAuditService(), NullLogger<EmployerAdminService>.Instance);
+        new(Db, CreateAuditService(), NullLogger<EmployerAdminService>.Instance, TimeProvider.System);
 
     public JobAdminService CreateJobAdminService() =>
         new(Db, CreateAuditService(), NullLogger<JobAdminService>.Instance);
