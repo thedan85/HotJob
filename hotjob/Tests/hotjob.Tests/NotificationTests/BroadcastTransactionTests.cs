@@ -154,6 +154,51 @@ public sealed class BroadcastTransactionTests
     }
 
     [Fact]
+    public async Task UncommittedSameKeyClaim_ReturnsConflictAndSameKeyRetryResolves()
+    {
+        var connectionString = BroadcastTestSupport.NamedConnection() + ";Default Timeout=1";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var admin = await BroadcastTestSupport.SignInAdminAsync(fx);
+        var request = BroadcastTestSupport.Request();
+
+        // A real second connection holds the same claim uncommitted, with no sleeps.
+        await using var locker = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options);
+        await using var transaction = await locker.Database.BeginTransactionAsync();
+        locker.NotificationBroadcasts.Add(new NotificationBroadcast
+        {
+            AdminUserId = admin.Id,
+            RequestId = request.RequestId,
+            Audience = request.Audience,
+            Title = request.Title,
+            Content = request.Content,
+            CreatedAt = BroadcastTestSupport.Clock.UtcDateTime
+        });
+        await locker.SaveChangesAsync();
+        var push = new RecordingBroadcaster();
+
+        var result = await BroadcastTestSupport.Service(fx, push).SendAsync(request);
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("in flight", string.Join(" ", result.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(push.UserIds);
+        Assert.Single(await locker.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        Assert.Empty(await locker.AdminAuditLogs.AsNoTracking().ToListAsync());
+        Assert.Empty(await locker.Notifications.AsNoTracking().ToListAsync());
+
+        await transaction.CommitAsync();
+        var retryPush = new RecordingBroadcaster();
+        var retry = await BroadcastTestSupport.Service(fx, retryPush).SendAsync(request);
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(0, retry.Data!.RecipientCount);
+        Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Empty(retryPush.UserIds);
+    }
+
+    [Fact]
     public async Task RecipientForeignKeyFailure_RollsBackEverything()
     {
         var corruption = new CorruptRecipientInterceptor();

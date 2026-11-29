@@ -6,6 +6,7 @@ using hotjob.Models.Admin;
 using hotjob.Services.Common;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MySqlConnector;
@@ -72,10 +73,21 @@ public sealed class AdminBroadcastService(
         };
 
         List<string> recipients;
-        await using (var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false))
+        IDbContextTransaction transaction;
+        try
+        {
+            transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (IsClaimContention(exception))
+        {
+            return InFlightConflict();
+        }
+
+        await using (transaction)
         {
             db.NotificationBroadcasts.Add(submission);
             var collision = false;
+            var contention = false;
             try
             {
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -84,6 +96,14 @@ public sealed class AdminBroadcastService(
             {
                 collision = true;
             }
+            catch (DbUpdateException exception) when (IsClaimContention(exception))
+            {
+                contention = true;
+            }
+
+            // No fan-out has started; disposing the transaction rolls the failed claim back.
+            if (contention)
+                return InFlightConflict();
 
             if (collision)
             {
@@ -274,6 +294,25 @@ public sealed class AdminBroadcastService(
             && databaseException.Message.Contains(
                 "UNIQUE constraint failed: NotificationBroadcasts.AdminUserId",
                 StringComparison.OrdinalIgnoreCase);
+
+    // Claim-stage contention only: SQLite shared-cache/file locks or MySQL lock wait/deadlock.
+    // Uses DbException so no test-only provider becomes a production dependency.
+    private static bool IsClaimContention(Exception exception)
+    {
+        var storage = exception is DbUpdateException update ? update.InnerException : exception;
+        return storage is MySqlException
+                   { ErrorCode: MySqlErrorCode.LockWaitTimeout or MySqlErrorCode.LockDeadlock }
+               || storage is DbException databaseException && IsSqliteLockMessage(databaseException.Message);
+    }
+
+    // SQLite BUSY/LOCKED result codes surface as SQLite Error 5/6 with these messages.
+    private static bool IsSqliteLockMessage(string message) =>
+        message.Contains("database is locked", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("database table is locked", StringComparison.OrdinalIgnoreCase)
+        || message.Contains("database schema is locked", StringComparison.OrdinalIgnoreCase);
+
+    private static ServiceResult<BroadcastResultDto> InFlightConflict() =>
+        Conflict("A broadcast with this RequestId is still in flight; retry with the same RequestId.");
 
     private static ServiceResult<BroadcastResultDto> Unauthorized(string message) =>
         ServiceResult<BroadcastResultDto>.Fail(ServiceErrorType.Unauthorized, message);
