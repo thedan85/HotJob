@@ -234,7 +234,9 @@ public sealed class InterviewService(
     {
         var candidateUserId = current.Application.Candidate.UserId;
         var jobTitle = current.Application.JobPosting.Title;
-        var isCancel = replacement.Status == InterviewStatus.Cancelled;
+        // Only entering Cancelled is a cancellation; edits while already cancelled are updates.
+        var isCancel = current.Status != InterviewStatus.Cancelled
+            && replacement.Status == InterviewStatus.Cancelled;
         var kind = isCancel ? NotificationKinds.InterviewCancelled : NotificationKinds.InterviewUpdated;
         var title = NotificationText.Title(isCancel ? "Interview cancelled" : "Interview updated");
         var now = timeProvider.GetUtcNow().UtcDateTime;

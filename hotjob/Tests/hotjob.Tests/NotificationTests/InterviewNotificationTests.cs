@@ -361,6 +361,50 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
+    public async Task EditAfterCancellation_UsesUpdatedKindOnce()
+    {
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+
+        var cancelled = await service.CancelAsync(owner, interviewId);
+        Assert.True(cancelled.Success, string.Join("; ", cancelled.Errors));
+        Assert.Equal(1L, await RevisionOf(fx, interviewId));
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+
+        var edited = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Notes = "  rescheduled notes  " });
+
+        Assert.True(edited.Success, string.Join("; ", edited.Errors));
+        Assert.Equal("rescheduled notes", edited.Data!.Notes);
+        Assert.Equal(InterviewStatus.Cancelled, edited.Data!.Status);
+        Assert.Equal(2L, await RevisionOf(fx, interviewId));
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync();
+        Assert.Equal("rescheduled notes", stored.Notes);
+        Assert.Equal(InterviewStatus.Cancelled, stored.Status);
+        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(NotificationKinds.InterviewUpdated, note.Kind);
+        Assert.Equal("Interview updated", note.Title);
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Contains("rescheduled notes", note.Content!);
+        Assert.Equal(new[] { candidateUserId }, push.UserIds);
+
+        // A canonical repeat of the edit remains silent.
+        var repeat = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Notes = "rescheduled notes" });
+        Assert.True(repeat.Success, string.Join("; ", repeat.Errors));
+        Assert.Equal(2L, await RevisionOf(fx, interviewId));
+        Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
     public async Task ConcurrentSameRevision_HasOneWinner()
     {
         await RaceAsync(
