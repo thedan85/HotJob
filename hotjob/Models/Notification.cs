@@ -7,6 +7,20 @@ public static class NotificationKinds
 {
     /// <summary>A newly published job matched a Premium candidate's best resume.</summary>
     public const string JobAlert = "JobAlert";
+
+    public const string ApplicationSubmitted = "ApplicationSubmitted";
+    public const string ApplicationStatusChanged = "ApplicationStatusChanged";
+    public const string InterviewScheduled = "InterviewScheduled";
+    public const string InterviewUpdated = "InterviewUpdated";
+    public const string InterviewCancelled = "InterviewCancelled";
+    public const string EmployerMessage = "EmployerMessage";
+    public const string CompanyApproved = "CompanyApproved";
+    public const string CompanyRejected = "CompanyRejected";
+    public const string CompanySuspended = "CompanySuspended";
+    public const string CompanyReactivated = "CompanyReactivated";
+    public const string MembershipApproved = "MembershipApproved";
+    public const string MembershipRejected = "MembershipRejected";
+    public const string AdminBroadcast = "AdminBroadcast";
 }
 
 /// <summary>In-app notification for a user.</summary>
