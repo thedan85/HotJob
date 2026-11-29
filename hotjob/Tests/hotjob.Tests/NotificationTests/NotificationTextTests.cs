@@ -62,6 +62,74 @@ public sealed class NotificationTextTests
     }
 
     [Fact]
+    public void Interview_RoomyContentKeepsFullJobTitleAndNotes()
+    {
+        var jobTitle = new string('J', 200);
+        var notes = new string('n', 1000);
+        var interview = new Interview
+        {
+            Round = 3,
+            InterviewDate = new DateTime(2026, 11, 30, 9, 30, 0, DateTimeKind.Utc),
+            InterviewType = InterviewType.Online,
+            Notes = notes,
+            Status = InterviewStatus.Scheduled
+        };
+
+        var content = NotificationText.InterviewContent(
+            NotificationKinds.InterviewUpdated, jobTitle, interview);
+
+        Assert.Contains(jobTitle, content);
+        Assert.Contains(notes, content);
+        Assert.DoesNotContain("…", content);
+        Assert.Equal(notes, interview.Notes);
+    }
+
+    [Fact]
+    public void Interview_NotesYieldToNearBoundaryLocation()
+    {
+        var location = new string('L', 1750);
+        var interview = new Interview
+        {
+            Round = 3,
+            InterviewDate = new DateTime(2026, 11, 30, 9, 30, 0, DateTimeKind.Utc),
+            LocationOrLink = location,
+            InterviewType = InterviewType.Online,
+            Notes = new string('n', 200),
+            Status = InterviewStatus.Scheduled
+        };
+
+        var content = NotificationText.InterviewContent(
+            NotificationKinds.InterviewUpdated, "Engineer", interview);
+
+        Assert.Contains(location, content);
+        Assert.InRange(content.Length, 1, 2000);
+        Assert.Equal(location, interview.LocationOrLink);
+    }
+
+    [Fact]
+    public void Interview_LabelShortensBeforeLocationPreview()
+    {
+        var jobTitle = new string('J', 200);
+        var location = new string('L', 1820);
+        var interview = new Interview
+        {
+            Round = 3,
+            InterviewDate = new DateTime(2026, 11, 30, 9, 30, 0, DateTimeKind.Utc),
+            LocationOrLink = location,
+            InterviewType = InterviewType.Online,
+            Status = InterviewStatus.Scheduled
+        };
+
+        var content = NotificationText.InterviewContent(
+            NotificationKinds.InterviewUpdated, jobTitle, interview);
+
+        Assert.Contains(location, content);
+        Assert.DoesNotContain(jobTitle, content);
+        Assert.DoesNotContain("Full interview details are available in Applications.", content);
+        Assert.InRange(content.Length, 1, 2000);
+    }
+
+    [Fact]
     public void GeneratedText_DoesNotSplitSurrogatePairs()
     {
         var title = NotificationText.Title(new string('a', 199) + "😀");
