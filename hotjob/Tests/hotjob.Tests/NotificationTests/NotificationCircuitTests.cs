@@ -1,4 +1,6 @@
 using System.Data.Common;
+using System.Reflection;
+using System.Security.Claims;
 using hotjob.Data;
 using hotjob.DTOs.Job;
 using hotjob.DTOs.Notifications;
@@ -345,6 +347,66 @@ public sealed class NotificationCircuitTests
     }
 
     [Fact]
+    public async Task RefreshIdentityThenUnauthorized_ClearsAndSignsOut()
+    {
+        var inbox = new ScriptedInbox(_ => ServiceResult<int>.Fail(
+            ServiceErrorType.Unauthorized, "Account is not active."));
+        var auth = SignInAs("user-1");
+        await using var state = new NotificationCircuitState(
+            inbox,
+            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance),
+            auth,
+            new CircuitDbGate(),
+            new ManualTimeProvider(Start));
+        var generationBefore = state.Generation;
+
+        // Profile edit keeps the UserId but advances the session revision.
+        auth.RefreshIdentity("Updated name", "updated@example.com");
+
+        await state.RefreshAsync().WaitAsync(Bounded);
+
+        Assert.Null(state.UserId);
+        Assert.Equal(0, state.UnreadCount);
+        Assert.False(state.IsStale);
+        Assert.True(state.Generation > generationBefore);
+        var principal = await auth.GetAuthenticationStateAsync();
+        Assert.False(principal.User.Identity!.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task DelayedAuthEvent_DoesNotPairStalePrincipalWithCurrentSession()
+    {
+        var inbox = new ScriptedInbox(_ => ServiceResult<int>.Fail(
+            ServiceErrorType.Unauthorized, "Account is not active."));
+        var auth = SignInAs("user-2");
+        await using var state = new NotificationCircuitState(
+            inbox,
+            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance),
+            auth,
+            new CircuitDbGate(),
+            new ManualTimeProvider(Start));
+        Assert.Equal("user-2", state.UserId);
+
+        // A delayed event carrying user-1 arrives while user-2 owns the session.
+        var staleEvent = new TaskCompletionSource<AuthenticationState>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var apply = typeof(NotificationCircuitState).GetMethod(
+            "ApplyIdentityAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var pending = (Task)apply.Invoke(state, [staleEvent.Task])!;
+        staleEvent.SetResult(new AuthenticationState(PrincipalFor("user-1")));
+        await pending.WaitAsync(Bounded);
+
+        // The stale principal must not replace the current user or borrow its session.
+        Assert.Equal("user-2", state.UserId);
+
+        await state.RefreshAsync().WaitAsync(Bounded);
+
+        Assert.Null(state.UserId);
+        var principal = await auth.GetAuthenticationStateAsync();
+        Assert.False(principal.User.Identity!.IsAuthenticated);
+    }
+
+    [Fact]
     public async Task SubscriptionInstallation_IsDiscardedAfterDisposal()
     {
         var realtime = new BarricadedRealtime();
@@ -654,6 +716,9 @@ public sealed class NotificationCircuitTests
     private static AuthTokens Tokens(string userId) => new(
         "access", DateTime.UtcNow.AddHours(1), "refresh", DateTime.UtcNow.AddDays(1),
         userId, "user@example.com", [AppRoles.Candidate]);
+
+    private static ClaimsPrincipal PrincipalFor(string userId) => new(
+        new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId)], "HotJobToken"));
 
     private sealed class ChangeWatcher : IDisposable
     {

@@ -1,4 +1,3 @@
-using System.Security.Claims;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -53,11 +52,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         this.logger = logger ?? NullLogger<NotificationCircuitState>.Instance;
 
         authStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
-        var initial = authStateProvider.GetAuthenticationStateAsync();
-        if (initial.IsCompletedSuccessfully)
-            ApplyIdentity(initial.Result.User, refresh: false);
-        else
-            _ = ApplyIdentityAsync(initial);
+        ApplyIdentity(refresh: false);
     }
 
     public string? UserId { get { lock (sync) return userId; } }
@@ -304,23 +299,15 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         }
     }
 
-    private void OnAuthenticationStateChanged(Task<AuthenticationState> task)
-    {
-        if (task.IsCompletedSuccessfully)
-        {
-            ApplyIdentity(task.Result.User, refresh: true);
-            return;
-        }
-
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> task) =>
         _ = ApplyIdentityAsync(task);
-    }
 
     private async Task ApplyIdentityAsync(Task<AuthenticationState> task)
     {
         try
         {
-            var state = await task.ConfigureAwait(false);
-            ApplyIdentity(state.User, refresh: true);
+            await task.ConfigureAwait(false);
+            ApplyIdentity(refresh: true);
         }
         catch (Exception exception)
         {
@@ -328,19 +315,32 @@ public sealed class NotificationCircuitState : IAsyncDisposable
         }
     }
 
-    private void ApplyIdentity(ClaimsPrincipal? principal, bool refresh)
+    // The provider's captured session is the authoritative pair of user and revision.
+    // Using the event's principal instead could pair a delayed old user with a new session.
+    private void ApplyIdentity(bool refresh)
     {
-        var identity = principal?.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        if (string.IsNullOrWhiteSpace(identity)) identity = null;
-
-        long transitionGeneration;
+        string? identity;
+        long transitionGeneration = generation;
         lock (sync)
         {
-            if (disposed || string.Equals(userId, identity, StringComparison.Ordinal)) return;
+            if (disposed) return;
+            // Capture and apply under one lock: a delayed event cannot pair an old
+            // principal with a newer session or restore a superseded revision.
+            var snapshot = authStateProvider.CaptureSession();
+            identity = snapshot.UserId;
+            bool switched = !string.Equals(userId, identity, StringComparison.Ordinal);
+            if (!switched)
+            {
+                // Same user: keep data and subscription, but refresh the captured revision
+                // so a later Unauthorized read can still clear this exact session.
+                sessionSnapshot = snapshot;
+                return;
+            }
+
             userId = identity;
             generation++;
             transitionGeneration = generation;
-            sessionSnapshot = authStateProvider.CaptureSession();
+            sessionSnapshot = snapshot;
             unreadCount = 0;
             isStale = false;
             if (refresh)
