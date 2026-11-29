@@ -10,6 +10,7 @@ using hotjob.Models.Users;
 using hotjob.Services.Authentication;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
@@ -113,7 +114,11 @@ public sealed class MyApplicationsPageTests
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
             collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
-            collection.AddSingleton<ICandidateService>(new CandidateService(fixture.Db));
+            var inbox = new NotificationInboxService(
+                fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+                new RecordingBroadcaster());
+            collection.AddSingleton<INotificationInboxService>(inbox);
+            collection.AddSingleton<ICandidateService>(new CandidateService(fixture.Db, inbox));
             collection.AddSingleton<CircuitDbGate>();
             collection.AddSingleton<NotificationFeed>();
             collection.AddSingleton<IApplicationService>(new ApplicationService(

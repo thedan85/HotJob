@@ -202,6 +202,7 @@ builder.Services.AddScoped<IApplicantService, ApplicantService>();
 builder.Services.AddScoped<IInterviewService, InterviewService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<hotjob.Services.Common.CircuitDbGate>();
+builder.Services.AddScoped<hotjob.Services.Notifications.INotificationInboxService, hotjob.Services.Notifications.NotificationInboxService>();
 builder.Services.AddScoped<hotjob.Services.Candidate.ICandidateService, hotjob.Services.Candidate.CandidateService>();
 builder.Services.AddScoped<hotjob.Services.Candidate.NotificationFeed>();
 builder.Services.AddScoped<hotjob.Services.Candidate.IResumeService, hotjob.Services.Candidate.ResumeService>();

@@ -16,8 +16,10 @@ using hotjob.Services.Employer;
 using hotjob.Services.Job;
 using hotjob.Services.JobAlerts;
 using hotjob.Services.ML;
+using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -191,7 +193,11 @@ public sealed class CompanyVisibilityRegressionTests
         company.Status = CompanyStatus.Rejected;
         await fx.Db.SaveChangesAsync();
 
-        var candidateService = new CandidateService(fx.Db);
+        var candidateService = new CandidateService(
+            fx.Db,
+            new NotificationInboxService(
+                fx.Services.GetRequiredService<IServiceScopeFactory>(),
+                new RecordingBroadcaster()));
         var list = await candidateService.GetMyApplicationsAsync(user.Id);
         var page = await candidateService.GetMyApplicationsPageAsync(user.Id, new MyApplicationsQuery());
 
