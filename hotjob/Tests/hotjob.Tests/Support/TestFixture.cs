@@ -136,15 +136,20 @@ public sealed class TestFixture : IAsyncDisposable
         _scope = scope;
     }
 
-    public static async Task<TestFixture> CreateAsync(Action<IServiceCollection>? configure = null)
+    public static async Task<TestFixture> CreateAsync(
+        Action<IServiceCollection>? configure = null,
+        string? sqliteConnectionString = null)
     {
-        var connection = new SqliteConnection("DataSource=:memory:");
+        var connection = new SqliteConnection(sqliteConnectionString ?? "DataSource=:memory:");
         await connection.OpenAsync();
 
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddDataProtection();
-        services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+        if (sqliteConnectionString is null)
+            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(connection));
+        else
+            services.AddDbContext<ApplicationDbContext>(options => options.UseSqlite(sqliteConnectionString));
 
         // Mirror Program.cs Identity options so password/email rules match production.
         services.AddIdentityCore<ApplicationUser>(options =>
