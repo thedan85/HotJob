@@ -4,12 +4,15 @@ namespace hotjob.Tests;
 
 public sealed class HotJobAuthStateProviderTests
 {
-    private static AuthTokens Tokens(string? displayName, string email = "user@example.com") => new(
+    private static AuthTokens Tokens(
+        string? displayName,
+        string email = "user@example.com",
+        string userId = "user-1") => new(
         "access",
         DateTime.UtcNow.AddMinutes(60),
         string.Empty,
         DateTime.UtcNow,
-        "user-1",
+        userId,
         email,
         ["Candidate"])
     {
@@ -59,5 +62,39 @@ public sealed class HotJobAuthStateProviderTests
         Assert.False((await provider.GetAuthenticationStateAsync()).User.Identity?.IsAuthenticated);
         Assert.NotNull(notification);
         Assert.False((await notification).User.Identity?.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task TrySignOutUser_ClearsOnlyMatchingIdentityAndNotifiesOnce()
+    {
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session);
+        provider.SignIn(Tokens("Candidate", userId: "user-1"));
+        var notifications = 0;
+        provider.AuthenticationStateChanged += _ => notifications++;
+
+        Assert.False(provider.TrySignOutUser("user-2"));
+        Assert.True(session.IsAuthenticated);
+        Assert.Equal(0, notifications);
+
+        Assert.True(provider.TrySignOutUser("user-1"));
+        Assert.False(session.IsAuthenticated);
+        Assert.False((await provider.GetAuthenticationStateAsync()).User.Identity!.IsAuthenticated);
+        Assert.Equal(1, notifications);
+    }
+
+    [Fact]
+    public async Task TrySignOutUser_ReplacedIdentitySurvivesOlderRequest()
+    {
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session);
+        provider.SignIn(Tokens("First", userId: "user-1"));
+        provider.SignIn(Tokens("Second", userId: "user-2"));
+
+        Assert.False(provider.TrySignOutUser("user-1"));
+
+        var state = await provider.GetAuthenticationStateAsync();
+        Assert.True(state.User.Identity!.IsAuthenticated);
+        Assert.Equal("user-2", state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value);
     }
 }

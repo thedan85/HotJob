@@ -277,6 +277,14 @@ public sealed class NotificationCircuitTests
     {
         var realtime = new BarricadedRealtime();
         var auth = SignInAs("user-1");
+        // Registered before the state so the observer runs first and proves B's tokens
+        // were written before A's unsubscribe barrier is released.
+        var newerSessionWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        auth.AuthenticationStateChanged += authentication =>
+        {
+            if (authentication.Result.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value == "user-2")
+                newerSessionWritten.TrySetResult();
+        };
         var inbox = new ScriptedInbox
         {
             ByUser = user => user == "user-1"
@@ -291,6 +299,7 @@ public sealed class NotificationCircuitTests
         await realtime.UnsubscribeStarted.Task.WaitAsync(Bounded);
 
         var switchToB = Task.Run(() => auth.SignIn(Tokens("user-2")));
+        await newerSessionWritten.Task.WaitAsync(Bounded);
         realtime.ReleaseUnsubscribe.TrySetResult();
         await switchToB.WaitAsync(Bounded);
         await refresh.WaitAsync(Bounded);
@@ -374,6 +383,49 @@ public sealed class NotificationCircuitTests
         await refresh.WaitAsync(Bounded);
 
         Assert.Equal(0, callbacks);
+    }
+
+    [Fact]
+    public async Task Dispose_CompletesAfterInFlightCallbacks()
+    {
+        var state = CreateState(new ScriptedInbox(_ => ServiceResult<int>.Ok(5)), out _);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarts = 0;
+        state.Changed += () =>
+        {
+            firstStarted.TrySetResult();
+            releaseFirst.Task.WaitAsync(Bounded).GetAwaiter().GetResult();
+            firstFinished.TrySetResult();
+        };
+        state.Changed += () => Interlocked.Increment(ref secondStarts);
+
+        var refresh = Task.Run(() => state.RefreshAsync());
+        await firstStarted.Task.WaitAsync(Bounded);
+        var disposeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disposeTask = Task.Run(async () =>
+        {
+            disposeStarted.TrySetResult();
+            await state.DisposeAsync();
+        });
+        var releaseTask = Task.Run(async () =>
+        {
+            await disposeStarted.Task.WaitAsync(Bounded);
+            releaseFirst.TrySetResult();
+        });
+
+        await disposeTask.WaitAsync(Bounded);
+        await firstFinished.Task.WaitAsync(Bounded);
+        await releaseTask.WaitAsync(Bounded);
+        await refresh.WaitAsync(Bounded);
+
+        // The in-flight dispatch finished before disposal completed; no callback can
+        // start afterwards because a later refresh is rejected by the disposed guard.
+        Assert.True(firstFinished.Task.IsCompleted);
+        Assert.Equal(1, secondStarts);
+        await state.RefreshAsync().WaitAsync(Bounded);
+        Assert.Equal(1, secondStarts);
     }
 
     [Fact]
@@ -699,7 +751,14 @@ public sealed class NotificationCircuitTests
             if (block)
             {
                 SubscribeStarted.TrySetResult();
-                ReleaseSubscribe.Task.GetAwaiter().GetResult();
+                try
+                {
+                    ReleaseSubscribe.Task.WaitAsync(Bounded).GetAwaiter().GetResult();
+                }
+                finally
+                {
+                    ReleaseSubscribe.TrySetResult();
+                }
             }
 
             return new Entry(this, userId);
@@ -721,7 +780,14 @@ public sealed class NotificationCircuitTests
                 if (block)
                 {
                     owner.UnsubscribeStarted.TrySetResult();
-                    owner.ReleaseUnsubscribe.Task.GetAwaiter().GetResult();
+                    try
+                    {
+                        owner.ReleaseUnsubscribe.Task.WaitAsync(Bounded).GetAwaiter().GetResult();
+                    }
+                    finally
+                    {
+                        owner.ReleaseUnsubscribe.TrySetResult();
+                    }
                 }
             }
         }

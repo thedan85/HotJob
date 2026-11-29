@@ -5,13 +5,36 @@ namespace hotjob.Services.Authentication;
 
 public sealed class AuthSession
 {
-    public AuthTokens? Tokens { get; private set; }
+    private readonly object gate = new();
+    private AuthTokens? tokens;
+
+    public AuthTokens? Tokens
+    {
+        get { lock (gate) return tokens; }
+    }
 
     public bool IsAuthenticated => Tokens is not null;
 
-    public void SetTokens(AuthTokens tokens) => Tokens = tokens;
+    public void SetTokens(AuthTokens value)
+    {
+        lock (gate) tokens = value;
+    }
 
-    public void Clear() => Tokens = null;
+    public void Clear()
+    {
+        lock (gate) tokens = null;
+    }
+
+    // Check and clear share one critical section so a sign-in cannot land between them.
+    internal bool TryClearIfUser(string userId)
+    {
+        lock (gate)
+        {
+            if (!string.Equals(tokens?.UserId, userId, StringComparison.Ordinal)) return false;
+            tokens = null;
+            return true;
+        }
+    }
 }
 
 public sealed class HotJobAuthStateProvider(AuthSession session) : AuthenticationStateProvider
@@ -31,6 +54,17 @@ public sealed class HotJobAuthStateProvider(AuthSession session) : Authenticatio
     {
         session.Clear();
         NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+    }
+
+    /// <summary>
+    /// Clears the session only while it still belongs to <paramref name="userId"/>, so a
+    /// late notification refresh cannot sign out a newer identity.
+    /// </summary>
+    public bool TrySignOutUser(string userId)
+    {
+        if (!session.TryClearIfUser(userId)) return false;
+        NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        return true;
     }
 
     public void RefreshIdentity(string? displayName, string email)

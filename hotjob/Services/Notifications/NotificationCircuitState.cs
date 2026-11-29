@@ -224,6 +224,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             return;
         }
 
+        bool unauthorized = false;
         try
         {
             var result = await gate.RunAsync(
@@ -238,14 +239,7 @@ public sealed class NotificationCircuitState : IAsyncDisposable
                 }
                 else if (result.ErrorType == ServiceErrorType.Unauthorized)
                 {
-                    unreadCount = 0;
-                    isStale = false;
-                    userId = null;
-                    generation++;
-                    // Sign-out effects are part of the validated transition. A newer
-                    // identity cannot sign in until this section releases the lock.
-                    DisposeSubscription();
-                    authStateProvider.SignOut();
+                    unauthorized = true;
                 }
                 else
                 {
@@ -264,6 +258,22 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             lock (sync)
             {
                 if (!disposed && readGeneration == generation) isStale = true;
+            }
+        }
+
+        if (unauthorized)
+        {
+            // The auth provider owns its tokens. Conditional clear happens there, outside
+            // the state lock, so a newer sign-in cannot be erased by this older result.
+            var cleared = authStateProvider.TrySignOutUser(readUser);
+            lock (sync)
+            {
+                if (disposed || readGeneration != generation || !cleared) return;
+                unreadCount = 0;
+                isStale = false;
+                userId = null;
+                generation++;
+                DisposeSubscription();
             }
         }
 
@@ -396,27 +406,24 @@ public sealed class NotificationCircuitState : IAsyncDisposable
 
     private void RaiseChanged()
     {
-        Action[] handlers;
+        // One critical section covers the whole dispatch: disposal cannot start a new
+        // callback and cannot interleave between handlers. Monitor reentrancy still lets
+        // a handler dispose the state itself and stop the remaining handlers.
         lock (sync)
         {
-            if (disposed) return;
-            handlers = Changed?.GetInvocationList().Cast<Action>().ToArray() ?? [];
-        }
-
-        foreach (var handler in handlers)
-        {
-            lock (sync)
+            var handlers = Changed?.GetInvocationList();
+            if (handlers is null) return;
+            foreach (var handler in handlers)
             {
                 if (disposed) return;
-            }
-
-            try
-            {
-                handler();
-            }
-            catch (Exception exception)
-            {
-                Log(exception, "Notification change callback failed.");
+                try
+                {
+                    ((Action)handler)();
+                }
+                catch (Exception exception)
+                {
+                    Log(exception, "Notification change callback failed.");
+                }
             }
         }
     }
