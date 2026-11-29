@@ -268,6 +268,97 @@ public sealed class CompanyDecisionNotificationTests
     }
 
     [Fact]
+    public async Task CompetingSuspensionBetweenApprovalSnapshotAndCas_YieldsConflict()
+    {
+        var setup = await RaceSetupAsync(CompanyStatus.Pending, true, null, false);
+        await using var seedFx = setup.SeedFx;
+        await using var fx = setup.Fx;
+
+        var result = await setup.Service.ApproveAsync(setup.CompanyId, setup.AdminId);
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(1, setup.Race.ExternalWrites);
+        var stored = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == setup.CompanyId);
+        Assert.Equal(CompanyStatus.Pending, stored.Status);
+        Assert.False(stored.IsActive);
+        Assert.Empty(fx.Db.AdminAuditLogs.AsNoTracking());
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(setup.Push.UserIds);
+    }
+
+    [Theory]
+    [InlineData("reject", CompanyStatus.Pending, true, null, false)]
+    [InlineData("deactivate", CompanyStatus.Approved, true, CompanyStatus.Rejected, null)]
+    [InlineData("reactivate", CompanyStatus.Approved, false, CompanyStatus.Rejected, null)]
+    public async Task OtherDecisions_GuardBothStatusAndActivity(
+        string decision,
+        CompanyStatus startStatus,
+        bool startActive,
+        CompanyStatus? racingStatus,
+        bool? racingActive)
+    {
+        var setup = await RaceSetupAsync(startStatus, startActive, racingStatus, racingActive);
+        await using var seedFx = setup.SeedFx;
+        await using var fx = setup.Fx;
+
+        var result = decision switch
+        {
+            "reject" => await setup.Service.RejectAsync(setup.CompanyId, setup.AdminId, "Late"),
+            "deactivate" => await setup.Service.DeactivateAsync(setup.CompanyId, setup.AdminId),
+            "reactivate" => await setup.Service.ReactivateAsync(setup.CompanyId, setup.AdminId),
+            _ => throw new InvalidOperationException()
+        };
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(1, setup.Race.ExternalWrites);
+        var stored = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == setup.CompanyId);
+        Assert.Equal(racingStatus ?? startStatus, stored.Status);
+        Assert.Equal(racingActive ?? startActive, stored.IsActive);
+        Assert.Empty(fx.Db.AdminAuditLogs.AsNoTracking());
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(setup.Push.UserIds);
+    }
+
+    [Fact]
+    public async Task PretrackedModifiedTarget_CannotOverwriteGuardedApproval()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var admin = await SignInAsync(fx);
+        var company = await SeedCompanyAsync(fx);
+        var recipient = await SeedMemberAsync(fx, company.Id, "owner", isOwner: true);
+        var preTracked = Assert.Single(await fx.Db.CompanyProfiles
+            .Where(c => c.Id == company.Id)
+            .ToListAsync());
+        preTracked.Status = CompanyStatus.Rejected;
+        Assert.Equal(EntityState.Modified, fx.Db.Entry(preTracked).State);
+
+        var push = new RecordingBroadcaster();
+        var service = Service(fx, new FakeTimeProvider(Clock), push);
+
+        var approved = await service.ApproveAsync(company.Id, admin);
+
+        Assert.True(approved.Success, string.Join("; ", approved.Errors));
+        var stored = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        Assert.Equal(CompanyStatus.Approved, stored.Status);
+        Assert.True(stored.IsActive);
+        Assert.Equal(CompanyStatus.Approved, preTracked.Status);
+        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(NotificationKinds.CompanyApproved, note.Kind);
+        Assert.Equal(recipient, note.UserId);
+        Assert.Equal(AuditActions.CompanyApprove,
+            Assert.Single(fx.Db.AdminAuditLogs.AsNoTracking()).Action);
+        Assert.Equal(new[] { recipient }, push.UserIds);
+
+        // Same context, no test-side detach: the follow-up must read the committed state.
+        var followUp = await service.DeactivateAsync(company.Id, admin);
+
+        Assert.True(followUp.Success, string.Join("; ", followUp.Errors));
+        Assert.False((await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).IsActive);
+        Assert.Equal(2, await fx.Db.Notifications.AsNoTracking().CountAsync());
+        Assert.Equal(new[] { recipient, recipient }, push.UserIds);
+    }
+
+    [Fact]
     public async Task AuditFailure_RollsBackCompanyAndMessages()
     {
         var connectionString = NamedConnection();
@@ -320,6 +411,44 @@ public sealed class CompanyDecisionNotificationTests
         Assert.Equal(owner, note.UserId);
     }
 
+    private static async Task<(
+        TestFixture SeedFx,
+        TestFixture Fx,
+        int CompanyId,
+        string AdminId,
+        string Recipient,
+        WriteAfterCompanySelectionInterceptor Race,
+        CompanyAdminService Service,
+        RecordingBroadcaster Push)> RaceSetupAsync(
+        CompanyStatus status,
+        bool isActive,
+        CompanyStatus? racingStatus,
+        bool? racingIsActive)
+    {
+        var connectionString = NamedConnection();
+        var seedFx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        await SignInAsync(seedFx);
+        var company = await SeedCompanyAsync(seedFx, status: status, isActive: isActive);
+        var recipient = await SeedMemberAsync(seedFx, company.Id, "owner", isOwner: true);
+        Detach(seedFx);
+
+        var race = new WriteAfterCompanySelectionInterceptor(connectionString)
+        {
+            CompanyId = company.Id,
+            Status = racingStatus,
+            IsActive = racingIsActive
+        };
+        var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var admin = await SignInAsync(fx);
+        var push = new RecordingBroadcaster();
+        var service = Service(fx, new FakeTimeProvider(Clock), push);
+        race.Arm();
+
+        return (seedFx, fx, company.Id, admin, recipient, race, service, push);
+    }
+
     /// <summary>
     /// Fires once as the service opens its write transaction: after snapshot but
     /// before the guarded company write. Uses a separate connection over the
@@ -330,7 +459,8 @@ public sealed class CompanyDecisionNotificationTests
         private int armed;
 
         public int CompanyId { get; init; }
-        public CompanyStatus Status { get; init; }
+        public CompanyStatus? Status { get; init; }
+        public bool? IsActive { get; init; }
         public int ExternalWrites { get; private set; }
 
         public void Arm() => Interlocked.Exchange(ref armed, 1);
@@ -347,11 +477,19 @@ public sealed class CompanyDecisionNotificationTests
                     new DbContextOptionsBuilder<ApplicationDbContext>()
                         .UseSqlite(connectionString)
                         .Options);
-                ExternalWrites += await db.CompanyProfiles
-                    .Where(company => company.Id == CompanyId)
-                    .ExecuteUpdateAsync(
-                        setters => setters.SetProperty(company => company.Status, Status),
+                var target = db.CompanyProfiles.Where(company => company.Id == CompanyId);
+                if (Status.HasValue)
+                {
+                    ExternalWrites += await target.ExecuteUpdateAsync(
+                        setters => setters.SetProperty(company => company.Status, Status.Value),
                         cancellationToken);
+                }
+                if (IsActive.HasValue)
+                {
+                    ExternalWrites += await target.ExecuteUpdateAsync(
+                        setters => setters.SetProperty(company => company.IsActive, IsActive.Value),
+                        cancellationToken);
+                }
             }
 
             return result;

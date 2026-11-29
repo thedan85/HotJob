@@ -130,7 +130,9 @@ public sealed class CompanyAdminService(
             company,
             now,
             ct => dbContext.CompanyProfiles
-                .Where(row => row.Id == companyId && row.Status == company.Status)
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(row => row.Status, CompanyStatus.Approved)
                     .SetProperty(row => row.VerifiedAt, now)
@@ -176,7 +178,9 @@ public sealed class CompanyAdminService(
             company,
             now,
             ct => dbContext.CompanyProfiles
-                .Where(row => row.Id == companyId && row.Status == company.Status)
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(row => row.Status, CompanyStatus.Rejected)
                     .SetProperty(row => row.RejectionReason, trimmed)
@@ -219,7 +223,9 @@ public sealed class CompanyAdminService(
             company,
             now,
             ct => dbContext.CompanyProfiles
-                .Where(row => row.Id == companyId && row.IsActive == company.IsActive)
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(row => row.IsActive, false)
                     .SetProperty(row => row.DeactivatedAt, now)
@@ -260,7 +266,9 @@ public sealed class CompanyAdminService(
             company,
             now,
             ct => dbContext.CompanyProfiles
-                .Where(row => row.Id == companyId && row.IsActive == company.IsActive)
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
                 .ExecuteUpdateAsync(setters => setters
                     .SetProperty(row => row.IsActive, true)
                     .SetProperty(row => row.DeactivatedAt, (DateTime?)null)
@@ -314,6 +322,14 @@ public sealed class CompanyAdminService(
                     lostRace = true;
                     throw new DbUpdateConcurrencyException("Company changed concurrently.");
                 }
+
+                // A caller may already track this company with stale in-memory values.
+                // Refresh only that entry: otherwise the audit SaveChanges below would
+                // overwrite the guarded write. Unrelated tracked entities are untouched.
+                var trackedCompany = dbContext.ChangeTracker.Entries<CompanyProfile>()
+                    .FirstOrDefault(entry => entry.Entity.Id == original.Id);
+                if (trackedCompany is not null)
+                    await trackedCompany.ReloadAsync(cancellationToken);
 
                 foreach (var userId in recipients)
                 {
