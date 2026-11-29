@@ -566,7 +566,13 @@ public sealed class NotificationApiTests
         Assert.Equal(
             before.GetProperty("recipientCount").GetInt32(),
             after.GetProperty("recipientCount").GetInt32());
-        Assert.Equal(before.GetProperty("createdAt").GetDateTime(), after.GetProperty("createdAt").GetDateTime());
+        var beforeAt = before.GetProperty("createdAt");
+        var afterAt = after.GetProperty("createdAt");
+        Assert.Equal(beforeAt.GetString(), afterAt.GetString());
+        Assert.EndsWith("Z", beforeAt.GetString()!);
+        Assert.EndsWith("Z", afterAt.GetString()!);
+        Assert.Equal(DateTimeKind.Utc, beforeAt.GetDateTime().Kind);
+        Assert.Equal(DateTimeKind.Utc, afterAt.GetDateTime().Kind);
     }
 
     private static async Task AssertErrorArrayAsync(

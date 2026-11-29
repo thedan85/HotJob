@@ -45,6 +45,40 @@ public sealed class BroadcastTransactionTests
         Assert.True(await fx.Db.Users.AnyAsync(u => u.Id == admin.Id));
     }
 
+    [Fact]
+    public async Task SubmicrosecondClock_IsCanonicalizedAcrossFirstResultAndDirectReplay()
+    {
+        await using var fx = await BroadcastTestSupport.CreateAsync();
+        await BroadcastTestSupport.SignInAdminAsync(fx);
+        var clock = new FakeTimeProvider(
+            new DateTimeOffset(2026, 11, 30, 9, 15, 22, TimeSpan.Zero).AddTicks(1_234_567));
+        var request = BroadcastTestSupport.Request();
+        var push = new RecordingBroadcaster();
+
+        var first = await BroadcastTestSupport.Service(fx, push, clock).SendAsync(request);
+
+        var canonical = new DateTime(
+            clock.UtcNow.Ticks - clock.UtcNow.Ticks % 10, DateTimeKind.Utc);
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+        Assert.Equal(canonical, first.Data!.CreatedAt);
+        Assert.Equal(DateTimeKind.Utc, first.Data!.CreatedAt.Kind);
+
+        var submission = Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
+        var audit = Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(canonical.Ticks, submission.CreatedAt.Ticks);
+        Assert.Equal(canonical.Ticks, audit.CreatedAt.Ticks);
+        Assert.Equal(canonical.Ticks, note.CreatedAt.Ticks);
+
+        var replay = await BroadcastTestSupport.Service(fx, new RecordingBroadcaster(), clock)
+            .SendAsync(request);
+
+        Assert.True(replay.Success, string.Join("; ", replay.Errors));
+        Assert.Equal(first.Data, replay.Data);
+        Assert.Equal(canonical, replay.Data!.CreatedAt);
+        Assert.Equal(DateTimeKind.Utc, replay.Data!.CreatedAt.Kind);
+    }
+
     [Theory]
     [InlineData("title")]
     [InlineData("title-case")]

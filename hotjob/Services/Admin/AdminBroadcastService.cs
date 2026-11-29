@@ -61,7 +61,7 @@ public sealed class AdminBroadcastService(
         if (validationError is not null)
             return Validation(validationError);
 
-        var createdAt = timeProvider.GetUtcNow().UtcDateTime;
+        var createdAt = CanonicalizeUtc(timeProvider.GetUtcNow().UtcDateTime);
         var submission = new NotificationBroadcast
         {
             AdminUserId = actingAdminId,
@@ -225,8 +225,10 @@ public sealed class AdminBroadcastService(
             || !string.Equals(existing.Content, content, StringComparison.Ordinal))
             return Conflict("This RequestId was already used with a different broadcast.");
 
-        return ServiceResult<BroadcastResultDto>.Ok(
-            new BroadcastResultDto(existing.Id, existing.RecipientCount, existing.CreatedAt));
+        return ServiceResult<BroadcastResultDto>.Ok(new BroadcastResultDto(
+            existing.Id,
+            existing.RecipientCount,
+            DateTime.SpecifyKind(existing.CreatedAt, DateTimeKind.Utc)));
     }
 
     private async Task<string?> ResolveActorIdAsync()
@@ -286,6 +288,10 @@ public sealed class AdminBroadcastService(
 
         return (request.Audience, title, content, null);
     }
+
+    // datetime(6) storage cannot keep a seventh fractional digit; trim clock ticks once, in UTC.
+    private static DateTime CanonicalizeUtc(DateTime value) =>
+        new(value.Ticks - value.Ticks % 10, DateTimeKind.Utc);
 
     // Only the claim's own unique index counts as a replay; other storage errors must roll back.
     private static bool IsClaimConflict(DbUpdateException exception) =>
