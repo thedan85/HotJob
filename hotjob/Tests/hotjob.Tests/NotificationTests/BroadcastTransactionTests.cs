@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Reflection;
 using hotjob.DTOs.Notifications;
 using hotjob.Data;
 using hotjob.Models;
@@ -11,6 +12,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using MySqlConnector;
 
 namespace hotjob.Tests.NotificationTests;
 
@@ -384,6 +386,159 @@ public sealed class BroadcastTransactionTests
         Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
         Assert.Empty(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
         Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task ClaimSave_LockWaitInsidePomeloTransientWrapper_ReturnsSameKeyConflict()
+    {
+        var storage = MySqlError(
+            MySqlErrorCode.LockWaitTimeout, "Lock wait timeout exceeded; try restarting transaction");
+        var claimFailure = new InvalidOperationException(
+            "An exception has been raised that is likely due to a transient failure. " +
+            "Consider enabling transient error resiliency by adding 'EnableRetryOnFailure()' to the 'UseMySql' call.",
+            new DbUpdateException(
+                "An error occurred while saving the entity changes. See the inner exception for details.", storage));
+        var thrower = new ThrowOnClaimInterceptor(claimFailure);
+        await using var fx = await BroadcastTestSupport.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(thrower)));
+        await BroadcastTestSupport.SignInAdminAsync(fx);
+        var push = new RecordingBroadcaster();
+        thrower.Arm();
+
+        var result = await BroadcastTestSupport.Service(fx, push).SendAsync(BroadcastTestSupport.Request());
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        var errors = string.Join(" ", result.Errors);
+        Assert.Contains("in flight", errors, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("same RequestId", errors, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(push.UserIds);
+        await BroadcastTestSupport.AssertNoBroadcastRowsAsync(fx);
+    }
+
+    [Fact]
+    public async Task ClaimSave_ClientCommandTimeout_ReturnsSameKeyConflict()
+    {
+        var interrupted = MySqlError(MySqlErrorCode.QueryInterrupted, "Query execution was interrupted");
+        var timeout = MySqlError(
+            MySqlErrorCode.CommandTimeoutExpired,
+            "The Command Timeout expired before the operation completed.",
+            interrupted);
+        var claimFailure = new DbUpdateException(
+            "An error occurred while saving the entity changes. See the inner exception for details.", timeout);
+        var thrower = new ThrowOnClaimInterceptor(claimFailure);
+        await using var fx = await BroadcastTestSupport.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(thrower)));
+        await BroadcastTestSupport.SignInAdminAsync(fx);
+        var push = new RecordingBroadcaster();
+        thrower.Arm();
+
+        var result = await BroadcastTestSupport.Service(fx, push).SendAsync(BroadcastTestSupport.Request());
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        var errors = string.Join(" ", result.Errors);
+        Assert.Contains("in flight", errors, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("same RequestId", errors, StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(push.UserIds);
+        await BroadcastTestSupport.AssertNoBroadcastRowsAsync(fx);
+    }
+
+    [Fact]
+    public async Task ClaimSave_UnrelatedInterruptedQuery_PropagatesWithoutConflict()
+    {
+        var interrupted = MySqlError(MySqlErrorCode.QueryInterrupted, "Query execution was interrupted");
+        var claimFailure = new DbUpdateException(
+            "An error occurred while saving the entity changes. See the inner exception for details.", interrupted);
+        var thrower = new ThrowOnClaimInterceptor(claimFailure);
+        await using var fx = await BroadcastTestSupport.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(thrower)));
+        await BroadcastTestSupport.SignInAdminAsync(fx);
+        var push = new RecordingBroadcaster();
+        thrower.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            BroadcastTestSupport.Service(fx, push).SendAsync(BroadcastTestSupport.Request()));
+
+        Assert.Empty(push.UserIds);
+        await BroadcastTestSupport.AssertNoBroadcastRowsAsync(fx);
+    }
+
+    [Fact]
+    public async Task ClaimSave_CallerCancellation_PropagatesWithoutConflictOrReplay()
+    {
+        using var cancel = new CancellationTokenSource();
+        var thrower = new CancelOnClaimInterceptor(cancel);
+        await using var fx = await BroadcastTestSupport.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(thrower)));
+        await BroadcastTestSupport.SignInAdminAsync(fx);
+        var push = new RecordingBroadcaster();
+        thrower.Arm();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            BroadcastTestSupport.Service(fx, push).SendAsync(BroadcastTestSupport.Request(), cancel.Token));
+
+        Assert.Empty(push.UserIds);
+        await BroadcastTestSupport.AssertNoBroadcastRowsAsync(fx);
+    }
+
+    // MySqlConnector keeps its MySqlException constructors internal; build the real provider type
+    // with reflection so tests exercise exact error codes rather than message text.
+    private static MySqlException MySqlError(MySqlErrorCode code, string message, Exception? inner = null)
+    {
+        var types = inner is null
+            ? new[] { typeof(MySqlErrorCode), typeof(string) }
+            : new[] { typeof(MySqlErrorCode), typeof(string), typeof(Exception) };
+        var constructor = typeof(MySqlException).GetConstructor(
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+            binder: null,
+            types: types,
+            modifiers: null) ?? throw new InvalidOperationException("MySqlException constructor unavailable");
+        var arguments = inner is null ? new object[] { code, message } : new object[] { code, message, inner };
+        return (MySqlException)constructor.Invoke(arguments);
+    }
+
+    private sealed class ThrowOnClaimInterceptor(Exception failure) : SaveChangesInterceptor
+    {
+        private int armed;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) == 1
+                && eventData.Context!.ChangeTracker.Entries<NotificationBroadcast>()
+                    .Any(entry => entry.State == EntityState.Added)
+                && Interlocked.CompareExchange(ref armed, 0, 1) == 1)
+                throw failure;
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CancelOnClaimInterceptor(CancellationTokenSource cancel) : SaveChangesInterceptor
+    {
+        private int armed;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) == 1
+                && eventData.Context!.ChangeTracker.Entries<NotificationBroadcast>()
+                    .Any(entry => entry.State == EntityState.Added)
+                && Interlocked.CompareExchange(ref armed, 0, 1) == 1)
+            {
+                cancel.Cancel();
+                throw new OperationCanceledException(cancel.Token);
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class RunOnceOnTransactionStartInterceptor(Func<Task> action) : DbTransactionInterceptor

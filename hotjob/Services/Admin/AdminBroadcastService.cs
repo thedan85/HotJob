@@ -96,7 +96,7 @@ public sealed class AdminBroadcastService(
             {
                 collision = true;
             }
-            catch (DbUpdateException exception) when (IsClaimContention(exception))
+            catch (Exception exception) when (IsClaimContention(exception))
             {
                 contention = true;
             }
@@ -301,14 +301,28 @@ public sealed class AdminBroadcastService(
                 "UNIQUE constraint failed: NotificationBroadcasts.AdminUserId",
                 StringComparison.OrdinalIgnoreCase);
 
-    // Claim-stage contention only: SQLite shared-cache/file locks or MySQL lock wait/deadlock.
-    // Uses DbException so no test-only provider becomes a production dependency.
+    // Claim-stage contention only. Pomelo can wrap the DbUpdateException in a transient-failure
+    // InvalidOperationException, and a client timeout nests MySqlException codes, so inspect the
+    // whole chain. QueryInterrupted alone is excluded: caller cancellation and unrelated query
+    // aborts must keep their original outcome. DbException keeps SQLite test-only, not a dependency.
     private static bool IsClaimContention(Exception exception)
     {
-        var storage = exception is DbUpdateException update ? update.InnerException : exception;
-        return storage is MySqlException
-                   { ErrorCode: MySqlErrorCode.LockWaitTimeout or MySqlErrorCode.LockDeadlock }
-               || storage is DbException databaseException && IsSqliteLockMessage(databaseException.Message);
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is MySqlException mySql)
+            {
+                if (mySql.ErrorCode is MySqlErrorCode.LockWaitTimeout
+                    or MySqlErrorCode.LockDeadlock
+                    or MySqlErrorCode.CommandTimeoutExpired)
+                    return true;
+                continue;
+            }
+
+            if (current is DbException databaseException && IsSqliteLockMessage(databaseException.Message))
+                return true;
+        }
+
+        return false;
     }
 
     // SQLite BUSY/LOCKED result codes surface as SQLite Error 5/6 with these messages.
