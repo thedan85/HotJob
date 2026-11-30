@@ -295,7 +295,7 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 | 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. No browser producer run. |
 | 5 Broadcast security/audiences | Suite: `AdminBroadcastTests.Send_RequiresActiveDatabaseAdmin`, `Audiences_AreDatabaseRoleSnapshots`, `EmptyRoleAudience_IsValidationWithNoSideEffects`, `RecipientLimit_IsAtomic`; browser: pending/rejected received broadcasts, disabled excluded, one copy for dual role. |
 | 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
-| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect NOT VERIFIED. |
+| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery, reconnect backoff limits and provider gates remain NOT RUN. |
 | 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
 | 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. **MySQL portion NOT RUN** (section 3). |
 | 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Production startup/JWT and real DB NOT RUN. |
@@ -332,10 +332,16 @@ Refinement base: `fa3e7405b24166268b7110e41a3aa2d7b2564e75`.
 | --- | --- | --- | --- |
 | Narrow inbox widened by long unbreakable titles and the `Mark read` button | Candidate/employer/admin at 320 px | shell 288 px, implicit grid track 404.8 px, document 421 px before; track 288 px, document 320 px after | Fixed with page-scoped grid minimums, wrapping and an action-row wrap |
 | MyApplications long job title, interview link/notes and message rail spilled at 320 px | Candidate at 320 px | document 490 px before; 320 px after; rail internal overflow removed | Fixed with scoped wrapping plus `minmax(0, 1fr)` at <=1024 px |
-| Admin composer summaries expanded to 7738 px with a 180-char title and 840-char content | Admin at any width | `.ab-summary` width 7738 px before; 241 px at 320 px after | Fixed with one `.ab-summary dd` wrapping rule |
+| Admin composer summaries expanded with a 180-char title and 840-char content | Admin at any width | First confirmation probe: `.ab-summary` element width 7738 px; later Unknown/Committed probes: document `scrollWidth` 7795 px. Different metrics from separate probe runs; 241 px summary width at 320 px after | Fixed with one `.ab-summary dd` wrapping rule |
 | Every `Mark read` button had the same accessible name; unread state was visual-only | Screen-reader users | ARIA tree showed identical `"Mark read"` names and no unread text in the inbox | Fixed with `aria-label="Mark read: <title>"` and visually-hidden `(unread)`; two renderer tests added |
 | Navbar inbox link, focus order, composer announcements and disabled/new-intent states | All roles | One inbox link; solid focus outline on every Tab stop; `role=status`/`role=alert` present; send disabled while warned | No change: verified correct |
 | Doc claimed `window.Blazor` was absent | Future readers/testers | Isolated-world `eval` cannot see page globals; main-world `eval` found `Blazor` and `_internal.forceCloseConnection` | Corrected in section 5.7 and below |
+
+Composer probe values are intentionally not merged: `7738 px` was the `.ab-summary`
+**element** width in the first Confirmation probe, and `7795 px` was the document
+`scrollWidth` in later Unknown/Committed probes of the same unwrapped state. They are
+different measurements from separate runs, not conflicting values of one metric.
+Section 8.3 and the follow-up report keep each value attached to its probe.
 
 ### 8.2 Commands and counts (post-refinement)
 
@@ -368,15 +374,25 @@ product service registrations (`ICandidateService`, `IApplicationService`) and o
 harness-only and are not product or production `Program.cs` changes.
 
 Measured with `browse.eval` in the main world after the final rebuild/hash match.
-`scrollWidth` equals `innerWidth` (allow the 15 px classic scrollbar for `clientWidth`) and
-zero elements extend past the viewport at every checked width.
+The pass criterion is **no content overflow inside the viewport**, not a strict root
+`scrollWidth <= clientWidth`. At 320 px the baseline shell has `min-width: 320` while
+`document.documentElement.clientWidth = 305` (classic scrollbar), so root `scrollWidth`
+stays 320 even with no overflowing content. The meaningful check is that no
+`.notifications-page` descendant has a right edge beyond `clientWidth + 1` (306 px);
+controller independently measured inner 320, root client 305, root scroll 320,
+`.notifications-page` track 288, and no main descendant right > 306. At wider widths
+`scrollWidth == clientWidth` (753 / 1009 / 1425), so the simpler equality holds there.
 
-| Viewport | Inbox before/after (document px) | MyApplications before/after | Composer before/after |
-| --- | --- | --- | --- |
-| 320 | 421 -> 320 | 490 -> 320 | 7795 -> 320 |
-| 768 | 753 -> 753 | 753 -> 753 | 753 -> 753 |
-| 1024 | 1009 -> 1009 | 1009 -> 1009 | 1009 -> 1009 |
-| 1440 | 1425 -> 1425 | 1425 -> 1425 | 1425 -> 1425 |
+| Viewport | Inbox before/after (document `scrollWidth`) | MyApplications before/after | Composer before/after (document `scrollWidth`) | Post-fix content check |
+| --- | --- | --- | --- | --- |
+| 320 | 421 -> 320 | 490 -> 320 | 7795 -> 320 | no main descendant right > 306; shell min-width 320 remains |
+| 768 | 753 -> 753 | 753 -> 753 | 753 -> 753 | `scrollWidth == clientWidth` |
+| 1024 | 1009 -> 1009 | 1009 -> 1009 | 1009 -> 1009 | `scrollWidth == clientWidth` |
+| 1440 | 1425 -> 1425 | 1425 -> 1425 | 1425 -> 1425 | `scrollWidth == clientWidth` |
+
+Root `scrollWidth` is used only as the before/after delta indicator. It is not claimed
+to be `<= clientWidth` at 320 px, and `scrollWidth == innerWidth` there reflects the
+baseline shell minimum rather than proof of absence of overflow.
 
 Screenshots (ignored temp folder, `C:/Users/phat/AppData/Local/Temp/opencode/`):
 `postui-before-320.png`, `postui-before-768.png`, `postui-before-1024.png`,
@@ -418,3 +434,14 @@ MySQL migration/concurrency/JWT gates and production startup remain **NOT RUN** 
 Real network outage and browser reconnect attempt limits remain unverified. The disabled
 identity inbox, 10,000-recipient boundary and transient DB failure were not exercised in the
 browser. Long layout stress used synthetic unbroken tokens; normal product text is shorter.
+
+### 8.6 Reviewer follow-up (docs only)
+
+A separate reviewer approved the UI but flagged the stale group-7 phrase "Browser reconnect
+NOT VERIFIED" in section 6, the `7738` vs `7795` composer values, and the `scrollWidth ==
+innerWidth` pass criterion. All three are corrected above without new builds, browser runs,
+product edits or process changes. Bounded simulated reconnect is verified; real network,
+backoff and provider gates stay **NOT RUN**. The `7738`/`7795` values remain separate probe
+measurements, and the 320 px pass check is descendant right <= `clientWidth + 1`, not root
+`scrollWidth <= clientWidth`. Details are in the ignored follow-up report
+`.superpowers/sdd/2026-11-28-realtime-notifications/post-task-ui-docs-followup.md`.
