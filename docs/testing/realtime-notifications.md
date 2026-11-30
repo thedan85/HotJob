@@ -624,3 +624,39 @@ NOT RUN records.
 - **Strict real MySQL outcomes.** Both `in-flight` and `in-flight-client-timeout` modes on the approved `hotjob_notification_verify` target returned Conflict with the exact same-RequestId retry instruction, no escaped exception, no push, no audit/recipient rows, an uncommitted claim visible only on the locker connection, and safe original-key replay with no duplicate or partial write. Controller logs: `controller-verification/mysql-contention-in-flight-fixed.log` and `controller-verification/mysql-contention-in-flight-client-timeout-fixed.log`; worker and original failure logs remain preserved. Original database fingerprint unchanged (33 tables, 75 users, 0 notifications, 19 migrations); target retains 21 migrations.
 - **Hash provenance.** Controller product, test-output product and harness-copy product SHA256 all `CC9EB23C584E0C2C82108C48F27FF016ABBAF851D25549DD0EDF1B3F95D5AD94` from its fresh restored-source build and probes. The earlier worker `01A6307B...` was the pre-controller artifact for the same source; each is labeled by provenance, not merged into one current inventory. Evidence: `.superpowers/sdd/2026-11-28-realtime-notifications/mysql-contention-controller-review.md` and `mysql-contention-fix-report.md`.
 - **Still unwaived.** Real-network recovery/backoff and the remaining production role/state/producer browser permutations remain unverified; Task 15 Step 4 stays partial and no blanket acceptance is claimed. The bounded published-app reconnect in 4,558 ms is proven but is not real-network or backoff proof.
+
+## 12. Remaining production browser acceptance (2026-11-30, BASE b44b108 / source 30e5834)
+
+Detailed checklist, actions, rows, screenshots, fixture ownership and process cleanup are in
+`.superpowers/sdd/2026-11-28-realtime-notifications/task-15-remaining-browser-report.md`.
+This phase did not repeat completed migration/race/basic-login/cross-tab/reconnect/full-suite work.
+
+- **Approved target, one host at a time.** Current source was locally published into an owned
+  ignored output (DLL SHA256 `E0F4F59FD44B859D909C81178BA30FE747862CEE7540E3A2FEB5F857949DCE39`),
+  superseding the older published artifact. One published-app process served all five runtime
+  assets HTTP 200 before each login with both `NotificationVerification` environments, target-only
+  connection, synthetic JWT/Seed and external integrations disabled. Second host used a target-only
+  `DefaultCommandTimeout=3` for bounded lock probes; no server-global timeout change. Original
+  `hotjob` fingerprint stayed 33 tables / 75 users / 0 notifications / 19 migrations; target retains
+  21 migrations. Both hosts and all owned tabs were closed; port 5099 free.
+- **Named checks PASS.** Employer-only pending, rejected/inactive membership with active user, and
+  dual-role accounts each reached their own inbox through real form login; one distinct nav link,
+  own read access and no JobAlert item or foreign row. All/Candidate/Employer broadcasts matched DB
+  role snapshots (157/45/89), with one dual-role copy and pending/rejected inclusion. Real UI
+  application submit, real-JWT API status/interview create-update-cancel/manual message/company and
+  membership decisions produced event rows visible in the candidate browser. MyApplications showed
+  the full UTC interview label, round, type, location, notes and status. Disabling an owned logged-in
+  account cleared private data and redirected to sign-in; the fixture was restored. Empty inbox,
+  form and composer validation, busy Sending state, frozen unknown intent with exactly-once retry
+  after release, and stale/retryable inbox recovery all passed under bounded target-only locks.
+- **Recipient boundary PASS (last).** 9955 owned non-login users (no password hashes) in 500-row
+  batches made the Candidate audience exactly 10000; a real admin broadcast committed 10000 copies
+  with one submission and one audit. One more owned user made 10001; a new-key broadcast returned
+  409 with zero submission/recipient/audit writes. Only that extra owned row was deactivated to
+  restore the 10000 audience.
+- **Product defects:** none found; no product fix attempted.
+- **Still unwaived:** real-network recovery/backoff is NOT VERIFIED; the bounded published-app
+  reconnect in 4,558 ms remains the limit proof. Lock-based busy/transient probes are synthetic
+  target-only contention, not production outages. Status/interview/company/membership/manual-message
+  producers were exercised via production REST with real JWT, not Blazor button clicks; their event
+  rows were verified in the browser. No blanket release-readiness claim.
