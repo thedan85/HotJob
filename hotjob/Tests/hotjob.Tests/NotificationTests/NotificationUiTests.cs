@@ -648,7 +648,7 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
-    public async Task HeldFirstMarkRead_KeepsItsFailureAfterLaterHoldSettingChanges()
+    public async Task HeldFirstMarkRead_KeepsItsConfiguredFailureAfterLaterSettingsChange()
     {
         await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
         var user = await SeedUserAsync(fixture, "held-read@example.test", AppRoles.Candidate);
@@ -668,9 +668,11 @@ public sealed class NotificationUiTests
         var first = inbox.MarkReadAsync(user.Id, note.Id);
         await inbox.MarkReadStarted.Task.WaitAsync(Bounded);
 
-        // A later call changing the hold setting must not change this call's outcome.
+        // Later-call hold and failure settings must not change this call's outcome.
         inbox.HoldMarkRead = false;
         inbox.HoldSecondMarkRead = true;
+        inbox.FailMarkRead = false;
+        inbox.FailSecondMarkRead = true;
         inbox.MarkReadGate!.TrySetResult();
 
         var outcome = await first.WaitAsync(Bounded);
