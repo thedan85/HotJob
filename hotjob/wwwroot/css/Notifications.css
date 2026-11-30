@@ -26,3 +26,16 @@
     margin-top: 6px;
     white-space: pre-wrap;
 }
+
+/* Long titles and button rows must not widen the narrow inbox grid. */
+.notifications-page.workspace,
+.notifications-page .review-list { grid-template-columns: minmax(0, 1fr); }
+
+.notifications-page .notification-title,
+.notifications-page .notification-content { overflow-wrap: anywhere; }
+
+.notifications-page .notification-item .workspace-section-head { flex-wrap: wrap; }
+.notifications-page .notification-item .workspace-section-head > div { min-width: 0; }
+
+/* Admin broadcast composer summaries render the same long user-entered text. */
+.ab-summary dd { overflow-wrap: anywhere; }

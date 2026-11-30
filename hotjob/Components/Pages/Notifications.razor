@@ -15,7 +15,7 @@
 
 <AuthorizeView>
     <Authorized>
-        <div class="workspace">
+        <div class="workspace notifications-page">
             <section class="workspace-header">
                 <div class="workspace-header-copy">
                     <p class="workspace-eyebrow">Your workspace</p>
@@ -85,6 +85,10 @@
                                                 <span class="notification-dot" aria-hidden="true"></span>
                                             }
                                             @note.Title
+                                            @if (!note.IsRead)
+                                            {
+                                                <span class="visually-hidden">(unread)</span>
+                                            }
                                         </p>
                                         @if (!string.IsNullOrWhiteSpace(note.Content))
                                         {
@@ -96,6 +100,7 @@
                                     {
                                         <div class="workspace-toolbar-actions">
                                             <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button"
+                                                    aria-label="Mark read: @note.Title"
                                                     disabled="@(isMarking || markingId == note.Id)"
                                                     @onclick="() => MarkReadAsync(note.Id)">
                                                 @(markingId == note.Id ? "Marking…" : "Mark read")

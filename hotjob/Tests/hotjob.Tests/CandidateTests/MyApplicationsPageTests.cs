@@ -109,6 +109,16 @@ public sealed class MyApplicationsPageTests
     }
 
     [Fact]
+    public async Task Messages_MarkReadButtonNamesItsNotification()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1, seedInbox: true);
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("aria-label=\"Mark read: Older unread\"", html);
+    }
+
+    [Fact]
     public async Task Messages_RefreshKeepsApplicationPage()
     {
         await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 25, seedInbox: true);

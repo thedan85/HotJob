@@ -335,7 +335,7 @@
                                             }
                                             @if (!note.IsRead)
                                             {
-                                                <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@(markingId == note.Id)" @onclick="() => MarkReadAsync(note.Id)">@(markingId == note.Id ? "Marking…" : "Mark read")</button>
+                                                <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" aria-label="Mark read: @note.Title" disabled="@(markingId == note.Id)" @onclick="() => MarkReadAsync(note.Id)">@(markingId == note.Id ? "Marking…" : "Mark read")</button>
                                             }
                                         </li>
                                     }

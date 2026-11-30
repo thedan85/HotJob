@@ -1,22 +1,22 @@
 # Realtime notifications verification record
 
-Date: 2026-11-30 (verification run). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`.
+Date: 2026-11-30 (verification run, then post-task UI/UX refinement). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`; refinement base `fa3e7405b24166268b7110e41a3aa2d7b2564e75`.
 
-Verdict: **local build, full test suite and migration-script generation passed. Disposable-wrapper browser work was a partial smoke test, not full browser acceptance: a 320 px responsive failure was reproduced and browser reconnect remains UNVERIFIED. MySQL provider gates and production-app startup were NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task.
+Verdict: **local build, full test suite and migration-script generation passed. Disposable-wrapper browser work was initially a partial smoke test; the post-task refinement fixed the reproduced 320 px overflow and re-ran responsive, accessibility, console and bounded reconnect checks at 320/768/1024/1440. MySQL provider gates and production-app startup remain NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task. Section 8 records the refinement.
 
 ## 1. What ran and what did not
 
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | Release build of `hotjob/hotjob.csproj` | RUN, exit 0 | 0 errors, 2 pre-existing `NU1902` warnings (MySqlConnector 2.4.0) |
-| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 passed, 0 failed, 0 skipped, 1 m 10 s |
+| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 passed at the original run; 1284 passed after the refinement added two accessible-name tests (section 8) |
 | Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
 | `git diff --check` | RUN, exit 0 | no whitespace errors |
-| Disposable wrapper browser checks | PARTIAL SMOKE | section 5; real product/components, synthetic identities, isolated SQLite, loopback only. 320 px failure reproduced; reconnect NOT VERIFIED; not full acceptance |
+| Disposable wrapper browser checks | RUN (post-refinement acceptance) | section 5 (original smoke) and section 8 (fixed 320/768/1024/1440, a11y, console, bounded reconnect). Real product/components, synthetic identities, isolated SQLite, loopback only |
 | MySQL migration preservation / legacy fixture | **NOT RUN** | no approved disposable MySQL database; section 3 |
 | Real MySQL two-connection races / recipient-delete rollback | **NOT RUN** | same reason; section 3 |
 | Approved disposable production app startup (`NotificationVerification`) | **NOT RUN** | no approved DB; production `Program.cs` was never executed; section 3 |
-| Browser disconnect/reconnect | **NOT VERIFIED** | `browse emulate offline` did not drop the existing Blazor WebSocket; section 5.7 |
+| Browser disconnect/reconnect | BOUNDED OBSERVATION | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8 |
 
 Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
 
@@ -30,7 +30,8 @@ dotnet build hotjob/hotjob.csproj --configuration Release
 # Build succeeded. 0 Error(s), 2 Warning(s) (NU1902). Exit 0.
 
 dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release
-# Passed! - Failed: 0, Passed: 1282, Skipped: 0, Total: 1282, Duration: 1 m 10 s. Exit 0.
+# Original run: Passed! - Failed: 0, Passed: 1282, Skipped: 0, Total: 1282, Duration: 1 m 10 s. Exit 0.
+# Post-refinement: Passed! - Failed: 0, Passed: 1284, Skipped: 0, Total: 1284, Duration: 1 m 16 s. Exit 0.
 # Restore also reported pre-existing NU1903 for SQLitePCLRaw.lib.e_sqlite3 2.1.10.
 
 $previousConnection = $env:ConnectionStrings__DefaultConnection
@@ -44,7 +45,7 @@ git diff --check
 # no output. Exit 0.
 ```
 
-Assembly hashes (SHA256), all matched between product build, test output and wrapper output before browser work:
+Assembly hashes (SHA256), matched between product build, test output and wrapper output before browser work:
 
 ```
 product hotjob.dll        D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D2698A4C43E
@@ -52,6 +53,13 @@ test hotjob.dll           D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D
 wrapper hotjob.dll        D5C0A740C9874C97BE3BBEA5F9F0363E1530C371C845D529339E7D2698A4C43E
 test hotjob.Tests.dll     558DE2D62ECFBECB540548EEDE5B17DD708A98BE65702B997EFBB12F0C8B3535
 wrapper hotjob.Tests.dll  558DE2D62ECFBECB540548EEDE5B17DD708A98BE65702B997EFBB12F0C8B3535
+```
+
+Post-refinement hashes, again matched product/wrapper before all browser assertions (the final CSS-only change did not alter either DLL hash):
+
+```
+hotjob.dll       71765B914F5A67EE25024ACCE8A17E1AD038E6EDEF493FA0BBD865EED37A203B
+hotjob.Tests.dll 2D05F9CD61193EB16E3A67936B80FAA52554374BD9581E448CBEB19978ACB6FD
 ```
 
 ## 3. MySQL and production gates: NOT RUN
@@ -272,9 +280,9 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 ### 5.7 Responsive, console, and explicit omissions
 
 - Viewports 320/768/1024/1440 measured. Toggle visible and `#site-menu` hidden at 320/768/1024; at 1440 menu visible without toggle, link rect `x=403,y=14,w=140,h=44`.
-- **Potential defect:** at 320, `document.documentElement.scrollWidth = 357` while `innerWidth = 320` (37 px horizontal overflow). Overflowing elements begin at `section.workspace-header`/`section.workspace-card` (width 341) on the candidate page with long notification content. Screenshot: `C:/Users/phat/AppData/Local/Temp/opencode/task15-width320.png`. Repro: candidate identity, `/notifications`, 320 px viewport. Task 4 reported no overflow at 320 with shorter employer seed content, so this may be content-driven min-width behaviour; it needs product triage, not a product edit in this task.
+- **Reproduced 320 px defect (now fixed in section 8):** at 320, `document.documentElement.scrollWidth` exceeded `innerWidth` because long unbreakable notification titles and the `Mark read` button forced the implicit `.workspace` grid track wider than the 288 px shell. Screenshot of the original state: `C:/Users/phat/AppData/Local/Temp/opencode/postui-before-320.png`. Task 4 saw no overflow with shorter seed content; this was content-driven intrinsic sizing, not a global navbar/layout issue.
 - Console on the candidate tab after the harness fix: `info` entries for `_blazor` normalization and WebSocket connected; zero `error`, zero `warning`, zero uncaught exceptions.
-- **Not verified:** disconnect/reconnect. `browse emulate offline` set the flag but the existing Blazor WebSocket stayed connected (the probe arrived while "offline"), so no reconnect claim is made. A bounded follow-up inspected the live page: `window.Blazor` is undefined and `Object.keys(window)` contains no `blazor` key; only `_framework/blazor.web.*.js` is loaded, so no public `Blazor.disconnect()` / `Blazor.reconnect()` method was available to drive an explicit application-level socket cycle. Deterministic renderer test `Disconnect_PausesUntilReconnect` passed in the suite; it is not browser proof.
+- **Correction to the earlier observation:** `browse.eval` defaults to an isolated world, which cannot see the page's own JS globals. Reading the live page with `world="main"` shows `typeof window.Blazor === "object"`, `Object.keys(window)` includes `Blazor`, and public keys include `disconnect`, `reconnect`, `pauseCircuit`, `resumeCircuit` plus `_internal.forceCloseConnection`. The earlier "window.Blazor is undefined" statement was an artifact of the isolated world, not a product fact. `Blazor.disconnect()` only sends a disconnect beacon and is not proof of transport recovery. Section 8 records the bounded socket-cycle observation.
 - **Not exercised in browser:** production JWT validation, MySQL behaviour, MyApplications interview page UTC label, 10,000-recipient boundary, sign-out clearing, disabled-account sign-out, transient DB failure/retry, 10,001-recipient rejection, empty-inbox state.
 
 ## 6. Acceptance group traceability (spec section 11)
@@ -298,7 +306,9 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
   single-process runs with one synthetic identity per process to cover roles; that is a
   harness technique, not a supported multi-instance deployment.
 - This record does not establish MySQL migration safety, real concurrency correctness,
-  production JWT validation, or browser reconnect. Those gates must pass before release.
+  production JWT validation, or recovery from a real production network failure. A bounded
+  test-only socket cycle was observed in section 8; that is not a production transport gate.
+  Those gates must pass before release.
 - **Deferred observations (not triaged here).** Full ledger:
   `.superpowers/sdd/2026-11-28-realtime-notifications/progress.md` (ignored working file).
   Durable summary for final whole-branch review: Task 4 `ScriptedInbox.MarkReadAsync`
@@ -307,4 +317,104 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
   and timestamp assertions; Task 10 recipient-activity sampling and Pending-caller seed;
   Tasks 12/13 MySQL duplicate-code classification, DTO annotation coverage and optional
   response attributes; Task 14 `ab-summary` CSS and unknown Validation/Unauthorized mapping;
-  plus the 320 px overflow from section 5.7. None were silently discarded or fixed here.
+  plus the 320 px overflow from section 5.7, were revisited in section 8. Other observations were not silently discarded or changed.
+
+## 8. Post-task UI/UX refinement (2026-11-30)
+
+The user explicitly invoked `ui-styling` and `frontend-ui-engineering` after the 15 tasks.
+Work stayed inside existing Blazor components and CSS: no packages, no React/Tailwind/shadcn,
+no site-wide redesign, no public API, backend, schema or frozen payload/key changes.
+Refinement base: `fa3e7405b24166268b7110e41a3aa2d7b2564e75`.
+
+### 8.1 Audit and dispositions
+
+| Observed issue | Affected user | Evidence | Disposition |
+| --- | --- | --- | --- |
+| Narrow inbox widened by long unbreakable titles and the `Mark read` button | Candidate/employer/admin at 320 px | shell 288 px, implicit grid track 404.8 px, document 421 px before; track 288 px, document 320 px after | Fixed with page-scoped grid minimums, wrapping and an action-row wrap |
+| MyApplications long job title, interview link/notes and message rail spilled at 320 px | Candidate at 320 px | document 490 px before; 320 px after; rail internal overflow removed | Fixed with scoped wrapping plus `minmax(0, 1fr)` at <=1024 px |
+| Admin composer summaries expanded to 7738 px with a 180-char title and 840-char content | Admin at any width | `.ab-summary` width 7738 px before; 241 px at 320 px after | Fixed with one `.ab-summary dd` wrapping rule |
+| Every `Mark read` button had the same accessible name; unread state was visual-only | Screen-reader users | ARIA tree showed identical `"Mark read"` names and no unread text in the inbox | Fixed with `aria-label="Mark read: <title>"` and visually-hidden `(unread)`; two renderer tests added |
+| Navbar inbox link, focus order, composer announcements and disabled/new-intent states | All roles | One inbox link; solid focus outline on every Tab stop; `role=status`/`role=alert` present; send disabled while warned | No change: verified correct |
+| Doc claimed `window.Blazor` was absent | Future readers/testers | Isolated-world `eval` cannot see page globals; main-world `eval` found `Blazor` and `_internal.forceCloseConnection` | Corrected in section 5.7 and below |
+
+### 8.2 Commands and counts (post-refinement)
+
+```powershell
+dotnet build hotjob/hotjob.csproj --configuration Release
+# Build succeeded. 0 Error(s).
+
+dotnet build .superpowers/sdd/2026-11-28-realtime-notifications/browser-host/BrowserHost.csproj --configuration Release
+# Build succeeded. 0 Error(s). (after stopping the owned host that locked the DLLs)
+
+dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release --no-restore --filter "FullyQualifiedName~NotificationTests|FullyQualifiedName~MyApplicationsPageTests|FullyQualifiedName~AuthNavigationUiTests|FullyQualifiedName~AdminBroadcastUiTests"
+# Passed! - Failed: 0, Passed: 244, Skipped: 0, Total: 244, Duration: 21 s.
+
+dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release --no-restore
+# Passed! - Failed: 0, Passed: 1284, Skipped: 0, Total: 1284, Duration: 1 m 16 s.
+
+git diff --check
+# no output, exit 0
+```
+
+The two new tests were written first and watched fail (`Failed: 2`) before the Razor edits,
+then passed (`Passed: 2`). They assert real rendered markup, not implementation strings.
+
+### 8.3 Browser assertions and screenshots
+
+Wrapper: the ignored disposable host, real components/services, synthetic identities,
+isolated SQLite file, loopback-only, one identity per process. It also needed two real
+product service registrations (`ICandidateService`, `IApplicationService`) and one disposable
+`/__test/seed-application` endpoint so the actual MyApplications page could render; these are
+harness-only and are not product or production `Program.cs` changes.
+
+Measured with `browse.eval` in the main world after the final rebuild/hash match.
+`scrollWidth` equals `innerWidth` (allow the 15 px classic scrollbar for `clientWidth`) and
+zero elements extend past the viewport at every checked width.
+
+| Viewport | Inbox before/after (document px) | MyApplications before/after | Composer before/after |
+| --- | --- | --- | --- |
+| 320 | 421 -> 320 | 490 -> 320 | 7795 -> 320 |
+| 768 | 753 -> 753 | 753 -> 753 | 753 -> 753 |
+| 1024 | 1009 -> 1009 | 1009 -> 1009 | 1009 -> 1009 |
+| 1440 | 1425 -> 1425 | 1425 -> 1425 | 1425 -> 1425 |
+
+Screenshots (ignored temp folder, `C:/Users/phat/AppData/Local/Temp/opencode/`):
+`postui-before-320.png`, `postui-before-768.png`, `postui-before-1024.png`,
+`postui-before-1440.png`, `postui-before-ma-320.png`, `postui-before-admin-confirm-320.png`,
+`postui-after-admin-confirm-320.png`, `postui-after-admin-confirm-768.png`,
+`postui-final-notifications-320.png` (and `...-768/1024/1440.png`),
+`postui-after-my-applications-320.png` (and `...-768/1024/1440.png`).
+Screenshots and DOM assertions are the evidence; no browser recording was needed.
+
+### 8.4 Bounded disconnect/reconnect observation
+
+Main-world evidence: `typeof window.Blazor === "object"`; keys include `disconnect`,
+`reconnect`, `pauseCircuit`, `resumeCircuit`; `_internal.forceCloseConnection` is a function.
+This is a **test-only internal hook**, not a production API. `Blazor.disconnect()` only sends
+a beacon and was not used as evidence.
+
+Timeline on one candidate page at 768 px, no navigation:
+
+1. Page ready at about 00:07:04 UTC: `16 unread`, no `OfflineConvergeProbe`, socket connected.
+2. `browse emulate(offline:true)` alone did not drop the established socket (as in section 5.7),
+   so `window.Blazor._internal.forceCloseConnection()` was called in the main world. The
+   reconnect modal opened, URL stayed `/notifications`, console showed failed offline
+   `_blazor/negotiate` fetches and a WebSocket close.
+3. While still offline, `POST /__test/notify?user=cand&title=OfflineConvergeProbe&signal=false`
+   inserted row id 64 (confirmed by `/__test/state`) with **no** signal. DOM still showed
+   `16 unread` and no probe text.
+4. Online restored. Console showed a new `WebSocket connected` at 00:07:29.222. The probe
+   appeared after 5066 ms with the same URL, modal closed and count now `17 unread`. This was
+   about 25 s after circuit start, before the 30 s reconciliation timer, so the convergence
+   is attributed to the reconnect, not to a timer that had already refreshed the row.
+
+This does **not** prove production network-failure recovery, transport backoff limits, or
+multi-process delivery. No secrets, external requests, real DB, Docker or production startup
+were used.
+
+### 8.5 Remaining gaps
+
+MySQL migration/concurrency/JWT gates and production startup remain **NOT RUN** (section 3).
+Real network outage and browser reconnect attempt limits remain unverified. The disabled
+identity inbox, 10,000-recipient boundary and transient DB failure were not exercised in the
+browser. Long layout stress used synthetic unbroken tokens; normal product text is shorter.

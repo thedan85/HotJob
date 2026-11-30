@@ -339,7 +339,7 @@
 
 @media (max-width: 1024px) {
     .ma-layout,
-    .ma-skeleton-layout { grid-template-columns: 1fr; }
+    .ma-skeleton-layout { grid-template-columns: minmax(0, 1fr); }
     .ma-rail { position: static; }
 }
 
@@ -434,3 +434,12 @@
 }
 
 .ma-interview .workspace-badge { margin-left: auto; }
+
+/* Long user-entered titles, links and notes stay inside narrow cards. */
+.ma-app-title,
+.ma-app-company,
+.ma-interview-detail,
+.ma-note strong,
+.ma-note p { overflow-wrap: anywhere; }
+
+.ma-rail .workspace-section-head { flex-wrap: wrap; }

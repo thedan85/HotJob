@@ -126,6 +126,35 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
+    public async Task MarkRead_ButtonNamesItsNotificationAndUnreadState()
+    {
+        await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
+        var user = await SeedUserAsync(fixture, "inbox-name@example.test", AppRoles.Candidate);
+        fixture.Db.Notifications.Add(new Notification
+        {
+            UserId = user.Id,
+            Title = "Older unread",
+            IsRead = false,
+            CreatedAt = SeededAt
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Fixture = fixture,
+            Roles = [AppRoles.Candidate],
+            UserId = user.Id
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(Notifications));
+        await RefreshUiAsync(ui);
+
+        var html = await ui.HtmlAsync();
+        Assert.Contains("aria-label=\"Mark read: Older unread\"", html);
+        Assert.Contains("(unread)", html);
+    }
+
+    [Fact]
     public async Task Hint_RefreshesMountedPageWithoutMarkingRead()
     {
         await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
