@@ -12,9 +12,7 @@ candidate/admin browser acceptance then passed. Bounded published-app offline pl
 real network outage/backoff limits remain unverified. Recognized in-flight MySQL
 contention is now classified as same-key Conflict and strictly verified by fix `30e5834`;
 the defect result at reviewed code `2f0e179` was initial pre-fix evidence, superseded by
-that fix. Release gaps still unwaived: real-network recovery/backoff and the remaining
-production role/state/producer browser permutations; the listed authenticated browser gate
-has passing evidence.** Historical verdict: the earlier
+that fix. Named bounded role/state/producer browser/API checks are closed in section 12; they supersede the older partial statements below. Remaining unwaived gaps: physical real-network recovery/backoff and the API-versus-button / durable-screenshot limits recorded in section 12.** Historical verdict: the earlier
 MySQL/production gates were NOT RUN before the approved continuation; this record preserves
 those historical results in sections 3 and 9. No migration touched the original database.
 Section 10 records the continuation; section 8 records the UI refinement.
@@ -33,7 +31,7 @@ Section 10 records the continuation; section 8 records the UI refinement.
 | Approved disposable production app startup (`NotificationVerification`) | RUN (2026-11-30 continuation) | one target-only `dotnet run --no-launch-profile` process, synthetic JWT/Seed env, migrations/seeding on target only; real JWT/API checks passed; section 10. Historical: NOT RUN before continuation (section 3) |
 | Browser disconnect/reconnect | BOUNDED RUN (published app) + wrapper observation | controller: established WebSocket, offline plus `_internal.forceCloseConnection()` produced "Connection disconnected", one forced DB row invisible while offline, new socket and correct count 4,558 ms after restore (section 10). Wrapper-only 5.1 s observation in sections 5.7/8. Real network/backoff NOT VERIFIED |
 | Real JWT / API against production Program | RUN (2026-11-30 continuation) | admin/candidate login 200, unauthenticated and invalid Bearer 401, personal inbox and unread-count 200, admin broadcast 200 with same-key replay; section 10 |
-| Browser against production Program | RUN for covered surfaces (2026-11-30 published-app correction) | static-asset 500 root cause proven; published local app served assets 200; real login, two-tab convergence, admin UI broadcast, UTC/encoding/focus, 0 console errors before offline emulation with expected offline resource errors during the bounded reconnect (section 10). Not a blanket pass: specific remaining role/state/producer gaps listed in section 10 |
+| Browser against production Program | RUN for covered surfaces (2026-11-30 published-app correction) | static-asset 500 root cause proven; published local app served assets 200; real login, two-tab convergence, admin UI broadcast, UTC/encoding/focus, 0 console errors before offline emulation with expected offline resource errors during the bounded reconnect (section 10). Named bounded role/state/producer checks closed in section 12; real-network/backoff still unverified |
 
 Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
 
@@ -307,15 +305,15 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 | Group | Evidence |
 | --- | --- |
 | 1 Inbox ownership/compatibility | Suite: `NotificationInboxTests.List_UsesUserOwnershipNotProfiles`, `AllOperations_RejectDisabledOrMissingUser`, `MarkAll_LaterInsertRemainsUnread`, `InboxOperations_UseFreshDisposedScopes`; `NotificationBroadcastModelTests.LegacyAlertUniquenessAndUserCascade_ArePreserved`; browser: candidate nine-row list, legacy null `Kind`, encoded payload, role-neutral single link. |
-| 2 Recruitment producers | Suite: `RecruitmentNotificationTests.Apply_NotifiesDistinctEligibleCompanyEmployers`, `DuplicateApply_DoesNotCreateMoreNotifications`, `Rollback_WritesNoNotificationAndDoesNotSignal`; `ApplicationStatusNotificationTests.EveryAllowedStatusTransition_NotifiesOnce`, `CloseJob_RejectsOnlyOpenApplicationsAtomically`. No browser producer run (wrapper seeds rows). |
+| 2 Recruitment producers | Suite: `RecruitmentNotificationTests.Apply_NotifiesDistinctEligibleCompanyEmployers`, `DuplicateApply_DoesNotCreateMoreNotifications`, `Rollback_WritesNoNotificationAndDoesNotSignal`; `ApplicationStatusNotificationTests.EveryAllowedStatusTransition_NotifiesOnce`, `CloseJob_RejectsOnlyOpenApplicationsAtomically`. Section 12: status via real JWT API with candidate browser receipt; application submit via UI. No employer Blazor button run. |
 | 3 Interview/manual messages | Suite: `InterviewNotificationTests.Schedule_ContainsDetailsAndAutoAdvancesWithOneNotification`, `RealUpdate_AdvancesRevisionAndNotifiesOnce`, `ConcurrentSameRevision_HasOneWinner`, `MaximumInterviewFields_AreStoredFullyWithBoundedNotification`; `NotificationTextTests.Interview_ContainsRequiredDetailsInUtc`; browser: full interview detail text and UTC `datetime` in the candidate inbox. |
-| 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. No browser producer run. |
+| 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. Section 12: company/membership decisions via real JWT API with target DB counts for their own recipients (pending-company owner and affected employer members); no owner/member browser view. |
 | 5 Broadcast security/audiences | Suite: `AdminBroadcastTests.Send_RequiresActiveDatabaseAdmin`, `Audiences_AreDatabaseRoleSnapshots`, `EmptyRoleAudience_IsValidationWithNoSideEffects`, `RecipientLimit_IsAtomic`; browser: pending/rejected received broadcasts, disabled excluded, one copy for dual role. |
 | 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
 | 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery and reconnect backoff limits remain NOT VERIFIED; MySQL provider gates RUN; initial pre-fix result reported the in-flight defect, superseded by `30e5834` (section 11). |
 | 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
 | 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. Historical: MySQL NOT RUN (section 3). Current: MySQL preservation and seven real two-connection harness race modes RUN on approved isolated database (section 10). |
-| 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Historical: production startup/JWT and real DB NOT RUN (section 3). Current: real production Program startup, JWT login, 401/200 route checks and admin broadcast replay RUN (section 10); authenticated production browser acceptance passed on the published app; remaining gaps in section 10. |
+| 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Historical: production startup/JWT and real DB NOT RUN (section 3). Current: real production Program startup, JWT login, 401/200 route checks and admin broadcast replay RUN (section 10); authenticated production browser acceptance passed on the published app; section 12 closed the named bounded browser/API checks; physical real-network/backoff remains unverified. |
 
 ## 7. Rollout limits
 
@@ -325,8 +323,9 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 - Historical: this record did not establish MySQL migration safety, real concurrency
   correctness, production JWT validation, or real recovery. Current: MySQL migration
   preservation, real concurrency races and production JWT validation are established in
-  section 10. Still unverified: recovery from a real production network failure and the
-  remaining production role/state/producer browser flows. The discovered in-flight
+  section 10. Still unverified: recovery from a real production network failure and exhaustive
+  retry/backoff. Named bounded role/state/producer browser/API checks are closed in section 12;
+  API-versus-button and screenshot limits are recorded there. The discovered in-flight
   contention defect received a narrow product fix and rerun recorded in the task SDD folder.
   The bounded wrapper-only socket cycle in section 8 is not a production transport gate.
 - **Deferred observations (not triaged here).** Full ledger:
@@ -450,10 +449,11 @@ were used.
 
 ### 8.5 Remaining gaps
 
-MySQL migration/concurrency/JWT gates and production startup remain **NOT RUN** (section 3).
-Real network outage and browser reconnect attempt limits remain unverified. The disabled
-identity inbox, 10,000-recipient boundary and transient DB failure were not exercised in the
-browser. Long layout stress used synthetic unbroken tokens; normal product text is shorter.
+Historical at section 8 time: MySQL migration/concurrency/JWT gates and production startup
+were NOT RUN (section 3), and the disabled identity inbox, 10,000-recipient boundary and
+transient DB failure had not been exercised in the browser. Section 12 supersedes those
+statements for the named checks. Real network outage, reconnect backoff and physical transport
+guarantees remain unverified. Long layout stress used synthetic unbroken tokens; normal product text is shorter.
 
 ### 8.6 Reviewer follow-up (docs only)
 
@@ -623,13 +623,15 @@ NOT RUN records.
 - **Fresh controller build and suite.** Controller non-incremental Release build: 0 errors, 9 unchanged warnings. Full suite `Passed: 1292, Failed: 0, Skipped: 0` in `controller-verification/controller-mysql-contention-restored.trx`. This supersedes the historical 1288 at `2f0e179`; it does not waive the release gaps below.
 - **Strict real MySQL outcomes.** Both `in-flight` and `in-flight-client-timeout` modes on the approved `hotjob_notification_verify` target returned Conflict with the exact same-RequestId retry instruction, no escaped exception, no push, no audit/recipient rows, an uncommitted claim visible only on the locker connection, and safe original-key replay with no duplicate or partial write. Controller logs: `controller-verification/mysql-contention-in-flight-fixed.log` and `controller-verification/mysql-contention-in-flight-client-timeout-fixed.log`; worker and original failure logs remain preserved. Original database fingerprint unchanged (33 tables, 75 users, 0 notifications, 19 migrations); target retains 21 migrations.
 - **Hash provenance.** Controller product, test-output product and harness-copy product SHA256 all `CC9EB23C584E0C2C82108C48F27FF016ABBAF851D25549DD0EDF1B3F95D5AD94` from its fresh restored-source build and probes. The earlier worker `01A6307B...` was the pre-controller artifact for the same source; each is labeled by provenance, not merged into one current inventory. Evidence: `.superpowers/sdd/2026-11-28-realtime-notifications/mysql-contention-controller-review.md` and `mysql-contention-fix-report.md`.
-- **Still unwaived.** Real-network recovery/backoff and the remaining production role/state/producer browser permutations remain unverified; Task 15 Step 4 stays partial and no blanket acceptance is claimed. The bounded published-app reconnect in 4,558 ms is proven but is not real-network or backoff proof.
+- **Still unwaived.** Physical real-network recovery and exhaustive retry/backoff remain unverified; those are the only transport gaps. Section 12 supersedes this section's earlier partial Task 15 Step 4 wording for the named bounded browser/API checks. Producer checks used production REST with real JWT rather than Blazor buttons where noted, some durable screenshots are contextual/cropped, and no blanket release-readiness claim is made. The bounded published-app reconnect in 4,558 ms is proven but is not real-network or backoff proof.
 
 ## 12. Remaining production browser acceptance (2026-11-30, BASE b44b108 / source 30e5834)
 
 Detailed checklist, actions, rows, screenshots, fixture ownership and process cleanup are in
 `.superpowers/sdd/2026-11-28-realtime-notifications/task-15-remaining-browser-report.md`.
 This phase did not repeat completed migration/race/basic-login/cross-tab/reconnect/full-suite work.
+
+**Supersession:** section 12 closes the named bounded role/state/producer browser/API checks that sections 1, 6, 7, 8.5 and 11 recorded as partial or NOT RUN. Those older lines remain as dated historical statements; no blanket physical-network or release guarantee is claimed. Durable screenshots are hash-copied into `.superpowers/sdd/2026-11-28-realtime-notifications/provider-acceptance/screenshots/`; originals in `C:\Users\phat\AppData\Local\Temp` were retained.
 
 - **Approved target, one host at a time.** Current source was locally published into an owned
   ignored output (DLL SHA256 `E0F4F59FD44B859D909C81178BA30FE747862CEE7540E3A2FEB5F857949DCE39`),
@@ -643,9 +645,12 @@ This phase did not repeat completed migration/race/basic-login/cross-tab/reconne
   dual-role accounts each reached their own inbox through real form login; one distinct nav link,
   own read access and no JobAlert item or foreign row. All/Candidate/Employer broadcasts matched DB
   role snapshots (157/45/89), with one dual-role copy and pending/rejected inclusion. Real UI
-  application submit, real-JWT API status/interview create-update-cancel/manual message/company and
-  membership decisions produced event rows visible in the candidate browser. MyApplications showed
-  the full UTC interview label, round, type, location, notes and status. Disabling an owned logged-in
+  application submit and real-JWT API status/interview create-update-cancel/manual message produced
+  event rows visible in the candidate browser (MyApplications). Company and membership decisions
+  notify the pending-company owner and affected employer members, not the candidate; those rows were
+  verified by target DB counts and real JWT API only, with no owner/member browser view. MyApplications
+  UTC/round/type/location/notes text was observed in browser tool output and corroborated by API dates;
+  the named screenshot is contextual/cropped, not visual proof of that date. Disabling an owned logged-in
   account cleared private data and redirected to sign-in; the fixture was restored. Empty inbox,
   form and composer validation, busy Sending state, frozen unknown intent with exactly-once retry
   after release, and stale/retryable inbox recovery all passed under bounded target-only locks.
@@ -657,6 +662,8 @@ This phase did not repeat completed migration/race/basic-login/cross-tab/reconne
 - **Product defects:** none found; no product fix attempted.
 - **Still unwaived:** real-network recovery/backoff is NOT VERIFIED; the bounded published-app
   reconnect in 4,558 ms remains the limit proof. Lock-based busy/transient probes are synthetic
-  target-only contention, not production outages. Status/interview/company/membership/manual-message
-  producers were exercised via production REST with real JWT, not Blazor button clicks; their event
-  rows were verified in the browser. No blanket release-readiness claim.
+  target-only contention, not production outages. Only application submission used a Blazor button. Status/interview/manual-message used
+  production REST with real JWT and their event rows were visible in the candidate browser.
+  Company/membership used REST plus DB counts for their own recipients (owner and members), not a
+  candidate or owner browser view. Four screenshots are contextual/cropped; UTC date proof came from
+  browser DOM tool text plus API dates, not the image alone. No blanket release-readiness claim.
