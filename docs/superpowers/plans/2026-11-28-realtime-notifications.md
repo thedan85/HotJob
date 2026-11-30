@@ -32,7 +32,7 @@
 - Never weaken/delete existing assertions, clear unrelated user work, log message payloads/secrets, or hide historical notifications with a global filter.
 - Generate only the approved additive migrations; applying them requires an explicitly approved disposable database. Never start Program.cs against a real/shared database during tests.
 - **Historical (superseded):** Approval of this plan and selection of an execution method are still required. No product work has started.
-- **Current execution status (2026-11-30):** The user authorized implementation and selected subagent-driven execution on 2026-11-29 (`progress.md`, Ruling 1). Tasks 1–14 and local Checkpoints A–D are complete with clean independent reviews; Task 15 local checks and disposable-wrapper browser evidence are recorded. MySQL/production/JWT/real-network gates remain `NOT RUN`. Evidence: `progress.md` and `docs/testing/realtime-notifications.md`.
+- **Current execution status (2026-11-30):** The user authorized implementation and selected subagent-driven execution on 2026-11-29 (`progress.md`, Ruling 1). Tasks 1–14 and local Checkpoints A–D are complete with clean independent reviews; Task 15 local checks and disposable-wrapper browser evidence are recorded. MySQL migration/races, production startup and real JWT gates are RUN on the approved isolated target (2026-11-30 continuation); authenticated production-browser and real-network gates remain blocked. Evidence: `progress.md`, `docs/testing/realtime-notifications.md` section 10 and the ignored `task-15-provider-report.md`.
 
 ## Review Focus
 
@@ -433,7 +433,7 @@ git diff --check
 
 Require exit 0 and record actual test counts. Triage new warnings separately from existing MySqlConnector/SQLitePCLRaw advisories; this feature does not silently fix or waive dependency risks.
 
-- [ ] **Step 2: Obtain an explicitly approved disposable MySQL database and verify migration preservation. NOT RUN: disposable MySQL unavailable.** If unavailable, record “not run: disposable MySQL unavailable” and do not claim release readiness. Never use the default real database. Before the first migration command, require a new empty database; never downgrade a populated database. Before both commands, verify that HOTJOB_NOTIFICATION_TEST_CONNECTION is nonempty and still identifies that approved disposable database. Supply its connection via that process environment variable without printing it:
+- [x] **Step 2: Obtain an explicitly approved disposable MySQL database and verify migration preservation. RUN 2026-11-30 on approved `hotjob_notification_verify`; historical: NOT RUN before that date.** If unavailable, record “not run: disposable MySQL unavailable” and do not claim release readiness. Never use the default real database. Before the first migration command, require a new empty database; never downgrade a populated database. Before both commands, verify that HOTJOB_NOTIFICATION_TEST_CONNECTION is nonempty and still identifies that approved disposable database. Supply its connection via that process environment variable without printing it:
 
 ```powershell
 dotnet ef database update 20261126154350_RestoreLegacyCompanyAndEmployerActivity --project hotjob/hotjob.csproj --startup-project hotjob/hotjob.csproj --connection "$env:HOTJOB_NOTIFICATION_TEST_CONNECTION"
@@ -493,8 +493,8 @@ dotnet ef database update AddNotificationBroadcasts --project hotjob/hotjob.cspr
 
 Re-run the two SELECTs in the same SQL session and compare every recorded value, then run `SELECT Revision FROM Interviews WHERE Id = @verify_interview;` and require 0. Assert legacy IDs/values/read flags survive, nullable broadcast keys coexist, duplicate non-null broadcast copies fail, JobAlert uniqueness remains, and user-delete cascade/restrictive broadcast FK behave as specified. Constraint/destructive assertions use additional fixture rows in this disposable database, not deletion of the preservation fixture or real data.
 
-- [ ] **Step 3: Verify real MySQL races with separate connections. NOT RUN: disposable MySQL unavailable.** For each case, coordinate two sessions to read the same initial status/revision before releasing writes: ATS status versus job close, owner versus admin membership decision, identical interview changes, and the same broadcast key. Also delete a selected broadcast recipient on a second connection before notification insertion and verify complete rollback, not partial delivery. Assert one guarded winner, no duplicate event/audit, no overwritten offer, and safe retry of an in-flight broadcast. A deadlock/lock-timeout may abort an attempt; it must not commit partial notifications or be mislabeled a successful replay. Record actual database error/HTTP outcomes and retry using the original broadcast key when applicable.
-- [ ] **Step 4: Start only the approved disposable app and verify browser behavior. NOT RUN: no approved disposable database.** Real-browser checks ran only against the ignored disposable wrapper; results and omissions are in `docs/testing/realtime-notifications.md`. Preserve existing environment values for restoration afterward. Set both DOTNET_ENVIRONMENT and ASPNETCORE_ENVIRONMENT to `NotificationVerification` and ConnectionStrings__DefaultConnection to the approved test connection. This deliberately avoids DevelopmentEnvironmentFile.Load, which adds `.env.local` after other sources and could override the safe connection. Supply non-production Jwt options explicitly because user secrets are not automatically loaded in this non-Development environment. Use no launch profile:
+- [x] **Step 3: Verify real MySQL races with separate connections. RUN 2026-11-30; historical: NOT RUN before that date.** For each case, coordinate two sessions to read the same initial status/revision before releasing writes: ATS status versus job close, owner versus admin membership decision, identical interview changes, and the same broadcast key. Also delete a selected broadcast recipient on a second connection before notification insertion and verify complete rollback, not partial delivery. Assert one guarded winner, no duplicate event/audit, no overwritten offer, and safe retry of an in-flight broadcast. A deadlock/lock-timeout may abort an attempt; it must not commit partial notifications or be mislabeled a successful replay. Record actual database error/HTTP outcomes and retry using the original broadcast key when applicable.
+- [ ] **Step 4: Start only the approved disposable app and verify browser behavior. PARTIAL 2026-11-30; historical: NOT RUN before that date. Startup/JWT/API RUN; authenticated browser sessions blocked by login redirect in both browser tools.** Historical wrapper-only browser results and omissions are in `docs/testing/realtime-notifications.md` sections 5 and 8; current production public-page and blocked authenticated-session evidence is in section 10. Preserve existing environment values for restoration afterward. Set both DOTNET_ENVIRONMENT and ASPNETCORE_ENVIRONMENT to `NotificationVerification` and ConnectionStrings__DefaultConnection to the approved test connection. This deliberately avoids DevelopmentEnvironmentFile.Load, which adds `.env.local` after other sources and could override the safe connection. Supply non-production Jwt options explicitly because user secrets are not automatically loaded in this non-Development environment. Use no launch profile:
 
 ```powershell
 dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099
@@ -504,15 +504,25 @@ Do not start unless the effective connection is known to be the approved disposa
 - [x] **Step 5: Record evidence and review the final branch. Evidence cross-check for all ten groups and the independent final reviews are recorded; final fix-wave Release build and full suite passed.** Cross-check all ten acceptance groups in spec section 11 against named test output or actual provider/browser observations. Mark unavailable checks honestly. Read the complete diff with review skills; fix supported defects and rerun affected/full checks before stating completion. Keep the server single-process; an unapproved multi-process deployment is not supported.
 - [x] **Step 6: Commit evidence only after checks.** `git commit -m "docs: record realtime notification verification and rollout limits"`
 
-**Task 15 verification status (2026-11-30):** Steps 1 and 6 complete. Steps 2–4 are
-`NOT RUN` because no explicitly approved disposable MySQL database or named connection
-was available; Docker daemon pipe and MySQL clients were absent. Acceptance cross-check
-and disposable-wrapper browser evidence are recorded in `docs/testing/realtime-notifications.md`;
+**Task 15 verification status (2026-11-30 continuation):** Steps 1–3 and 5–6 complete;
+Step 4 is PARTIAL. An approved isolated MySQL 8.0.44 database was created, migrated and
+preserved. Old-schema fixture preservation, both additive migrations, five real
+two-connection race scenarios, recipient-delete rollback, single-process production
+startup and real JWT/API checks passed. Authenticated browser flows against production
+could not be established: the real login form force-loaded redirect ended at
+`about:blank`/`chrome-error` in the browse relay and left the in-app browser frame
+unavailable. Real-network reconnect/backoff remains unverified, and one in-flight MySQL
+contention defect was found and reported without a product fix.
+
+**Historical status (before continuation, preserved):** Steps 2–4 were `NOT RUN` because
+no explicitly approved disposable MySQL database or named connection was available;
+Docker daemon pipe and MySQL clients were absent. Acceptance cross-check and
+disposable-wrapper browser evidence are recorded in `docs/testing/realtime-notifications.md`;
 the independent whole-branch and controller final reviews are recorded in the SDD folder.
 A bounded worker-observed reconnect was later reproduced in that wrapper using offline
 emulation plus the test-only `forceCloseConnection` hook. Real network-outage recovery,
 reconnect backoff limits, MySQL migration safety/races, production JWT validation and
-approved production startup remain unverified release blockers.
+approved production startup remained unverified release blockers at that time.
 
 ## Self-review and handoff
 

@@ -2,7 +2,17 @@
 
 Date: 2026-11-30 (verification run, post-task UI/UX refinement, then final review fixes). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`; refinement base `fa3e7405b24166268b7110e41a3aa2d7b2564e75`; final reviewed code `2f0e179f1aab65a3f83541447dfb93d15bedfa03`.
 
-Verdict: **local build, full test suite and migration-script generation passed. Disposable-wrapper browser work was initially a partial smoke test; the post-task refinement fixed the reproduced 320 px overflow and re-ran responsive, accessibility, console and bounded reconnect checks at 320/768/1024/1440. MySQL provider gates and production-app startup remain NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task. Section 8 records the refinement.
+Verdict (2026-11-30): **local build, full suite, additive migration script, approved
+isolated MySQL preservation/races, and actual single-process production startup with real JWT
+API checks all have passing evidence. Browser checks against the production app cover public
+pages only; authenticated sessions could not be established because the login form's
+force-loaded redirect ended at `about:blank`/`chrome-error` in the browser relay. Real
+network outage/reconnect remains unverified. One discovered in-flight MySQL contention
+defect is reported, not fixed. Release readiness is still blocked by the authenticated
+browser gates, real-network recovery and that defect.** Historical verdict: the earlier
+MySQL/production gates were NOT RUN before the approved continuation; this record preserves
+those historical results in sections 3 and 9. No migration touched the original database.
+Section 10 records the continuation; section 8 records the UI refinement.
 
 ## 1. What ran and what did not
 
@@ -13,10 +23,12 @@ Verdict: **local build, full test suite and migration-script generation passed. 
 | Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
 | `git diff --check` | RUN, exit 0 | no whitespace errors |
 | Disposable wrapper browser checks | RUN (post-refinement acceptance) | section 5 (original smoke) and section 8 (fixed 320/768/1024/1440, a11y, console, bounded reconnect). Real product/components, synthetic identities, isolated SQLite, loopback only |
-| MySQL migration preservation / legacy fixture | **NOT RUN** | no approved disposable MySQL database; section 3 |
-| Real MySQL two-connection races / recipient-delete rollback | **NOT RUN** | same reason; section 3 |
-| Approved disposable production app startup (`NotificationVerification`) | **NOT RUN** | no approved DB; production `Program.cs` was never executed; section 3 |
-| Browser disconnect/reconnect | BOUNDED OBSERVATION | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8 |
+| MySQL migration preservation / legacy fixture | RUN (2026-11-30 continuation) | approved isolated `hotjob_notification_verify`; exact fixture preservation, `Revision=0`, nullable/duplicate/cascade/FK checks; section 10. Historical: NOT RUN before continuation (section 3) |
+| Real MySQL two-connection races / recipient-delete rollback | RUN (2026-11-30 continuation) | five separate-connection barrier scenarios plus in-flight/replay and recipient-delete rollback; section 10. Historical: NOT RUN before continuation (section 3) |
+| Approved disposable production app startup (`NotificationVerification`) | RUN (2026-11-30 continuation) | one target-only `dotnet run --no-launch-profile` process, synthetic JWT/Seed env, migrations/seeding on target only; real JWT/API checks passed; section 10. Historical: NOT RUN before continuation (section 3) |
+| Browser disconnect/reconnect | BOUNDED OBSERVATION (wrapper only) | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8. Production-app reconnect NOT VERIFIED (section 10) |
+| Real JWT / API against production Program | RUN (2026-11-30 continuation) | admin/candidate login 200, unauthenticated and invalid Bearer 401, personal inbox and unread-count 200, admin broadcast 200 with same-key replay; section 10 |
+| Browser against production Program | PARTIAL (2026-11-30 continuation) | public pages 200 at 320 px, no authenticated circuit after real login form redirect; section 10 |
 
 Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
 
@@ -297,18 +309,20 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 | 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
 | 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery, reconnect backoff limits and provider gates remain NOT RUN. |
 | 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
-| 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. **MySQL portion NOT RUN** (section 3). |
-| 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Production startup/JWT and real DB NOT RUN. |
+| 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. Historical: MySQL NOT RUN (section 3). Current: MySQL preservation and five real two-connection race scenarios RUN on approved isolated database (section 10). |
+| 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Historical: production startup/JWT and real DB NOT RUN (section 3). Current: real production Program startup, JWT login, 401/200 route checks and admin broadcast replay RUN (section 10); authenticated production browser sessions blocked (section 10). |
 
 ## 7. Rollout limits
 
 - First release supports **one application process only**. The wrapper used sequential
   single-process runs with one synthetic identity per process to cover roles; that is a
   harness technique, not a supported multi-instance deployment.
-- This record does not establish MySQL migration safety, real concurrency correctness,
-  production JWT validation, or recovery from a real production network failure. A bounded
-  test-only socket cycle was observed in section 8; that is not a production transport gate.
-  Those gates must pass before release.
+- Historical: this record did not establish MySQL migration safety, real concurrency
+  correctness, production JWT validation, or real recovery. Current: MySQL migration
+  preservation, real concurrency races and production JWT validation are established in
+  section 10. Still unverified: recovery from a real production network failure, the
+  authenticated production browser flows, and the discovered in-flight contention defect.
+  The bounded wrapper-only socket cycle in section 8 is not a production transport gate.
 - **Deferred observations (not triaged here).** Full ledger:
   `.superpowers/sdd/2026-11-28-realtime-notifications/progress.md` (ignored working file).
   Durable summary for final whole-branch review: Task 4 `ScriptedInbox.MarkReadAsync`
@@ -489,3 +503,69 @@ blocked:** MySQL migration preservation, real two-connection races/recipient del
 production JWT validation and approved production startup are NOT RUN. Real-network
 recovery/backoff remains unverified; the simulated reconnect observation is not a
 production guarantee. Existing dependency advisories remain unchanged and are not waived.
+
+
+## 10. Approved isolated MySQL / production continuation (2026-11-30)
+
+Detailed commands, exact fixture values, race errors, hashes, process ownership and
+omissions are in the ignored report
+\`.superpowers/sdd/2026-11-28-realtime-notifications/task-15-provider-report.md\`.
+This section is the current gate headline; sections 3 and 9 stay as historical
+NOT RUN records.
+
+- **Target and safety.** The user approved only \`hotjob_notification_verify\` on the
+  running local MySQL 8.0.44 service at \`localhost:3306\`. Target was absent before
+  creation, created empty, migrated and preserved; no automatic drop. Original
+  \`hotjob\` remained fingerprint-only: 33 tables / 75 users / 0 notifications /
+  19 migrations before and after every provider step. Connection strings were parsed
+  in process (\`DbConnectionStringBuilder.set_ConnectionString()/get_Item()\`), required
+  loopback and port 3306, and were rewritten to the exact target before every write
+  or child start. Credentials never appeared in output or repository files.
+- **Migration preservation (RUN).** \`dotnet ef database update
+  20261126154350_RestoreLegacyCompanyAndEmployerActivity\` on the empty target
+  (exit 0, 19 migrations), plan SQL fixture on the old schema, then
+  \`dotnet ef database update AddNotificationBroadcasts\` (exit 0, two additive
+  migrations, 21 history rows). Exact before/after notification values, interview
+  fields and \`Revision = 0\` matched. Nullable \`BroadcastId\` keys coexisted;
+  duplicate non-null recipient copies failed with MySQL 1062; legacy JobAlert
+  uniqueness still failed with 1062; the restrictive broadcast FK failed parent
+  delete with 1451; user-delete cascade removed only an owned synthetic row.
+- **MySQL races (RUN).** Ignored scratch harness referenced the installed product
+  project with separate providers/connections and TaskCompletionSource barriers.
+  All modes exited 0: status-vs-close (offer survived, loser Conflict), owner-vs-admin
+  membership (one winner, one audit, loser Conflict), identical interview updates
+  (Revision 1, one \`InterviewUpdated\`, loser Conflict), same broadcast key
+  (one submission/audit, original result replayed even after a real recipient was
+  disabled), in-flight/replay (no partial audit/recipient writes, original-key retry
+  safe after commit), and recipient deleted after selection (MySQL FK 1452-style
+  rollback with no submission/audit/notification/push).
+- **Defect found (not fixed).** Real MySQL in-flight same-key contention is not
+  classified by \`IsClaimContention\`. Server lock-wait (1205) is wrapped by Pomelo
+  in an \`InvalidOperationException\` "transient failure" message; a client command
+  timeout surfaces as \`MySqlException\` "Command Timeout expired"/"Query execution
+  was interrupted". Both escaped as exceptions instead of the intended
+  \`Conflict("... in flight ...")\`. Persisted state stayed clean and retry after
+  commit was safe. No product change in this evidence-only task.
+- **Production startup and JWT (RUN).** One loopback process:
+  \`dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099\`
+  with both \`DOTNET_ENVIRONMENT\` and \`ASPNETCORE_ENVIRONMENT=NotificationVerification\`,
+  target-only \`ConnectionStrings__DefaultConnection\`, synthetic JWT/Seed options and
+  Google/VnPay/Email disabled. Target seeded only; original unchanged. Real JWT
+  login returned 200 for synthetic admin and candidate; unauthenticated and invalid
+  Bearer requests returned 401; personal inbox/unread-count returned 200; an admin
+  broadcast through \`/api/admin/notifications/broadcasts\` returned 200 with
+  BroadcastId 26 / 37 recipients and an identical same-key replay.
+- **Browser against production (PARTIAL).** Public home and \`/notifications\` loaded
+  200; anonymous state showed "Checking your sign-in..." and no authenticated inbox
+  link; 320 px public-home \`scrollWidth=305 <= innerWidth=320\`. Authenticated
+  browser sessions were **not** established: real login form submission invoked the
+  app's own \`hotjobAuth.login\` (API path proven separately) and then a force-loaded
+  redirect that ended at \`about:blank\`/\`chrome-error\` in the browse relay. No
+  cross-tab convergence, admin UI, offline/reconnect, UTC/full-detail, focus/busy/
+  empty/error or real backoff claim is made for the production app. All owned tabs
+  were closed; no system/firewall change or simulated-offline hook was used.
+- **Process ownership.** One target-only host left for controller spot-check:
+  listener \`hotjob.exe\` PID 20180, parent \`dotnet run\` PID 9592, launching
+  PowerShell PID 1492, shell \`sh_22b341fce001X4o1S0TWN5LShy\`. Do not restart if it
+  exits. Product DLL SHA256
+  \`BDBAF9B50D14FA0397A569FE638A57539D9E0EFFDA767FBD0A8DE9F147108AA1\`.
