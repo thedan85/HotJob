@@ -8,8 +8,9 @@ API checks all have passing evidence. Browser checks against the production app 
 pages. The earlier build-output host lacked published static web assets (HTTP 500 for
 Blazor/reconnect JS), which was the real cause of the failed login flow; a local published
 app on the same target-only environment served those assets 200, and authenticated
-candidate/admin browser acceptance then passed. Real network outage/reconnect remains
-unverified. One discovered in-flight MySQL contention defect is reported, not fixed.
+candidate/admin browser acceptance then passed. Bounded published-app offline plus forced-socket reconnect repair has controller evidence;
+real network outage/backoff limits remain unverified. One discovered in-flight MySQL
+contention defect is reported, not fixed.
 Release readiness is still blocked by real-network recovery/backoff and that defect;
 the authenticated browser gate now has passing evidence.** Historical verdict: the earlier
 MySQL/production gates were NOT RUN before the approved continuation; this record preserves
@@ -28,9 +29,9 @@ Section 10 records the continuation; section 8 records the UI refinement.
 | MySQL migration preservation / legacy fixture | RUN (2026-11-30 continuation) | approved isolated `hotjob_notification_verify`; exact fixture preservation, `Revision=0`, nullable/duplicate/cascade/FK checks; section 10. Historical: NOT RUN before continuation (section 3) |
 | Real MySQL two-connection races / recipient-delete rollback | RUN (2026-11-30 continuation) | five separate-connection barrier scenarios plus in-flight/replay and recipient-delete rollback; section 10. Historical: NOT RUN before continuation (section 3) |
 | Approved disposable production app startup (`NotificationVerification`) | RUN (2026-11-30 continuation) | one target-only `dotnet run --no-launch-profile` process, synthetic JWT/Seed env, migrations/seeding on target only; real JWT/API checks passed; section 10. Historical: NOT RUN before continuation (section 3) |
-| Browser disconnect/reconnect | BOUNDED OBSERVATION (wrapper only) | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8. On the published production app, offline emulation also did not drop the Blazor socket; production reconnect/backoff NOT VERIFIED (section 10) |
+| Browser disconnect/reconnect | BOUNDED RUN (published app) + wrapper observation | controller: established WebSocket, offline plus `_internal.forceCloseConnection()` produced "Connection disconnected", one forced DB row invisible while offline, new socket and correct count 4,558 ms after restore (section 10). Wrapper-only 5.1 s observation in sections 5.7/8. Real network/backoff NOT VERIFIED |
 | Real JWT / API against production Program | RUN (2026-11-30 continuation) | admin/candidate login 200, unauthenticated and invalid Bearer 401, personal inbox and unread-count 200, admin broadcast 200 with same-key replay; section 10 |
-| Browser against production Program | RUN (2026-11-30 published-app correction) | static-asset 500 root cause proven; published local app served assets 200; real login, two-tab convergence, admin UI broadcast, UTC/encoding/focus, 0 console errors; section 10. Real-network reconnect still NOT VERIFIED |
+| Browser against production Program | RUN for covered surfaces (2026-11-30 published-app correction) | static-asset 500 root cause proven; published local app served assets 200; real login, two-tab convergence, admin UI broadcast, UTC/encoding/focus, 0 console errors, bounded reconnect (section 10). Not a blanket pass: specific remaining role/state/producer gaps listed in section 10 |
 
 Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
 
@@ -309,7 +310,7 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 | 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. No browser producer run. |
 | 5 Broadcast security/audiences | Suite: `AdminBroadcastTests.Send_RequiresActiveDatabaseAdmin`, `Audiences_AreDatabaseRoleSnapshots`, `EmptyRoleAudience_IsValidationWithNoSideEffects`, `RecipientLimit_IsAtomic`; browser: pending/rejected received broadcasts, disabled excluded, one copy for dual role. |
 | 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
-| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery, reconnect backoff limits and provider gates remain NOT RUN. |
+| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery and reconnect backoff limits remain NOT VERIFIED; MySQL provider gates RUN with the reported in-flight defect (section 10). |
 | 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
 | 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. Historical: MySQL NOT RUN (section 3). Current: MySQL preservation and five real two-connection race scenarios RUN on approved isolated database (section 10). |
 | 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Historical: production startup/JWT and real DB NOT RUN (section 3). Current: real production Program startup, JWT login, 401/200 route checks and admin broadcast replay RUN (section 10); authenticated production browser sessions blocked (section 10). |
@@ -578,15 +579,31 @@ NOT RUN records.
   audience broadcast, showing `38 recipients notified.`; both candidate tabs received
   `UI &lt;b&gt;browser&lt;/b&gt; probe` via live signal in 357/196 ms, with escaped
   markup. Focus stayed on `Mark read: Offline repair probe` while a server-side
-  broadcast reordered the list. Console had 0 errors. Bounded `offline` emulation did
-  **not** drop the Blazor socket: the server-side probe arrived while `navigator.onLine`
-  was false, so no reconnect/backoff claim is made. All owned tabs were closed;
-  no system/firewall change or test-only socket hook was used.
+  broadcast reordered the list. Console had 0 errors. The worker's bounded `offline`
+  emulation did **not** drop the Blazor socket: the server-side probe arrived while
+  `navigator.onLine` was false, so that run alone is not a reconnect proof.
+- **Bounded published reconnect (controller, RUN).** On an established WebSocket
+  (connected 07:31:35.073Z, page age 65.7 s, modal closed, 5 unread of 6), offline
+  emulation plus the test-only `_internal.forceCloseConnection()` hook produced console
+  "Connection disconnected." at 07:32:35.471Z and `net::ERR_INTERNET_DISCONNECTED`.
+  One valid synthetic candidate row was inserted directly into the approved test database
+  without invalidation; it stayed absent while offline (5 unread of 6, modal open).
+  Online restore opened a new WebSocket at 07:32:40.512Z, modal closed, same URL, row
+  present and 6 unread of 7 after 4,558 ms, inside the new 30-second window. Evidence:
+  `controller-verification/task15-published-reconnect.json`. This is actual published-app
+  bounded reconnect repair, NOT real-network or backoff-limit proof.
+- **Coverage limits.** Covered: real form login, candidate inbox count/list/read, two-tab
+  convergence, admin form login/composer, live signal, escaped encoding, UTC timestamp,
+  focus and bounded reconnect. Remaining production gaps: pending/rejected-member and
+  dual-role inbox surfaces, employer-side producer UI flows, candidate MyApplications
+  interview UTC label, empty/busy/error state variants, disabled-account sign-out,
+  transient DB failure handling, broadcast 10,000/10,001 recipient limits, and real
+  network/backoff guarantees. All owned tabs closed; no system/firewall change or
+  product JS replacement.
 - **Process ownership.** The earlier build-output host (PIDs 20180/9592/1492) was
-  explicitly stopped after ownership checks; its shell ended. One target-only
-  published host is left for controller spot-check: listener `dotnet.exe` PID 23084,
-  command `dotnet .../provider-acceptance/published-app/hotjob.dll --urls
-  http://127.0.0.1:5099`, shell `sh_22b496ac10015Xc7PlL9T7ue0s`. Do not restart if it
-  exits. Local publish used installed dependencies and changed no product source.
-  Product DLL SHA256
+  explicitly stopped after ownership checks; its shell ended. The published host
+  (`dotnet.exe` PID 23084, shell `sh_22b496ac10015Xc7PlL9T7ue0s`) was used for the
+  controller spotcheck; its listener on 5099 is gone and the launching shell has exited.
+  No host was relaunched by this continuation. Local publish used installed dependencies
+  and changed no product source. Product DLL SHA256
   `BDBAF9B50D14FA0397A569FE638A57539D9E0EFFDA767FBD0A8DE9F147108AA1`.
