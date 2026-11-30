@@ -424,7 +424,7 @@ Existing notification-registry baseline: `dotnet test hotjob/Tests/hotjob.Tests/
 
 No blocking product-intent question remains. The user approved this specification before implementation planning began. New feature runtime, browser behavior, MySQL migration/concurrency, and the full regression suite have not been verified during this documentation task.
 
-Implementation plan: `docs/superpowers/plans/2026-11-28-realtime-notifications.md`. Hy4 Flash reviewed the plan; the main session verified the findings and corrected the plan. Product implementation is no longer gated: the user authorized work and selected subagent-driven execution; Tasks 1–14 are complete and the final fix wave is applied and locally verified. Scoped re-review and controller verification follow. Release remains gated on the NOT RUN provider/production checks.
+Implementation plan: `docs/superpowers/plans/2026-11-28-realtime-notifications.md`. Hy4 Flash reviewed the plan; the main session verified the findings and corrected the plan. Product implementation is no longer gated: the user authorized work and selected subagent-driven execution; Tasks 1–14 are complete and the final fix wave is applied and locally verified. Scoped Hy4 re-review approved final code `2f0e179`; fresh controller Release build and all 1288 tests passed, with no skipped tests. Release remains gated on the NOT RUN provider/production checks.
 
 ### Final DeepSeek review
 

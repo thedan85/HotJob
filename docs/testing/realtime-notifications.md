@@ -1,6 +1,6 @@
 # Realtime notifications verification record
 
-Date: 2026-11-30 (verification run, then post-task UI/UX refinement). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`; refinement base `fa3e7405b24166268b7110e41a3aa2d7b2564e75`.
+Date: 2026-11-30 (verification run, post-task UI/UX refinement, then final review fixes). Base commit: `8215789313c55a6e9acc28bc160d72a95225fac0`; refinement base `fa3e7405b24166268b7110e41a3aa2d7b2564e75`; final reviewed code `2f0e179f1aab65a3f83541447dfb93d15bedfa03`.
 
 Verdict: **local build, full test suite and migration-script generation passed. Disposable-wrapper browser work was initially a partial smoke test; the post-task refinement fixed the reproduced 320 px overflow and re-ran responsive, accessibility, console and bounded reconnect checks at 320/768/1024/1440. MySQL provider gates and production-app startup remain NOT RUN.** Release readiness is **blocked** until those gates run against an explicitly approved disposable MySQL database and the single-process production app. No database migration was applied to any database in this task. Section 8 records the refinement.
 
@@ -9,7 +9,7 @@ Verdict: **local build, full test suite and migration-script generation passed. 
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | Release build of `hotjob/hotjob.csproj` | RUN, exit 0 | 0 errors, 2 pre-existing `NU1902` warnings (MySqlConnector 2.4.0) |
-| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 passed at the original run; 1284 passed after the refinement added two accessible-name tests (section 8) |
+| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 originally; 1284 after UI refinement (section 8); fresh controller run on final reviewed code: 1288 passed, zero failed/skipped (section 9) |
 | Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
 | `git diff --check` | RUN, exit 0 | no whitespace errors |
 | Disposable wrapper browser checks | RUN (post-refinement acceptance) | section 5 (original smoke) and section 8 (fixed 320/768/1024/1440, a11y, console, bounded reconnect). Real product/components, synthetic identities, isolated SQLite, loopback only |
@@ -445,3 +445,47 @@ backoff and provider gates stay **NOT RUN**. The `7738`/`7795` values remain sep
 measurements, and the 320 px pass check is descendant right <= `clientWidth + 1`, not root
 `scrollWidth <= clientWidth`. Details are in the ignored follow-up report
 `.superpowers/sdd/2026-11-28-realtime-notifications/post-task-ui-docs-followup.md`.
+
+## 9. Final whole-branch review and verification
+
+Reviewed code: `2f0e179f1aab65a3f83541447dfb93d15bedfa03`. A separate Hy4 reviewer
+reviewed the complete feature range from baseline `9c68016` and found one required
+cleanup defect: a failed application submission could leave its employer notifications
+tracked for a later unrelated save. The single consolidated fix wave now detaches only
+operation-owned application, history and notification instances on every uncommitted
+exit, including cancellation. It preserves duplicate classification and unrelated Added work.
+
+Controller review also fixed a test-helper defect: a held read operation now captures
+both its gate selector and failure outcome before awaiting. Later-call flag changes
+cannot change that operation's result. Four new regression cases cover the three
+application failure/cancellation paths and the held operation.
+
+The single scoped Hy4 re-review approved the fixes with no new required findings.
+Controller independently reviewed the diff and mutation-tested both fixes: temporarily
+skipping owned-notification cleanup and moving the helper outcome read after its await
+made all four targeted cases fail their intended assertions. Both source files were
+restored from owned snapshots with exact SHA256 matches before rebuilding.
+
+Fresh controller commands on restored final source:
+
+```powershell
+dotnet build hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release --no-restore --no-incremental --nologo
+# Build succeeded. 0 errors, 9 unchanged warnings across product and tests.
+
+dotnet test hotjob/Tests/hotjob.Tests/hotjob.Tests.csproj --configuration Release --no-build --no-restore --logger "trx;LogFileName=controller-final-restored.trx" --results-directory .superpowers/sdd/2026-11-28-realtime-notifications/controller-verification
+# Passed: 1288, Failed: 0, Skipped: 0, Total: 1288. Exit 0.
+
+git diff --check 9c680167857d814ff75522ffe40e4fb317f139a3..HEAD
+# Exit 0.
+```
+
+No product UI/CSS changed in the final cleanup wave, so the preceding responsive
+browser evidence remains scoped to those unchanged surfaces; browser checks were not
+repeated after the service cleanup. Owned wrapper processes and browser tabs were
+closed, and no listeners remained on ports 5177/5178.
+
+Code review and available local verification are complete. **Release readiness remains
+blocked:** MySQL migration preservation, real two-connection races/recipient deletion,
+production JWT validation and approved production startup are NOT RUN. Real-network
+recovery/backoff remains unverified; the simulated reconnect observation is not a
+production guarantee. Existing dependency advisories remain unchanged and are not waived.
