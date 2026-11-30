@@ -9,10 +9,12 @@ pages. The earlier build-output host lacked published static web assets (HTTP 50
 Blazor/reconnect JS), which was the real cause of the failed login flow; a local published
 app on the same target-only environment served those assets 200, and authenticated
 candidate/admin browser acceptance then passed. Bounded published-app offline plus forced-socket reconnect repair has controller evidence;
-real network outage/backoff limits remain unverified. One discovered in-flight MySQL
-contention defect is reported, not fixed.
-Release readiness is still blocked by real-network recovery/backoff and that defect;
-the authenticated browser gate now has passing evidence.** Historical verdict: the earlier
+real network outage/backoff limits remain unverified. Recognized in-flight MySQL
+contention is now classified as same-key Conflict and strictly verified by fix `30e5834`;
+the defect result at reviewed code `2f0e179` was initial pre-fix evidence, superseded by
+that fix. Release gaps still unwaived: real-network recovery/backoff and the remaining
+production role/state/producer browser permutations; the listed authenticated browser gate
+has passing evidence.** Historical verdict: the earlier
 MySQL/production gates were NOT RUN before the approved continuation; this record preserves
 those historical results in sections 3 and 9. No migration touched the original database.
 Section 10 records the continuation; section 8 records the UI refinement.
@@ -22,7 +24,7 @@ Section 10 records the continuation; section 8 records the UI refinement.
 | Gate | Status | Evidence |
 | --- | --- | --- |
 | Release build of `hotjob/hotjob.csproj` | RUN, exit 0 | 0 errors, 2 pre-existing `NU1902` warnings (MySqlConnector 2.4.0) |
-| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 originally; 1284 after UI refinement (section 8); fresh controller run on final reviewed code: 1288 passed, zero failed/skipped (section 9) |
+| Full `hotjob.Tests` suite | RUN, exit 0 | 1282 originally; 1284 after UI refinement (section 8); historical controller run on final reviewed code `2f0e179`: 1288 passed, zero failed/skipped (section 9); latest fix `30e5834` and controller fresh restored-source run: 1292 passed, zero failed/skipped (section 11) |
 | Additive migration script regeneration | RUN, exit 0 | Full SQL in section 4; generated with `DesignTimeDbContextFactory` and a dummy loopback connection string, no database connection |
 | `git diff --check` | RUN, exit 0 | no whitespace errors |
 | Disposable wrapper browser checks | RUN (post-refinement acceptance) | section 5 (original smoke) and section 8 (fixed 320/768/1024/1440, a11y, console, bounded reconnect). Real product/components, synthetic identities, isolated SQLite, loopback only |
@@ -310,7 +312,7 @@ Real `Tab` press focused the `Mark read` button of `Company approved`. A live si
 | 4 Company/membership producers | Suite: `CompanyDecisionNotificationTests.*`, `MembershipNotificationTests.OwnerAndAdminDecisions_NotifyTheAffectedUser`, `ConcurrentOwnerAdminDecision_HasOneWinner`. No browser producer run. |
 | 5 Broadcast security/audiences | Suite: `AdminBroadcastTests.Send_RequiresActiveDatabaseAdmin`, `Audiences_AreDatabaseRoleSnapshots`, `EmptyRoleAudience_IsValidationWithNoSideEffects`, `RecipientLimit_IsAtomic`; browser: pending/rejected received broadcasts, disabled excluded, one copy for dual role. |
 | 6 Broadcast idempotency/atomicity | Suite: `BroadcastTransactionTests.SameKey_ReplaysOriginalResultWithoutReselecting`, `CommitAcknowledgementLost_ResolvesBySameKey`, `PostCommitPushFailure_DoesNotRollback`, `RecipientForeignKeyFailure_RollsBackEverything`; browser: unknown → same-key retry → `6 recipients notified.` with `broadcasts: 1`; busy `Sending…` lock. |
-| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery and reconnect backoff limits remain NOT VERIFIED; MySQL provider gates RUN with the reported in-flight defect (section 10). |
+| 7 Circuit safety/recovery | Suite: `NotificationCircuitTests.DroppedHint_ReconcilesAtThirtySeconds`, `Signals_RequeryCountWithoutIncrementing`, `RealApplyAndRefresh_UseDistinctContextsWithoutEfConcurrencyFailure`; browser: dropped-hint recovery in 9.3 s, live signal convergence, focus preserved. Browser reconnect: bounded simulated socket cycle verified in section 8.4 (offline plus test-only `forceCloseConnection`, same-page convergence in 5.1 s); real network/outage recovery and reconnect backoff limits remain NOT VERIFIED; MySQL provider gates RUN; initial pre-fix result reported the in-flight defect, superseded by `30e5834` (section 11). |
 | 8 Cross-tab behavior | Suite: `NotificationUiTests.ReadAction_RefreshesBadgeAndOtherCircuit`; browser: two owned candidate tabs converged on `7 unread of 9` after a single UI mark-read. |
 | 9 Persistence/providers | Suite (SQLite): `BroadcastIntent_IsUniquePerAdmin`, `Recipient_IsUniquePerBroadcastButNullKeysRepeat`, `LegacyAlertUniquenessAndUserCascade_ArePreserved`, revision/CAS tests. Historical: MySQL NOT RUN (section 3). Current: MySQL preservation and seven real two-connection harness race modes RUN on approved isolated database (section 10). |
 | 10 Browser/API/privacy | Suite: `NotificationApiTests.PersonalRoutes_RequireBearerButNotCandidateRole`, `BroadcastRoute_RequiresAdminAndReturnsRawResult`, `DerivedRoute_DoesNotExposeInheritedAlias`; `NotificationUiTests.EncodedPayload_IsNotRenderedAsMarkup`, `Inbox_RendersReturnedOrderAndUtc`; `NotificationCircuitTests.Broadcaster_DoesNotLogPayloads`; browser: composer confirmation/unknown/retry/new-intent/encoding/busy, inbox UTC/encoding/focus/responsive. Historical: production startup/JWT and real DB NOT RUN (section 3). Current: real production Program startup, JWT login, 401/200 route checks and admin broadcast replay RUN (section 10); authenticated production browser acceptance passed on the published app; remaining gaps in section 10. |
@@ -540,17 +542,19 @@ NOT RUN records.
   membership (one winner, one audit, loser Conflict), identical interview updates
   (Revision 1, one `InterviewUpdated`, loser Conflict), same broadcast key
   (one submission/audit, original result replayed even after a real recipient was
-  disabled), in-flight/replay (abort/atomicity and original-key retry after commit; the
-  intended Conflict classification is NOT proven and the defect is below), and recipient
+  disabled), in-flight/replay (initial pre-fix abort/atomicity and original-key retry after commit; the
+  intended Conflict classification was NOT proven in that run, superseded by `30e5834`
+  strict verification in section 11), and recipient
   deleted after selection (MySQL FK failure with complete rollback, no
   submission/audit/notification/push).
-- **Defect found (not fixed).** Real MySQL in-flight same-key contention is not
-  classified by `IsClaimContention`. Server lock-wait (1205) is wrapped by Pomelo
+- **Defect found (initial pre-fix result, superseded by `30e5834`).** Real MySQL in-flight same-key contention was not
+  classified by `IsClaimContention` in that run. Server lock-wait (1205) is wrapped by Pomelo
   in an `InvalidOperationException` "transient failure" message; a client command
   timeout surfaces as `MySqlException` "Command Timeout expired"/"Query execution
   was interrupted". Both escaped as exceptions instead of the intended
   `Conflict("... in flight ...")`. Persisted state stayed clean and retry after
-  commit was safe. No product change in this evidence-only task.
+  commit was safe. No product change in that evidence-only task; the narrow fix and
+  strict after-fix rerun are in section 11 and the SDD fix report.
 - **Production startup and JWT (RUN).** One loopback process:
   `dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099`
   with both `DOTNET_ENVIRONMENT` and `ASPNETCORE_ENVIRONMENT=NotificationVerification`,
@@ -612,3 +616,11 @@ NOT RUN records.
   and changed no product source. Build-output product DLL SHA256
   `BDBAF9B50D14FA0397A569FE638A57539D9E0EFFDA767FBD0A8DE9F147108AA1`; published-app
   DLL SHA256 `2D7208FBE0BC8F69DF218D6C3BC06A7EE045527237E716B4A226AD3C18981826`.
+
+## 11. Current fix verification and remaining gaps
+
+- **Narrow code fix `30e5834`.** The claim-save catch in `AdminBroadcastService` admits the real Pomelo wrapper chain, and `IsClaimContention` accepts `1205`, `1213` and `-1` while excluding `1317` alone and caller cancellation. Four regressions build real `MySqlException` types by code, not message text: worker RED `Failed: 2, Passed: 2`, GREEN `Passed: 4`. Controller mutation reverted the catch and removed `-1`, giving `Failed: 2, Passed: 2` in `controller-verification/controller-mysql-contention-mutants.trx`, then restored exact source `27920F4F...`.
+- **Fresh controller build and suite.** Controller non-incremental Release build: 0 errors, 9 unchanged warnings. Full suite `Passed: 1292, Failed: 0, Skipped: 0` in `controller-verification/controller-mysql-contention-restored.trx`. This supersedes the historical 1288 at `2f0e179`; it does not waive the release gaps below.
+- **Strict real MySQL outcomes.** Both `in-flight` and `in-flight-client-timeout` modes on the approved `hotjob_notification_verify` target returned Conflict with the exact same-RequestId retry instruction, no escaped exception, no push, no audit/recipient rows, an uncommitted claim visible only on the locker connection, and safe original-key replay with no duplicate or partial write. Controller logs: `controller-verification/mysql-contention-in-flight-fixed.log` and `controller-verification/mysql-contention-in-flight-client-timeout-fixed.log`; worker and original failure logs remain preserved. Original database fingerprint unchanged (33 tables, 75 users, 0 notifications, 19 migrations); target retains 21 migrations.
+- **Hash provenance.** Controller product, test-output product and harness-copy product SHA256 all `CC9EB23C584E0C2C82108C48F27FF016ABBAF851D25549DD0EDF1B3F95D5AD94` from its fresh restored-source build and probes. The earlier worker `01A6307B...` was the pre-controller artifact for the same source; each is labeled by provenance, not merged into one current inventory. Evidence: `.superpowers/sdd/2026-11-28-realtime-notifications/mysql-contention-controller-review.md` and `mysql-contention-fix-report.md`.
+- **Still unwaived.** Real-network recovery/backoff and the remaining production role/state/producer browser permutations remain unverified; Task 15 Step 4 stays partial and no blanket acceptance is claimed. The bounded published-app reconnect in 4,558 ms is proven but is not real-network or backoff proof.
