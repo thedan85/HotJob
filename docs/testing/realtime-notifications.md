@@ -5,11 +5,13 @@ Date: 2026-11-30 (verification run, post-task UI/UX refinement, then final revie
 Verdict (2026-11-30): **local build, full suite, additive migration script, approved
 isolated MySQL preservation/races, and actual single-process production startup with real JWT
 API checks all have passing evidence. Browser checks against the production app cover public
-pages only; authenticated sessions could not be established because the login form's
-force-loaded redirect ended at `about:blank`/`chrome-error` in the browser relay. Real
-network outage/reconnect remains unverified. One discovered in-flight MySQL contention
-defect is reported, not fixed. Release readiness is still blocked by the authenticated
-browser gates, real-network recovery and that defect.** Historical verdict: the earlier
+pages. The earlier build-output host lacked published static web assets (HTTP 500 for
+Blazor/reconnect JS), which was the real cause of the failed login flow; a local published
+app on the same target-only environment served those assets 200, and authenticated
+candidate/admin browser acceptance then passed. Real network outage/reconnect remains
+unverified. One discovered in-flight MySQL contention defect is reported, not fixed.
+Release readiness is still blocked by real-network recovery/backoff and that defect;
+the authenticated browser gate now has passing evidence.** Historical verdict: the earlier
 MySQL/production gates were NOT RUN before the approved continuation; this record preserves
 those historical results in sections 3 and 9. No migration touched the original database.
 Section 10 records the continuation; section 8 records the UI refinement.
@@ -26,9 +28,9 @@ Section 10 records the continuation; section 8 records the UI refinement.
 | MySQL migration preservation / legacy fixture | RUN (2026-11-30 continuation) | approved isolated `hotjob_notification_verify`; exact fixture preservation, `Revision=0`, nullable/duplicate/cascade/FK checks; section 10. Historical: NOT RUN before continuation (section 3) |
 | Real MySQL two-connection races / recipient-delete rollback | RUN (2026-11-30 continuation) | five separate-connection barrier scenarios plus in-flight/replay and recipient-delete rollback; section 10. Historical: NOT RUN before continuation (section 3) |
 | Approved disposable production app startup (`NotificationVerification`) | RUN (2026-11-30 continuation) | one target-only `dotnet run --no-launch-profile` process, synthetic JWT/Seed env, migrations/seeding on target only; real JWT/API checks passed; section 10. Historical: NOT RUN before continuation (section 3) |
-| Browser disconnect/reconnect | BOUNDED OBSERVATION (wrapper only) | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8. Production-app reconnect NOT VERIFIED (section 10) |
+| Browser disconnect/reconnect | BOUNDED OBSERVATION (wrapper only) | offline alone did not drop the socket; main-world test hook `_internal.forceCloseConnection()` plus offline emulation did; same-page convergence observed in 5.1 s. Not production/network proof; sections 5.7 and 8. On the published production app, offline emulation also did not drop the Blazor socket; production reconnect/backoff NOT VERIFIED (section 10) |
 | Real JWT / API against production Program | RUN (2026-11-30 continuation) | admin/candidate login 200, unauthenticated and invalid Bearer 401, personal inbox and unread-count 200, admin broadcast 200 with same-key replay; section 10 |
-| Browser against production Program | PARTIAL (2026-11-30 continuation) | public pages 200 at 320 px, no authenticated circuit after real login form redirect; section 10 |
+| Browser against production Program | RUN (2026-11-30 published-app correction) | static-asset 500 root cause proven; published local app served assets 200; real login, two-tab convergence, admin UI broadcast, UTC/encoding/focus, 0 console errors; section 10. Real-network reconnect still NOT VERIFIED |
 
 Dependency advisories are unchanged and not waived: `NU1902` MySqlConnector 2.4.0 (moderate), `NU1903` SQLitePCLRaw.lib.e_sqlite3 2.1.10 (high). This feature neither fixes nor suppresses them.
 
@@ -509,24 +511,24 @@ production guarantee. Existing dependency advisories remain unchanged and are no
 
 Detailed commands, exact fixture values, race errors, hashes, process ownership and
 omissions are in the ignored report
-\`.superpowers/sdd/2026-11-28-realtime-notifications/task-15-provider-report.md\`.
+`.superpowers/sdd/2026-11-28-realtime-notifications/task-15-provider-report.md`.
 This section is the current gate headline; sections 3 and 9 stay as historical
 NOT RUN records.
 
-- **Target and safety.** The user approved only \`hotjob_notification_verify\` on the
-  running local MySQL 8.0.44 service at \`localhost:3306\`. Target was absent before
+- **Target and safety.** The user approved only `hotjob_notification_verify` on the
+  running local MySQL 8.0.44 service at `localhost:3306`. Target was absent before
   creation, created empty, migrated and preserved; no automatic drop. Original
-  \`hotjob\` remained fingerprint-only: 33 tables / 75 users / 0 notifications /
-  19 migrations before and after every provider step. Connection strings were parsed
-  in process (\`DbConnectionStringBuilder.set_ConnectionString()/get_Item()\`), required
+  `hotjob` remained fingerprint-only: 33 tables / 75 users / 0 notifications /
+  19 migrations at creation preflight, after baseline migration, after additive migration and at final verification. Connection strings were parsed
+  in process (`DbConnectionStringBuilder.set_ConnectionString()/get_Item()`), required
   loopback and port 3306, and were rewritten to the exact target before every write
   or child start. Credentials never appeared in output or repository files.
-- **Migration preservation (RUN).** \`dotnet ef database update
-  20261126154350_RestoreLegacyCompanyAndEmployerActivity\` on the empty target
+- **Migration preservation (RUN).** `dotnet ef database update
+  20261126154350_RestoreLegacyCompanyAndEmployerActivity` on the empty target
   (exit 0, 19 migrations), plan SQL fixture on the old schema, then
-  \`dotnet ef database update AddNotificationBroadcasts\` (exit 0, two additive
+  `dotnet ef database update AddNotificationBroadcasts` (exit 0, two additive
   migrations, 21 history rows). Exact before/after notification values, interview
-  fields and \`Revision = 0\` matched. Nullable \`BroadcastId\` keys coexisted;
+  fields and `Revision = 0` matched. Nullable `BroadcastId` keys coexisted;
   duplicate non-null recipient copies failed with MySQL 1062; legacy JobAlert
   uniqueness still failed with 1062; the restrictive broadcast FK failed parent
   delete with 1451; user-delete cascade removed only an owned synthetic row.
@@ -534,38 +536,57 @@ NOT RUN records.
   project with separate providers/connections and TaskCompletionSource barriers.
   All modes exited 0: status-vs-close (offer survived, loser Conflict), owner-vs-admin
   membership (one winner, one audit, loser Conflict), identical interview updates
-  (Revision 1, one \`InterviewUpdated\`, loser Conflict), same broadcast key
+  (Revision 1, one `InterviewUpdated`, loser Conflict), same broadcast key
   (one submission/audit, original result replayed even after a real recipient was
-  disabled), in-flight/replay (no partial audit/recipient writes, original-key retry
-  safe after commit), and recipient deleted after selection (MySQL FK 1452-style
-  rollback with no submission/audit/notification/push).
+  disabled), in-flight/replay (abort/atomicity and original-key retry after commit; the
+  intended Conflict classification is NOT proven and the defect is below), and recipient
+  deleted after selection (MySQL FK failure with complete rollback, no
+  submission/audit/notification/push).
 - **Defect found (not fixed).** Real MySQL in-flight same-key contention is not
-  classified by \`IsClaimContention\`. Server lock-wait (1205) is wrapped by Pomelo
-  in an \`InvalidOperationException\` "transient failure" message; a client command
-  timeout surfaces as \`MySqlException\` "Command Timeout expired"/"Query execution
+  classified by `IsClaimContention`. Server lock-wait (1205) is wrapped by Pomelo
+  in an `InvalidOperationException` "transient failure" message; a client command
+  timeout surfaces as `MySqlException` "Command Timeout expired"/"Query execution
   was interrupted". Both escaped as exceptions instead of the intended
-  \`Conflict("... in flight ...")\`. Persisted state stayed clean and retry after
+  `Conflict("... in flight ...")`. Persisted state stayed clean and retry after
   commit was safe. No product change in this evidence-only task.
 - **Production startup and JWT (RUN).** One loopback process:
-  \`dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099\`
-  with both \`DOTNET_ENVIRONMENT\` and \`ASPNETCORE_ENVIRONMENT=NotificationVerification\`,
-  target-only \`ConnectionStrings__DefaultConnection\`, synthetic JWT/Seed options and
+  `dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Release -- --urls http://127.0.0.1:5099`
+  with both `DOTNET_ENVIRONMENT` and `ASPNETCORE_ENVIRONMENT=NotificationVerification`,
+  target-only `ConnectionStrings__DefaultConnection`, synthetic JWT/Seed options and
   Google/VnPay/Email disabled. Target seeded only; original unchanged. Real JWT
   login returned 200 for synthetic admin and candidate; unauthenticated and invalid
   Bearer requests returned 401; personal inbox/unread-count returned 200; an admin
-  broadcast through \`/api/admin/notifications/broadcasts\` returned 200 with
-  BroadcastId 26 / 37 recipients and an identical same-key replay.
-- **Browser against production (PARTIAL).** Public home and \`/notifications\` loaded
-  200; anonymous state showed "Checking your sign-in..." and no authenticated inbox
-  link; 320 px public-home \`scrollWidth=305 <= innerWidth=320\`. Authenticated
-  browser sessions were **not** established: real login form submission invoked the
-  app's own \`hotjobAuth.login\` (API path proven separately) and then a force-loaded
-  redirect that ended at \`about:blank\`/\`chrome-error\` in the browse relay. No
-  cross-tab convergence, admin UI, offline/reconnect, UTC/full-detail, focus/busy/
-  empty/error or real backoff claim is made for the production app. All owned tabs
-  were closed; no system/firewall change or simulated-offline hook was used.
-- **Process ownership.** One target-only host left for controller spot-check:
-  listener \`hotjob.exe\` PID 20180, parent \`dotnet run\` PID 9592, launching
-  PowerShell PID 1492, shell \`sh_22b341fce001X4o1S0TWN5LShy\`. Do not restart if it
-  exits. Product DLL SHA256
-  \`BDBAF9B50D14FA0397A569FE638A57539D9E0EFFDA767FBD0A8DE9F147108AA1\`.
+  broadcast through `/api/admin/notifications/broadcasts` returned 200 with
+  BroadcastId 26 / 37 recipients and an identical same-key replay. The API response
+  excerpt showed the broadcast title in the candidate inbox; no broader content claim is made.
+- **Browser root cause and production acceptance (RUN).** The earlier `dotnet run`
+  host used build outputs and served Blazor/reconnect JS as HTTP 500. Captured startup
+  log (after the old host was explicitly stopped) proves the setup gap:
+  `StaticAssetsInvoker` warned the app was not running against published output and
+  `StaticAssetDevelopmentRuntimeHandler` threw `FileNotFoundException` for
+  `hotjob/wwwroot/_framework/blazor.web.js` and
+  `hotjob/wwwroot/Components/Layout/ReconnectModal.razor.js`. This was a launch-artifact
+  gap, not an auth-code defect. A local `dotnet publish --no-restore` to the ignored
+  `provider-acceptance/published-app` and one published-app process on the same
+  target-only environment served `/js/auth.js`, `/_framework/blazor.web.js`,
+  `/Components/Layout/ReconnectModal.razor.js`, `/_framework/blazor.server.js` and
+  `/css/ReconnectModal.css` all HTTP 200 **before** login. Real form login then worked:
+  candidate inbox showed 1 unread with `datetime="2026-11-30T06:49:56.1451690Z"` and
+  `30 Nov 2026, 06:49 UTC`; a second candidate tab authenticated from the refresh
+  cookie and converged from `1 unread of 1` to `0 unread of 1` in 6 ms after a real
+  mark-read. Admin UI login and `/admin/notifications` composer sent a Candidate
+  audience broadcast, showing `38 recipients notified.`; both candidate tabs received
+  `UI &lt;b&gt;browser&lt;/b&gt; probe` via live signal in 357/196 ms, with escaped
+  markup. Focus stayed on `Mark read: Offline repair probe` while a server-side
+  broadcast reordered the list. Console had 0 errors. Bounded `offline` emulation did
+  **not** drop the Blazor socket: the server-side probe arrived while `navigator.onLine`
+  was false, so no reconnect/backoff claim is made. All owned tabs were closed;
+  no system/firewall change or test-only socket hook was used.
+- **Process ownership.** The earlier build-output host (PIDs 20180/9592/1492) was
+  explicitly stopped after ownership checks; its shell ended. One target-only
+  published host is left for controller spot-check: listener `dotnet.exe` PID 23084,
+  command `dotnet .../provider-acceptance/published-app/hotjob.dll --urls
+  http://127.0.0.1:5099`, shell `sh_22b496ac10015Xc7PlL9T7ue0s`. Do not restart if it
+  exits. Local publish used installed dependencies and changed no product source.
+  Product DLL SHA256
+  `BDBAF9B50D14FA0397A569FE638A57539D9E0EFFDA767FBD0A8DE9F147108AA1`.
