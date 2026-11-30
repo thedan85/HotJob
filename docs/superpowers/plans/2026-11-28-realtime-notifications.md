@@ -31,7 +31,8 @@
 - No additional public SignalR hub, email/SMS/browser push, broker, Redis, scheduled broadcasts, or user/company-specific admin targeting.
 - Never weaken/delete existing assertions, clear unrelated user work, log message payloads/secrets, or hide historical notifications with a global filter.
 - Generate only the approved additive migrations; applying them requires an explicitly approved disposable database. Never start Program.cs against a real/shared database during tests.
-- Approval of this plan and selection of an execution method are still required. No product work has started.
+- **Historical (superseded):** Approval of this plan and selection of an execution method are still required. No product work has started.
+- **Current execution status (2026-11-30):** The user authorized implementation and selected subagent-driven execution on 2026-11-29 (`progress.md`, Ruling 1). Tasks 1–14 and local Checkpoints A–D are complete with clean independent reviews; Task 15 local checks and disposable-wrapper browser evidence are recorded. MySQL/production/JWT/real-network gates remain `NOT RUN`. Evidence: `progress.md` and `docs/testing/realtime-notifications.md`.
 
 ## Review Focus
 
@@ -500,16 +501,18 @@ dotnet run --no-launch-profile --project hotjob/hotjob.csproj --configuration Re
 ```
 
 Do not start unless the effective connection is known to be the approved disposable database. Startup applies migrations and seeds. Use separate candidate/employer/admin sessions and two tabs for one user; verify every spec event row, each broadcast audience, pending/rejected-member access, no duplicate dual-role message, correct live count/list, explicit reads across tabs, dropped-hint recovery within the next successful 30-second reconciliation, offline/reconnect recovery, UTC dates/full details, no read-on-render, HTML escaping, keyboard focus, busy/empty/error states, and role-neutral personal inbox. Real browser checks are required; static renderer tests do not prove SignalR reconnect or focus behavior.
-- [ ] **Step 5: Record evidence and review the final branch. PARTIAL: evidence cross-check for all ten groups recorded; whole-branch review deferred to controller.** Cross-check all ten acceptance groups in spec section 11 against named test output or actual provider/browser observations. Mark unavailable checks honestly. Read the complete diff with review skills; fix supported defects and rerun affected/full checks before stating completion. Keep the server single-process; an unapproved multi-process deployment is not supported.
+- [x] **Step 5: Record evidence and review the final branch. Evidence cross-check for all ten groups and the independent final reviews are recorded; final fix-wave Release build and full suite passed.** Cross-check all ten acceptance groups in spec section 11 against named test output or actual provider/browser observations. Mark unavailable checks honestly. Read the complete diff with review skills; fix supported defects and rerun affected/full checks before stating completion. Keep the server single-process; an unapproved multi-process deployment is not supported.
 - [x] **Step 6: Commit evidence only after checks.** `git commit -m "docs: record realtime notification verification and rollout limits"`
 
 **Task 15 verification status (2026-11-30):** Steps 1 and 6 complete. Steps 2–4 are
 `NOT RUN` because no explicitly approved disposable MySQL database or named connection
-was available; Docker daemon pipe and MySQL clients were absent. Step 5 is partial:
-acceptance cross-check and disposable-wrapper browser evidence are recorded in
-`docs/testing/realtime-notifications.md`; the independent whole-branch review remains
-with the controller. Browser reconnect was not established; MySQL migration safety,
-real races, production JWT validation and production startup remain release blockers.
+was available; Docker daemon pipe and MySQL clients were absent. Acceptance cross-check
+and disposable-wrapper browser evidence are recorded in `docs/testing/realtime-notifications.md`;
+the independent whole-branch and controller final reviews are recorded in the SDD folder.
+A bounded worker-observed reconnect was later reproduced in that wrapper using offline
+emulation plus the test-only `forceCloseConnection` hook. Real network-outage recovery,
+reconnect backoff limits, MySQL migration safety/races, production JWT validation and
+approved production startup remain unverified release blockers.
 
 ## Self-review and handoff
 
@@ -518,7 +521,7 @@ real races, production JWT validation and production startup remain release bloc
 - [x] Pin all five Review Focus conditions to named tests.
 - [x] Complete Hy4 Flash `high` plan review using review skills, independently verify findings, and fix supported issues.
 - [x] Complete DeepSeek V4.1 Flash `max` final review of both documents, independently verify findings, and fix supported issues.
-- [ ] Obtain user review of this plan and an explicit execution-method choice before product work.
+- [x] Obtain user review of this plan and an explicit execution-method choice before product work. Authorized 2026-11-29; subagent-driven execution selected (`progress.md`, Ruling 1).
 
 **Execution recommendation:** Native execution is the lower-cost default: tasks share fixtures, DbContext mappings, Program.cs, and recruiting repository interfaces, so sequential ownership avoids coordination conflicts. Subagent-driven execution provides fresh per-task review at additional context cost. The user's prior Hy4 reviewer request does not select an implementation method.
 

@@ -2,7 +2,7 @@
 
 Date: 2026-11-28
 
-Status: Approved for implementation planning on 2026-11-28. Product implementation completed through commit `8215789313c55a6e9acc28bc160d72a95225fac0`. Verification status (2026-11-30): Release build, full 1282-test suite, additive migration-script regeneration and disposable-wrapper browser checks passed; MySQL provider gates and approved production-app startup are NOT RUN, so release readiness is blocked. See `docs/testing/realtime-notifications.md`.
+Status: Approved for implementation planning on 2026-11-28. Product implementation complete through the final fix wave; user authorized execution and selected the subagent method on 2026-11-29. Verification status (2026-11-30): Release build (0 errors), full suite 1288 passed / 0 failed / 0 skipped, additive migration-script regeneration and disposable-wrapper browser checks passed. A bounded worker-observed reconnect was reproduced in the wrapper; MySQL provider gates, production JWT validation, approved production startup, real-network recovery and backoff limits remain NOT RUN. Release readiness is blocked. See `docs/testing/realtime-notifications.md` and the ignored `.superpowers/sdd/2026-11-28-realtime-notifications/final-fix-report.md`.
 
 ## 1. Confirmed intent and scope
 
@@ -391,10 +391,10 @@ Run the full existing suite after implementation, not just notification tests. R
 
 ### Implementation verification status (2026-11-30)
 
-- RUN: Release build (0 errors), full suite (1282 passed / 0 failed / 0 skipped), additive migration script regenerated from the design-time factory with a dummy loopback connection, `git diff --check`, and disposable-wrapper browser checks of inbox, two-tab read convergence, live signal, real 30-second reconciliation recovery, keyboard focus, role-neutral links, encoding, UTC labels, responsive widths and the admin composer.
+- RUN: Release build (0 errors), full suite (1288 passed / 0 failed / 0 skipped after the final fix wave), additive migration script regenerated from the design-time factory with a dummy loopback connection, `git diff --check`, and disposable-wrapper browser checks of inbox, two-tab read convergence, live signal, real 30-second reconciliation recovery, keyboard focus, role-neutral links, encoding, UTC labels, responsive widths and the admin composer.
 - NOT RUN: MySQL preservation fixture, real two-connection races and recipient-delete rollback, and the approved disposable production app. No explicitly approved disposable MySQL database or named connection existed; Docker daemon pipe and MySQL clients were absent. No migration was applied to any database.
-- NOT VERIFIED: browser disconnect/reconnect, production JWT validation, MySQL behaviour. Renderer tests cover reconnect deterministically but are not browser proof.
-- Open concern: at 320 px the candidate inbox showed `scrollWidth = 357` against `innerWidth = 320` with long notification content; see the reproduction in `docs/testing/realtime-notifications.md`.
+- BOUNDED OBSERVATION: offline emulation plus the test-only `forceCloseConnection` hook produced same-page reconnect convergence in the disposable wrapper. This is worker-observed proof only; real network-outage recovery, reconnect backoff limits, production JWT validation and MySQL behaviour remain NOT VERIFIED.
+- Resolved: the earlier 320 px candidate-inbox overflow was fixed by the post-task UI refinement and re-measured at 320/768/1024/1440 with no main-descendant overflow; see `docs/testing/realtime-notifications.md` section 8.
 - Release readiness blocked until the NOT RUN gates pass against an approved disposable database and the single-process production app.
 
 ## 12. Review workflow and approval gate
@@ -424,7 +424,7 @@ Existing notification-registry baseline: `dotnet test hotjob/Tests/hotjob.Tests/
 
 No blocking product-intent question remains. The user approved this specification before implementation planning began. New feature runtime, browser behavior, MySQL migration/concurrency, and the full regression suite have not been verified during this documentation task.
 
-Implementation plan: `docs/superpowers/plans/2026-11-28-realtime-notifications.md`. Hy4 Flash reviewed the plan; the main session verified the findings and corrected the plan. Product implementation remains gated on user plan approval and execution-method selection.
+Implementation plan: `docs/superpowers/plans/2026-11-28-realtime-notifications.md`. Hy4 Flash reviewed the plan; the main session verified the findings and corrected the plan. Product implementation is no longer gated: the user authorized work and selected subagent-driven execution; Tasks 1–14 are complete and the final fix wave is applied and locally verified. Scoped re-review and controller verification follow. Release remains gated on the NOT RUN provider/production checks.
 
 ### Final DeepSeek review
 

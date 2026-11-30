@@ -57,7 +57,9 @@ internal sealed class ScriptedInbox(INotificationInboxService inner) : INotifica
     public async Task<ServiceResult<NotificationDto>> MarkReadAsync(
         string? userId, int notificationId, CancellationToken cancellationToken = default)
     {
-        if (HoldSecondMarkRead)
+        // Capture this call's policy before awaiting: later calls may change the flags.
+        var holdSecond = HoldSecondMarkRead;
+        if (holdSecond)
         {
             SecondMarkReadStarted?.TrySetResult();
             if (SecondMarkReadGate is not null) await SecondMarkReadGate.Task.WaitAsync(cancellationToken);
@@ -68,7 +70,7 @@ internal sealed class ScriptedInbox(INotificationInboxService inner) : INotifica
             if (MarkReadGate is not null) await MarkReadGate.Task.WaitAsync(cancellationToken);
         }
 
-        var fail = HoldSecondMarkRead ? FailSecondMarkRead : FailMarkRead;
+        var fail = holdSecond ? FailSecondMarkRead : FailMarkRead;
         return fail
             ? ServiceResult<NotificationDto>.Fail(ServiceErrorType.Validation, "Read failed.")
             : await inner.MarkReadAsync(userId, notificationId, cancellationToken);

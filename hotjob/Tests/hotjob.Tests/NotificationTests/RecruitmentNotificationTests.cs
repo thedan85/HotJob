@@ -401,6 +401,121 @@ public sealed class RecruitmentNotificationTests
         Assert.Equal(0, await fx.Db.Notifications.CountAsync());
     }
 
+    [Fact]
+    public async Task Apply_SecondSaveFailure_DetachesOwnedRowsBeforeLaterSave()
+    {
+        var connectionString = $"Data Source=apply-cleanup-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var interceptor = new FailSecondApplySaveInterceptor(new DbUpdateException("Notification insert failed."));
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(interceptor)),
+            connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, "hr@example.com", company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, _, resumeId) = await SeedCandidateAsync(fx);
+        interceptor.UnrelatedUserId = owner;
+        var push = new RecordingBroadcaster();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            new ApplicationService(fx.Db, new FakeTimeProvider(Clock),
+                NullLogger<ApplicationService>.Instance, push)
+                .ApplyAsync(candidateUserId, job.Id, resumeId, null));
+
+        Assert.True(interceptor.Fired);
+        Assert.Empty(push.UserIds);
+        Assert.DoesNotContain(fx.Db.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added
+                && entry.Entity.Kind == NotificationKinds.ApplicationSubmitted);
+        Assert.Contains(fx.Db.ChangeTracker.Entries<Notification>(),
+            entry => ReferenceEquals(entry.Entity, interceptor.UnrelatedNote)
+                && entry.State == EntityState.Added);
+
+        // A later unrelated save on the same context must not insert phantom apply rows.
+        await fx.Db.SaveChangesAsync();
+
+        Assert.Empty(await fx.Db.Applications.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync());
+        var notes = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(interceptor.UnrelatedNote!.Id, Assert.Single(notes).Id);
+        Assert.Equal(NotificationKinds.EmployerMessage, notes[0].Kind);
+        Assert.Empty(push.UserIds);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Apply_GenericOrCancelFailure_DetachesOwnedRowsBeforeLaterSave(bool cancel)
+    {
+        var connectionString = $"Data Source=apply-cleanup-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        Exception failure = cancel
+            ? new OperationCanceledException()
+            : new InvalidOperationException("Save failed.");
+        var interceptor = new FailSecondApplySaveInterceptor(failure);
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(interceptor)),
+            connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, "hr@example.com", company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, _, resumeId) = await SeedCandidateAsync(fx);
+        interceptor.UnrelatedUserId = owner;
+        var push = new RecordingBroadcaster();
+        var apply = new ApplicationService(fx.Db, new FakeTimeProvider(Clock),
+            NullLogger<ApplicationService>.Instance, push).ApplyAsync(candidateUserId, job.Id, resumeId, null);
+
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => apply);
+        else
+            await Assert.ThrowsAsync<InvalidOperationException>(() => apply);
+
+        Assert.True(interceptor.Fired);
+        Assert.Empty(push.UserIds);
+        Assert.DoesNotContain(fx.Db.ChangeTracker.Entries<Notification>(),
+            entry => entry.State == EntityState.Added
+                && entry.Entity.Kind == NotificationKinds.ApplicationSubmitted);
+
+        await fx.Db.SaveChangesAsync();
+
+        Assert.Empty(await fx.Db.Applications.AsNoTracking().ToListAsync());
+        Assert.Empty(await fx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync());
+        Assert.Equal(interceptor.UnrelatedNote!.Id,
+            Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync()).Id);
+    }
+
+    /// <summary>One-shot: fails the apply save that adds notifications, leaving an unrelated Added row.</summary>
+    private sealed class FailSecondApplySaveInterceptor(Exception failure) : SaveChangesInterceptor
+    {
+        public bool Fired { get; private set; }
+        public Notification? UnrelatedNote { get; private set; }
+        public string? UnrelatedUserId { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Fired && eventData.Context!.ChangeTracker.Entries<Notification>()
+                    .Any(entry => entry.State == EntityState.Added
+                        && entry.Entity.Kind == NotificationKinds.ApplicationSubmitted))
+            {
+                Fired = true;
+                var unrelated = new Notification
+                {
+                    UserId = UnrelatedUserId!,
+                    Title = "Unrelated work",
+                    Content = "Unrelated work",
+                    Kind = NotificationKinds.EmployerMessage,
+                    IsRead = false,
+                    CreatedAt = Clock.UtcDateTime
+                };
+                ((ApplicationDbContext)eventData.Context!).Notifications.Add(unrelated);
+                UnrelatedNote = unrelated;
+                throw failure;
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
     private sealed class FailNotificationInsertInterceptor : SaveChangesInterceptor
     {
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(

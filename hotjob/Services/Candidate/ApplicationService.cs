@@ -162,6 +162,21 @@ public sealed class ApplicationService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         Application? application = null;
         ApplicationStatusHistory? history = null;
+        var addedNotifications = new List<Notification>();
+        var committed = false;
+
+        // Only this call's instances are detached; unrelated tracked work is untouched.
+        void DetachOwnedRows()
+        {
+            if (application is not null && dbContext.Entry(application).State != EntityState.Detached)
+                dbContext.Entry(application).State = EntityState.Detached;
+            if (history is not null && dbContext.Entry(history).State != EntityState.Detached)
+                dbContext.Entry(history).State = EntityState.Detached;
+            foreach (var notification in addedNotifications)
+                if (dbContext.Entry(notification).State != EntityState.Detached)
+                    dbContext.Entry(notification).State = EntityState.Detached;
+        }
+
         try
         {
             application = new Application
@@ -191,7 +206,7 @@ public sealed class ApplicationService(
 
             foreach (var employerUserId in employerUserIds)
             {
-                dbContext.Notifications.Add(new Notification
+                var notification = new Notification
                 {
                     UserId = employerUserId,
                     Title = notificationTitle,
@@ -199,19 +214,20 @@ public sealed class ApplicationService(
                     Kind = NotificationKinds.ApplicationSubmitted,
                     IsRead = false,
                     CreatedAt = now
-                });
+                };
+                addedNotifications.Add(notification);
+                dbContext.Notifications.Add(notification);
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            committed = true;
         }
         catch (DbUpdateException exception)
         {
+            // Resolve owned tracking before the duplicate-check query below.
+            DetachOwnedRows();
             await transaction.RollbackAsync(cancellationToken);
-            if (application is not null)
-                dbContext.Entry(application).State = EntityState.Detached;
-            if (history is not null)
-                dbContext.Entry(history).State = EntityState.Detached;
 
             // ponytail: the unique (job, candidate) index is the hard guarantee; a racing
             // second request lands here and must read as a friendly conflict, not a 500.
@@ -233,6 +249,12 @@ public sealed class ApplicationService(
             logger.LogError(exception, "Apply to job {JobId} for candidate {CandidateId} failed.",
                 jobId, candidate.Data.Id);
             throw;
+        }
+        finally
+        {
+            // Covers failure, duplicate conflict and cancellation; never a committed call.
+            if (!committed)
+                DetachOwnedRows();
         }
 
         // Post-commit only: rollback and cancellation paths above never reach here.

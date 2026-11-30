@@ -648,6 +648,38 @@ public sealed class NotificationUiTests
     }
 
     [Fact]
+    public async Task HeldFirstMarkRead_KeepsItsFailureAfterLaterHoldSettingChanges()
+    {
+        await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
+        var user = await SeedUserAsync(fixture, "held-read@example.test", AppRoles.Candidate);
+        var note = new Notification { UserId = user.Id, Title = "Held", CreatedAt = SeededAt };
+        fixture.Db.Notifications.Add(note);
+        await fixture.Db.SaveChangesAsync();
+        var inbox = new ScriptedInbox(new NotificationInboxService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster()))
+        {
+            HoldMarkRead = true,
+            FailMarkRead = true,
+            FailSecondMarkRead = false,
+            MarkReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            MarkReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+
+        var first = inbox.MarkReadAsync(user.Id, note.Id);
+        await inbox.MarkReadStarted.Task.WaitAsync(Bounded);
+
+        // A later call changing the hold setting must not change this call's outcome.
+        inbox.HoldMarkRead = false;
+        inbox.HoldSecondMarkRead = true;
+        inbox.MarkReadGate!.TrySetResult();
+
+        var outcome = await first.WaitAsync(Bounded);
+
+        Assert.False(outcome.Success);
+        Assert.Equal(ServiceErrorType.Validation, outcome.ErrorType);
+    }
+
+    [Fact]
     public async Task OldFailedAction_DoesNotOverwriteCurrentErrorOrBusyOwner()
     {
         await using var fixture = await TestFixture.CreateAsync(sqliteConnectionString: NewFixture());
