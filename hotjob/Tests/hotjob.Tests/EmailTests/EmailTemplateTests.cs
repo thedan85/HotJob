@@ -129,6 +129,18 @@ public sealed class EmailTemplateTests
     }
 
     [Fact]
+    public void LinkFreeLayoutEncodesHighlightedContentAndOmitsActionLinks()
+    {
+        var html = EmailLayout.RenderWithoutAction(new EmailLayoutContent(
+            Preheader: "", Eyebrow: "", Heading: "Code", Paragraphs: [],
+            ActionLabel: "", ActionUrl: "", HighlightText: "<script>&"));
+        Assert.Contains("&lt;script&gt;&amp;", html);
+        Assert.DoesNotContain("<script>", html);
+        Assert.DoesNotContain("href=", html);
+        Assert.DoesNotContain("copy and paste this link", html);
+    }
+
+    [Fact]
     public void Templates_UseEmailCompatibleMarkupWithoutActiveContent()
     {
         var templates = new[]

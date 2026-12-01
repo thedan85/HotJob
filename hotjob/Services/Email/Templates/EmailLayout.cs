@@ -20,16 +20,21 @@ public static class EmailLayout
     private const string Border = "#E3E0D6";
     private const string Tint = "#EAF3EE";
 
-    public static string Render(EmailLayoutContent content)
+    public static string Render(EmailLayoutContent content) => RenderCore(content, true);
+
+    public static string RenderWithoutAction(EmailLayoutContent content) => RenderCore(content, false);
+
+    private static string RenderCore(EmailLayoutContent content, bool hasAction)
     {
         ArgumentNullException.ThrowIfNull(content);
         if (string.IsNullOrWhiteSpace(content.Heading))
             throw new ArgumentException("An email heading is required.", nameof(content));
-        if (string.IsNullOrWhiteSpace(content.ActionLabel))
+        if (hasAction && string.IsNullOrWhiteSpace(content.ActionLabel))
             throw new ArgumentException("An action label is required.", nameof(content));
 
-        var actionUrl = EmailActionUrl.Encode(content.ActionUrl);
+        var action = hasAction ? RenderAction(content) : string.Empty;
         var paragraphs = RenderParagraphs(content.Paragraphs);
+        var highlight = RenderHighlight(content.HighlightText);
         var expiry = RenderExpiry(content.ExpiryText);
         var security = RenderSecurity(content.SecurityNotice);
         var footerNote = string.IsNullOrWhiteSpace(content.FooterNote)
@@ -82,22 +87,9 @@ public static class EmailLayout
                             <tr>
                               <td style="padding-top:18px;">
                                 {{paragraphs}}
+                                {{highlight}}
                                 {{expiry}}
-                                <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 0;border-collapse:collapse;">
-                                  <tr>
-                                    <td align="center" bgcolor="{{Primary}}" style="border-radius:10px;">
-                                      <a href="{{actionUrl}}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:14px 28px;font-family:{{FontStack}};font-size:16px;line-height:20px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:10px;">
-                                        {{Encode(content.ActionLabel)}}
-                                      </a>
-                                    </td>
-                                  </tr>
-                                </table>
-                                <p style="margin:26px 0 6px;font-family:{{FontStack}};font-size:13px;line-height:20px;color:{{Muted}};">
-                                  If the button doesn't work, copy and paste this link into your browser:
-                                </p>
-                                <p style="margin:0;font-family:{{FontStack}};font-size:13px;line-height:20px;color:{{Primary}};word-break:break-all;overflow-wrap:anywhere;">
-                                  <a href="{{actionUrl}}" style="color:{{Primary}};text-decoration:underline;">{{actionUrl}}</a>
-                                </p>
+                                {{action}}
                                 {{security}}
                               </td>
                             </tr>
@@ -120,6 +112,30 @@ public static class EmailLayout
               </table>
             </body>
             </html>
+            """;
+    }
+
+    private static string RenderAction(EmailLayoutContent content)
+    {
+        var actionUrl = EmailActionUrl.Encode(content.ActionUrl);
+        return $$"""
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:26px 0 0;border-collapse:collapse;">
+              <tr><td align="center" bgcolor="{{Primary}}" style="border-radius:10px;">
+                <a href="{{actionUrl}}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:14px 28px;font-family:{{FontStack}};font-size:16px;line-height:20px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:10px;">{{Encode(content.ActionLabel)}}</a>
+              </td></tr>
+            </table>
+            <p style="margin:26px 0 6px;font-family:{{FontStack}};font-size:13px;line-height:20px;color:{{Muted}};">If the button doesn't work, copy and paste this link into your browser:</p>
+            <p style="margin:0;font-family:{{FontStack}};font-size:13px;line-height:20px;color:{{Primary}};word-break:break-all;overflow-wrap:anywhere;"><a href="{{actionUrl}}" style="color:{{Primary}};text-decoration:underline;">{{actionUrl}}</a></p>
+            """;
+    }
+
+    private static string RenderHighlight(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        return $$"""
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0;border-collapse:collapse;">
+              <tr><td align="center" style="padding:18px 12px;background-color:{{Tint}};border:1px solid {{Border}};border-radius:8px;font-family:{{FontStack}};font-size:30px;line-height:38px;font-weight:700;letter-spacing:0.2em;color:{{Primary}};">{{Encode(text)}}</td></tr>
+            </table>
             """;
     }
 

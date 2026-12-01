@@ -62,7 +62,7 @@ public sealed class EmailChangeService(
         if (issued is null) return ServiceResult<string>.Fail(ServiceErrorType.Validation, "Please try again later.");
         try
         {
-            await delivery.SendCodeAsync(address, issued.Code, ct);
+            await delivery.SendCodeAsync(address, issued.Code, issued.ExpiresAt, ct);
             if (!challenges.Activate(id, issued.Id))
                 return ServiceResult<string>.Fail(ServiceErrorType.Validation, "Unable to send a verification code.");
             return ServiceResult<string>.Ok(issued.Id);
@@ -104,7 +104,7 @@ public sealed class EmailChangeService(
             if (!committed) db.ChangeTracker.Clear();
         }
         if (!committed) return InvalidChallenge();
-        try { await delivery.SendNotificationAsync(claim.CurrentEmail, CancellationToken.None); }
+        try { await delivery.SendNotificationAsync(claim.CurrentEmail, claim.Email, CancellationToken.None); }
         catch (Exception exception)
         {
             logger.LogWarning("Email change notification failed ({FailureType}).", exception.GetType().Name);

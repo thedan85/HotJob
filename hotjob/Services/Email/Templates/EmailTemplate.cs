@@ -18,4 +18,5 @@ public sealed record EmailLayoutContent(
     string ActionUrl,
     string? ExpiryText = null,
     string? SecurityNotice = null,
-    string? FooterNote = null);
+    string? FooterNote = null,
+    string? HighlightText = null);

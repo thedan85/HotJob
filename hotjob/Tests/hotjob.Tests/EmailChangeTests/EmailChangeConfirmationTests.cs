@@ -39,6 +39,8 @@ public sealed class EmailChangeConfirmationTests
         Assert.False((await fx.AuthService.GetSessionAsync(login.Data!.RefreshToken)).Success);
         Assert.False((await service.ConfirmAsync(begin.Data!, code)).Success);
         Assert.Equal("old@example.test", sender.Messages[1].To);
+        Assert.Contains("n***@example.test", sender.Messages[1].Body);
+        Assert.DoesNotContain(code, sender.Messages[1].Body);
         Assert.True((await fx.AuthService.LoginAsync(new LoginRequest { Email = "new@example.test", Password = "Str0ng!Pass" })).Success);
         Assert.False((await fx.AuthService.LoginAsync(new LoginRequest { Email = "old@example.test", Password = "Str0ng!Pass" })).Success);
     }

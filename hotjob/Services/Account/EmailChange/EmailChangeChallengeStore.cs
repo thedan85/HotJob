@@ -6,7 +6,7 @@ namespace hotjob.Services.Account.EmailChange;
 // Process-local only. Every operation, including limits, is serialized under sync.
 public sealed class EmailChangeChallengeStore(TimeProvider clock, int maximumEntries = 10_000)
 {
-    public sealed record Issued(string Id, string Code);
+    public sealed record Issued(string Id, string Code, DateTimeOffset ExpiresAt);
     public sealed record ClaimData(string Id, string CurrentEmail, string Email, string NormalizedEmail, string SecurityStamp);
     private sealed class Window
     {
@@ -77,7 +77,7 @@ public sealed class EmailChangeChallengeStore(TimeProvider clock, int maximumEnt
             var data = new ClaimData(id, currentEmail, email, normalizedEmail, stamp);
             account.Challenge = new Challenge { Data = data, Digest = Digest(userId, data, code), Expires = now.AddMinutes(10) };
             account.ResendAfter = now.AddSeconds(60);
-            return new Issued(id, code);
+            return new Issued(id, code, account.Challenge.Expires);
         }
     }
 

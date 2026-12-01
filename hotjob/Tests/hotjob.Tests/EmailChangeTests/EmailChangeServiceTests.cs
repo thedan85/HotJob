@@ -21,13 +21,16 @@ public sealed class EmailChangeServiceTests
         SignIn(fx, user.Id);
         var now = DateTimeOffset.UtcNow;
         var clock = new FakeTimeProvider(now);
-        var service = CreateService(fx, new CaptureSender(), clock: clock);
+        var sender = new CaptureSender();
+        var service = CreateService(fx, sender, clock: clock);
         Assert.True((await service.GetStatusAsync()).Data!.Eligible);
         var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
         var status = (await service.GetStatusAsync()).Data!;
         Assert.Equal(begin.Data, status.Challenge!.Id);
         Assert.Equal(now.AddMinutes(10), status.Challenge.ExpiresAt);
         Assert.Equal(now.AddSeconds(60), status.Challenge.ResendAfter);
+        Assert.Contains(status.Challenge.ExpiresAt.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.fff 'UTC'",
+            System.Globalization.CultureInfo.InvariantCulture), Assert.Single(sender.Messages).Body);
         Assert.True((await fx.UserManager.AddLoginAsync(user, new UserLoginInfo("Google", "key", "Google"))).Succeeded);
         Assert.False((await service.GetStatusAsync()).Data!.Eligible);
     }
