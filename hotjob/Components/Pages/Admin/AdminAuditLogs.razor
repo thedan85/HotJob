@@ -1,4 +1,5 @@
 @page "/admin/audit-logs"
+@layout Layout.AdminLayout
 @rendermode InteractiveServer
 @using hotjob.DTOs.Admin
 @using hotjob.DTOs.Job
@@ -83,13 +84,13 @@
 
                     @if (paged.Items.Count == 0)
                     {
-                        <p class="workspace-sub">
+                        <p class="workspace-sub admin-empty-row">
                             @(HasFilters ? "No entries match these filters." : "No admin actions recorded yet.")
                         </p>
                     }
                     else
                     {
-                        <div style="overflow-x:auto">
+                        <div class="admin-table-region" role="region" aria-label="Audit log records" tabindex="0">
                             <table class="admin-table">
                                 <thead>
                                     <tr>
@@ -124,7 +125,7 @@
                             <nav class="jobs-pager" aria-label="Audit log pages">
                                 <button type="button" class="page-btn" disabled="@(paged.Page <= 1)"
                                         @onclick="() => LoadAsync(paged.Page - 1)">← Prev</button>
-                                <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount entries</span>
+                                <span class="page-info" aria-current="page">Page @paged.Page of @paged.TotalPages · @paged.TotalCount entries</span>
                                 <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)"
                                         @onclick="() => LoadAsync(paged.Page + 1)">Next →</button>
                             </nav>

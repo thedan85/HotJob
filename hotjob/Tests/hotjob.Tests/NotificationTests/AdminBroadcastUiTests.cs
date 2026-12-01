@@ -96,9 +96,14 @@ public sealed class AdminBroadcastUiTests
             await ui.AfterRenderAsync(ui.Single<NavMenu>());
             var html = await ui.HtmlAsync();
 
-            Assert.Equal(roles.Contains(AppRoles.Admin) ? 1 : 0,
-                Count(html, "href=\"admin/notifications\""));
+            Assert.Equal(0, Count(html, "href=\"admin/notifications\""));
             Assert.Equal(1, Count(html, "href=\"notifications\""));
+
+            await ui.RenderAsync(typeof(AdminNav));
+            await ui.AfterRenderAsync(ui.Single<AdminNav>());
+            var adminHtml = await ui.HtmlAsync();
+            Assert.Equal(roles.Contains(AppRoles.Admin) ? 1 : 0,
+                Count(adminHtml, "href=\"admin/notifications\""));
         }
     }
 

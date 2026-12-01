@@ -1,4 +1,5 @@
 @page "/admin/reviews"
+@layout Layout.AdminLayout
 @rendermode InteractiveServer
 @using System.Security.Claims
 @using hotjob.DTOs.Admin
@@ -59,11 +60,11 @@
                     </div>
                     @if (paged.TotalCount == 0)
                     {
-                        <p class="workspace-sub">@(view == View.Reported ? "No reports are waiting. Nice work." : "No reviews match this filter.")</p>
+                        <p class="workspace-sub admin-empty-row">@(view == View.Reported ? "No reports are waiting. Nice work." : "No reviews match this filter.")</p>
                     }
                     else
                     {
-                        <div style="overflow-x:auto">
+                        <div class="admin-table-region" role="region" aria-label="Review records" tabindex="0">
                             <table class="admin-table">
                                 <thead>
                                     <tr>
@@ -176,7 +177,7 @@
                     {
                         <nav class="jobs-pager" aria-label="Review pages">
                             <button type="button" class="page-btn" disabled="@(paged.Page <= 1)" @onclick="() => LoadAsync(paged.Page - 1)">← Prev</button>
-                            <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount reviews</span>
+                            <span class="page-info" aria-current="page">Page @paged.Page of @paged.TotalPages · @paged.TotalCount reviews</span>
                             <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)" @onclick="() => LoadAsync(paged.Page + 1)">Next →</button>
                         </nav>
                     }

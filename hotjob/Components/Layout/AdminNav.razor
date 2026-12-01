@@ -1,0 +1,162 @@
+@rendermode InteractiveServer
+@implements IDisposable
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject HotJobAuthStateProvider AuthStateProvider
+@inject IJSRuntime JS
+@inject NavigationManager NavigationManager
+@using System.Security.Claims
+@using hotjob.Components
+@using hotjob.Services.Authentication
+@using Microsoft.JSInterop
+
+<button class="admin-nav-toggle" type="button" @onclick="ToggleMenu"
+        aria-expanded="@(menuOpen ? "true" : "false")" aria-controls="admin-menu"
+        aria-label="@(menuOpen ? "Close navigation" : "Open navigation")">
+    <span></span><span></span><span></span>
+</button>
+
+<aside class="admin-sidebar @(menuOpen ? "is-open" : string.Empty)">
+    <div class="admin-sidebar-head">
+        <a class="admin-brand" href="/" aria-label="HotJob home">
+            <span class="admin-brand-hot">hot</span>job
+        </a>
+        <p class="admin-console-label">Admin console</p>
+    </div>
+
+    <AuthorizeView Roles="Admin">
+        <Authorized Context="adminAuth">
+            <span class="admin-nav-group-label">Management</span>
+            <nav id="admin-menu" class="admin-nav" aria-label="Admin navigation" @onclick="CloseMenu">
+                <NavLink class="admin-nav-link" href="admin" Match="NavLinkMatch.All">Dashboard</NavLink>
+                <NavLink class="admin-nav-link" href="admin/accounts">Accounts</NavLink>
+                <NavLink class="admin-nav-link" href="admin/companies">Companies</NavLink>
+                <NavLink class="admin-nav-link" href="admin/employers">Employers</NavLink>
+                <NavLink class="admin-nav-link" href="admin/jobs">Jobs</NavLink>
+                <NavLink class="admin-nav-link" href="admin/reviews">Reviews</NavLink>
+                <NavLink class="admin-nav-link" href="admin/audit-logs">Audit log</NavLink>
+                <NavLink class="admin-nav-link" href="admin/notifications">Broadcasts</NavLink>
+                <NavLink class="admin-nav-link" href="admin/model">ML model</NavLink>
+            </nav>
+
+            <div class="admin-sidebar-foot">
+                <div class="admin-user">
+                    <span class="admin-avatar" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                             stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="8" r="3.5" />
+                            <path d="M5 19.2c1.2-3.3 3.9-5.2 7-5.2s5.8 1.9 7 5.2" />
+                        </svg>
+                    </span>
+                    <span class="admin-user-name">@adminAuth.User.Identity?.Name</span>
+                </div>
+                <button class="admin-sign-out" type="button" @onclick="SignOutAsync"
+                        disabled="@isSigningOut" aria-busy="@(isSigningOut ? "true" : "false")">
+                    @(isSigningOut ? "Signing out..." : "Sign out")
+                </button>
+                <a class="admin-back-link" href="/">Back to site</a>
+                @if (!string.IsNullOrWhiteSpace(signOutError))
+                {
+                    <div class="admin-feedback-row">
+                        <div class="admin-sign-out-error" role="alert">
+                            <span>@signOutError</span>
+                            <button class="admin-sign-out-retry" type="button" @onclick="SignOutAsync"
+                                    aria-label="Try again - sign out">Try again</button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </Authorized>
+    </AuthorizeView>
+</aside>
+
+@code {
+    private bool menuOpen;
+    private bool isSigningOut;
+    private string? signOutError;
+
+    private void ToggleMenu() => menuOpen = !menuOpen;
+
+    private void CloseMenu() => menuOpen = false;
+
+    protected override void OnInitialized()
+    {
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+    }
+
+    public void Dispose()
+    {
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+    }
+
+    private void OnAuthenticationStateChanged(Task<AuthenticationState> task) =>
+        _ = InvokeAsync(StateHasChanged);
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        var path = NavigationManager.ToBaseRelativePath(NavigationManager.Uri);
+        if (path.StartsWith("login", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("register", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            var result = await JS.InvokeAsync<AuthApiResult>("hotjobAuth.me");
+            if (result.Ok && result.Data is not null)
+            {
+                AuthStateProvider.SignIn(result.ToTokens());
+                StateHasChanged();
+            }
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException)
+        {
+            // JS interop is unavailable during prerender; the interactive pass retries.
+        }
+    }
+
+    private async Task SignOutAsync()
+    {
+        if (isSigningOut)
+        {
+            return;
+        }
+
+        isSigningOut = true;
+        signOutError = null;
+        StateHasChanged();
+
+        try
+        {
+            var result = await JS.InvokeAsync<AuthApiResult>("hotjobAuth.logout");
+            if (result.Ok || result.Status == 401)
+            {
+                // 401 means the cookie is already gone. Both outcomes are a real sign-out.
+                AuthStateProvider.SignOut();
+                NavigationManager.NavigateTo("/", forceLoad: true);
+            }
+            else
+            {
+                // Never clear local auth on a failed request: the browser session is
+                // still live and the user must be able to retry.
+                signOutError = "We could not sign you out. Please try again.";
+                StateHasChanged();
+            }
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException or OperationCanceledException)
+        {
+            signOutError = "We could not sign you out. Please try again.";
+            StateHasChanged();
+        }
+        finally
+        {
+            isSigningOut = false;
+            StateHasChanged();
+        }
+    }
+}

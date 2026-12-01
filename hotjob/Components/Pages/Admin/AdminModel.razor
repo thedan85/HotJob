@@ -1,4 +1,5 @@
 @page "/admin/model"
+@layout Layout.AdminLayout
 @rendermode InteractiveServer
 @using System.Security.Claims
 @using hotjob.DTOs.Admin
@@ -50,11 +51,11 @@
                 }
                 else if (logs.Count == 0)
                 {
-                    <p class="workspace-sub">No training runs yet. Retrain after enough applications reach Offered, Rejected or Withdrawn.</p>
+                    <p class="workspace-sub admin-empty-row">No training runs yet. Retrain after enough applications reach Offered, Rejected or Withdrawn.</p>
                 }
                 else
                 {
-                    <div style="overflow-x:auto">
+                    <div class="admin-table-region" role="region" aria-label="Training history records" tabindex="0">
                         <table class="admin-table">
                             <thead>
                                 <tr>
