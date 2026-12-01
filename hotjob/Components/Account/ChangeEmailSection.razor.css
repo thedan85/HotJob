@@ -1,0 +1,8 @@
+.email-password { display: flex; align-items: stretch; gap: .5rem; }
+.email-password input { flex: 1; min-width: 0; }
+.email-password button { padding: .5rem .75rem; border: 1px solid #cbd5e1; border-radius: .375rem; background: white; color: #334155; }
+.email-otp svg { width: 2rem; height: 2rem; stroke-width: 1.8; }
+.email-otp label { display: block; font-weight: 600; margin-bottom: .5rem; }
+.email-code { width: min(100%, 18rem); padding: .75rem; font-size: 1.25rem; letter-spacing: .65em; border: 1px solid #94a3b8; border-radius: .375rem; background: repeating-linear-gradient(to right, transparent 0, transparent calc(16.666% - 1px), #cbd5e1 calc(16.666% - 1px), #cbd5e1 16.666%); }
+.email-code:focus-visible, .email-password button:focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+@media (max-width: 480px) { .email-otp .cv-form-actions { display: flex; flex-wrap: wrap; gap: .5rem; } }

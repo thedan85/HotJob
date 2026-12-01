@@ -224,6 +224,9 @@ builder.Services.AddSingleton<hotjob.Services.Candidate.ICvFileStorage>(services
             "cv"),
         services.GetRequiredService<ILogger<hotjob.Services.Candidate.CvFileStorage>>()));
 builder.Services.AddScoped<IAccountService, AccountService>();
+builder.Services.AddSingleton<hotjob.Services.Account.EmailChange.EmailChangeChallengeStore>();
+builder.Services.AddScoped<hotjob.Services.Account.EmailChange.EmailChangeEmail>();
+builder.Services.AddScoped<hotjob.Services.Account.EmailChange.IEmailChangeService, hotjob.Services.Account.EmailChange.EmailChangeService>();
 builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<AuthSession>();

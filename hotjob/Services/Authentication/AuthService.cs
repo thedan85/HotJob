@@ -33,7 +33,12 @@ public sealed class AuthService(
     private const string GoogleLoginProvider = "Google";
     private readonly JwtOptions _jwt = jwtOptions.Value;
 
-    public async Task<ServiceResult<AuthTokens>> LoginAsync(
+    public Task<ServiceResult<AuthTokens>> LoginAsync(
+        LoginRequest request,
+        CancellationToken cancellationToken = default) =>
+        SessionIssuanceGate.RunAsync(() => LoginCoreAsync(request, cancellationToken), cancellationToken);
+
+    private async Task<ServiceResult<AuthTokens>> LoginCoreAsync(
         LoginRequest request,
         CancellationToken cancellationToken = default)
     {
@@ -74,7 +79,15 @@ public sealed class AuthService(
         return await IssueTokensAsync(user, cancellationToken);
     }
 
-    public async Task<ServiceResult<AuthTokens>> LoginWithGoogleAsync(
+    public Task<ServiceResult<AuthTokens>> LoginWithGoogleAsync(
+        string? providerKey,
+        string? email,
+        string? displayName,
+        CancellationToken cancellationToken = default) =>
+        SessionIssuanceGate.RunAsync(
+            () => LoginWithGoogleCoreAsync(providerKey, email, displayName, cancellationToken), cancellationToken);
+
+    private async Task<ServiceResult<AuthTokens>> LoginWithGoogleCoreAsync(
         string? providerKey,
         string? email,
         string? displayName,
@@ -164,7 +177,12 @@ public sealed class AuthService(
         return await IssueTokensAsync(user, cancellationToken);
     }
 
-    public async Task<ServiceResult<AuthTokens>> RefreshAsync(
+    public Task<ServiceResult<AuthTokens>> RefreshAsync(
+        string? rawRefreshToken,
+        CancellationToken cancellationToken = default) =>
+        SessionIssuanceGate.RunAsync(() => RefreshCoreAsync(rawRefreshToken, cancellationToken), cancellationToken);
+
+    private async Task<ServiceResult<AuthTokens>> RefreshCoreAsync(
         string? rawRefreshToken,
         CancellationToken cancellationToken = default)
     {

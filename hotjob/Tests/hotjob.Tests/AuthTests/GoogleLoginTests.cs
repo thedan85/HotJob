@@ -1,7 +1,6 @@
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
 using hotjob.Services.Common;
-using hotjob.Services.Account.EmailVerification;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -43,24 +42,18 @@ public sealed class GoogleLoginTests
     }
 
     [Fact]
-    public async Task GoogleLogin_AfterVerifiedEmailChange_UsesSameExternalAccount()
+    public async Task GoogleLogin_RepeatLinkedLogin_UsesSameExternalAccount()
     {
         await using var fx = await TestFixture.CreateAsync();
         await EnsureCandidateRoleAsync(fx);
         var first = await fx.AuthService.LoginWithGoogleAsync(
             ProviderKey, "google@example.com", "Google Person");
         Assert.True(first.Success);
-        var verification = new EmailVerificationService(fx.UserManager, fx.Db);
-        var request = await verification.BeginEmailChangeAsync(first.Data!.UserId, "changed@example.com");
-        Assert.True(request.Success);
-        Assert.True((await verification.ConfirmEmailChangeAsync(
-            first.Data.UserId, "changed@example.com", request.Data!)).Success);
-
         var next = await fx.AuthService.LoginWithGoogleAsync(
             ProviderKey, "google@example.com", "Google Person");
         Assert.True(next.Success);
         Assert.Equal(first.Data.UserId, next.Data!.UserId);
-        Assert.Equal("changed@example.com", next.Data.Email);
+        Assert.Equal("google@example.com", next.Data.Email);
         Assert.Equal(1, await fx.Db.Users.CountAsync());
     }
 

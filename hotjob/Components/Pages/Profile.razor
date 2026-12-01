@@ -468,12 +468,7 @@ else
                     </label>
                 </EditForm>
             </section>
-            <section id="change-email" class="profile-box" aria-labelledby="change-email-title">
-                <div class="profile-box-heading"><div><h2 id="change-email-title">Change email</h2><p>Your email is used for signing in and account recovery.</p></div></div>
-                <p>Current email: <strong>@profileForm.Email</strong> <span class="profile-badge">@(emailConfirmed ? "Verified" : "Not verified")</span></p>
-                <p>Email changes are not available yet.</p>
-                <button class="profile-btn profile-btn-secondary" type="button" disabled>Change email — Coming soon</button>
-            </section>
+            <ChangeEmailSection CurrentEmail="@profileForm.Email" EmailConfirmed="@emailConfirmed" />
             <ChangePasswordSection />
         </main>
     </div>

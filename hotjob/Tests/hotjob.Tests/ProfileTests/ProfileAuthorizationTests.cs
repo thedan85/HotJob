@@ -143,6 +143,8 @@ public sealed class ProfileAuthorizationTests
             collection.AddSingleton<AuthenticationStateProvider>(
                 services => services.GetRequiredService<HotJobAuthStateProvider>());
             collection.AddSingleton<IAccountService>(fx.Service);
+            collection.AddSingleton<hotjob.Services.Account.EmailChange.IEmailChangeService>(
+                hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CreateService(fx, new hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CaptureSender()));
             collection.AddSingleton<ICandidatePremiumService>(new CandidatePremiumService(fx.Db, TimeProvider.System));
             collection.AddSingleton(new CircuitDbGate());
             collection.AddSingleton<IResumeService>(new ResumeService(fx.Db,

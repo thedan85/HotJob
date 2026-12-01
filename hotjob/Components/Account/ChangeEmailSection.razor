@@ -1,0 +1,156 @@
+@using hotjob.Services.Account.EmailChange
+@using hotjob.Services.Authentication
+@inject IEmailChangeService EmailChange
+@inject HotJobAuthStateProvider AuthStateProvider
+@inject NavigationManager NavigationManager
+@inject IJSRuntime JS
+@inject ILogger<ChangeEmailSection> Logger
+
+<section id="change-email" class="profile-box" aria-labelledby="change-email-title">
+    <div class="profile-box-heading"><div><h2 id="change-email-title">Change email</h2><p>Your email is used for signing in and account recovery.</p></div></div>
+    <p>Current email: <strong>@CurrentEmail</strong> <span class="profile-badge">@(EmailConfirmed ? "Verified" : "Not verified")</span></p>
+    @if (!loaded)
+    {
+        <p role="status">Checking account...</p>
+    }
+    else if (!eligible)
+    {
+        <p>@(statusError ?? "Email changes are available for verified local accounts only. Google-linked accounts cannot change their email here.")</p>
+    }
+    else if (stage == 0)
+    {
+        <button class="profile-btn profile-btn-secondary" type="button" @onclick="() => stage = 1">Change email address</button>
+    }
+    else if (stage == 1)
+    {
+        <div class="profile-form-grid" aria-busy="@(busy ? "true" : "false")">
+            <label class="profile-field-wide">Current email<input type="email" value="@CurrentEmail" readonly /></label>
+            <label class="profile-field-wide">Current password
+                <span class="email-password">
+                    <input type="@(showPassword ? "text" : "password")" @bind="password" autocomplete="current-password" disabled="@busy" />
+                    <button type="button" @onclick="() => showPassword = !showPassword" aria-label="@(showPassword ? "Hide password" : "Show password")" disabled="@busy">@(showPassword ? "Hide" : "Show")</button>
+                </span>
+            </label>
+            <label>New email<input type="email" @bind="newEmail" autocomplete="email" maxlength="254" disabled="@busy" /></label>
+            <label>Confirm new email<input type="email" @bind="confirmEmail" maxlength="254" disabled="@busy" /></label>
+        </div>
+        <p>Your current email remains active until you confirm the change.</p>
+        @ErrorContent
+        <div class="cv-form-actions">
+            <button class="profile-btn profile-btn-primary" type="button" @onclick="SendAsync" disabled="@busy">@(busy ? "Sending..." : "Send verification code")</button>
+            <button class="profile-btn profile-btn-secondary" type="button" @onclick="CancelAsync" disabled="@busy">Cancel</button>
+        </div>
+    }
+    else if (challenge is not null)
+    {
+        <div class="email-otp">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+            <h3>Check your inbox</h3>
+            <p>Enter the code sent to <strong>@challenge.Email</strong>.</p>
+            <label for="email-change-code">Six-digit verification code</label>
+            <input id="email-change-code" class="email-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" @bind="code" @bind:event="oninput" disabled="@busy" />
+            <p>Code expires at @FormatUtc(challenge.ExpiresAt). Resend available at @FormatUtc(challenge.ResendAfter).</p>
+            @ErrorContent
+            <div class="cv-form-actions">
+                <button class="profile-btn profile-btn-primary" type="button" @onclick="ConfirmAsync" disabled="@busy">@(busy ? "Please wait..." : "Confirm email change")</button>
+                <button class="profile-btn profile-btn-secondary" type="button" @onclick="SendAsync" disabled="@busy">Resend code</button>
+                <button class="profile-btn profile-btn-secondary" type="button" @onclick="ChangeAddressAsync" disabled="@busy">Change address</button>
+                <button class="profile-btn profile-btn-secondary" type="button" @onclick="CancelAsync" disabled="@busy">Cancel</button>
+            </div>
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public string CurrentEmail { get; set; } = "";
+    [Parameter] public bool EmailConfirmed { get; set; }
+    private bool loaded, eligible, busy, showPassword;
+    private int stage;
+    private string password = "", newEmail = "", confirmEmail = "", code = "";
+    private string? statusError;
+    private IReadOnlyList<string> errors = [];
+    private EmailChangeChallengeStatus? challenge;
+    private static string FormatUtc(DateTimeOffset value) => value.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss 'UTC'");
+
+    private RenderFragment ErrorContent => @<text>
+        @if (errors.Count > 0)
+        {
+            <div class="profile-save-message is-error" role="alert"><ul>@foreach (var error in errors) { <li>@error</li> }</ul></div>
+        }
+    </text>;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var result = await EmailChange.GetStatusAsync();
+            eligible = result.Success && result.Data?.Eligible == true;
+            if (!result.Success) statusError = result.Errors.FirstOrDefault() ?? "Unable to check your account.";
+        }
+        catch (Exception ex) { Logger.LogWarning(ex, "Unable to check email change eligibility."); statusError = "Unable to check your account right now."; }
+        finally { loaded = true; }
+    }
+
+    private async Task SendAsync()
+    {
+        if (busy) return;
+        busy = true;
+        errors = [];
+        try
+        {
+            var result = await EmailChange.BeginAsync(password, newEmail, confirmEmail);
+            if (!result.Success) { errors = result.Errors; return; }
+            var status = await EmailChange.GetStatusAsync();
+            if (!status.Success || status.Data?.Challenge is not { } active || active.Id != result.Data)
+            { errors = ["Unable to retrieve the verification challenge. Please try again."]; return; }
+            challenge = active;
+            code = "";
+            stage = 2;
+        }
+        catch (Exception ex) { Logger.LogWarning(ex, "Email change request failed."); errors = ["Unable to send a verification code right now."]; }
+        finally { busy = false; }
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (busy || challenge is null) return;
+        busy = true;
+        errors = [];
+        try
+        {
+            var result = await EmailChange.ConfirmAsync(challenge.Id, code);
+            if (!result.Success) { errors = result.Errors; return; }
+            password = code = "";
+            try { await JS.InvokeAsync<AuthApiResult>("hotjobAuth.logout"); }
+            catch (Exception ex) when (ex is JSException or InvalidOperationException or OperationCanceledException)
+            { Logger.LogWarning(ex, "Email changed, but refresh cookie cleanup failed."); }
+            finally
+            {
+                AuthStateProvider.SignOut();
+                NavigationManager.NavigateTo("/login?emailChanged=1", forceLoad: true);
+            }
+        }
+        catch (Exception ex) { Logger.LogWarning(ex, "Email change confirmation failed."); errors = ["Unable to confirm the email change right now."]; }
+        finally { busy = false; }
+    }
+
+    private async Task CancelAsync() => await CancelCoreAsync(false);
+    private async Task ChangeAddressAsync() => await CancelCoreAsync(true);
+    private async Task CancelCoreAsync(bool changeAddress)
+    {
+        if (busy) return;
+        busy = true;
+        errors = [];
+        try
+        {
+            var result = await EmailChange.CancelAsync();
+            if (!result.Success) { errors = result.Errors; return; }
+            challenge = null;
+            code = "";
+            if (!changeAddress) { password = newEmail = confirmEmail = ""; }
+            stage = changeAddress ? 1 : 0;
+        }
+        catch (Exception ex) { Logger.LogWarning(ex, "Email change cancellation failed."); errors = ["Unable to cancel the email change right now."]; }
+        finally { busy = false; }
+    }
+}

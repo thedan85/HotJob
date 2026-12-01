@@ -87,8 +87,8 @@ public sealed class ProfileEmailReadOnlyTests
         Assert.DoesNotContain("Changing email is not available yet", source);
         Assert.Contains("result.Data.EmailConfirmed", source);
         Assert.Contains("account recovery", source);
-        Assert.Contains("id=\"change-email\"", source);
-        Assert.Contains("Coming soon", source);
+        Assert.Contains("href=\"/profile#change-email\"", source);
+        Assert.Contains("<ChangeEmailSection", source);
         Assert.DoesNotContain("Email = profileForm.Email,", source);
         Assert.DoesNotContain("@bind-Value=\"profileForm.Email\"", source);
     }

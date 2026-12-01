@@ -17,6 +17,7 @@ public sealed class ProfileAnchorTests
         // Browser checks cover activation and scrolling; this test requires the source checkout.
         var profile = ReadSource("hotjob/Components/Pages/Profile.razor");
         var passwordSection = ReadSource("hotjob/Components/Account/ChangePasswordSection.razor");
+        var emailSection = ReadSource("hotjob/Components/Account/ChangeEmailSection.razor");
         var app = ReadSource("hotjob/Components/App.razor");
         var baseMatch = Regex.Match(app, "<base\\s+href=\"(?<href>[^\"]+)\"");
         Assert.True(baseMatch.Success);
@@ -29,7 +30,7 @@ public sealed class ProfileAnchorTests
 
         Assert.Equal("/profile", destination.AbsolutePath);
         Assert.Equal($"#{targetId}", destination.Fragment);
-        Assert.Contains($"id=\"{targetId}\"", profile + passwordSection);
+        Assert.Contains($"id=\"{targetId}\"", profile + passwordSection + emailSection);
     }
 
     private static string ReadSource(string relativePath)

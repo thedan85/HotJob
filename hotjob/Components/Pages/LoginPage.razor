@@ -25,6 +25,7 @@
 
             <PasswordChangedNotice Flag="@PasswordChanged" />
             <PasswordResetNotice Flag="@PasswordReset" />
+            <EmailChangedNotice Flag="@EmailChanged" />
             @if (verificationExpanded && CheckEmail == "1")
             {
                 <div class="verification-alert verification-alert--success" role="status">
@@ -170,6 +171,9 @@
 
     [SupplyParameterFromQuery(Name = "passwordChanged")]
     private string? PasswordChanged { get; set; }
+
+    [SupplyParameterFromQuery(Name = "emailChanged")]
+    private string? EmailChanged { get; set; }
 
     [SupplyParameterFromQuery(Name = "passwordReset")]
     private string? PasswordReset { get; set; }

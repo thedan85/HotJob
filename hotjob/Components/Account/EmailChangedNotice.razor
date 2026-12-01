@@ -1,0 +1,8 @@
+@if (Flag == "1")
+{
+    <div class="form-message success" role="status">Email changed successfully. Please sign in with your new email and existing password.</div>
+}
+
+@code {
+    [Parameter] public string? Flag { get; set; }
+}
