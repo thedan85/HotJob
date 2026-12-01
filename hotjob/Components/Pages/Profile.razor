@@ -1,5 +1,5 @@
 @page "/profile"
-@implements IDisposable
+@implements IAsyncDisposable
 @rendermode InteractiveServer
 @using System.Security.Claims
 @using hotjob.Components.Account
@@ -21,6 +21,7 @@
 @inject ICandidateSearchService CandidateSearchService
 @inject ICandidatePremiumService CandidatePremiumService
 @inject CircuitDbGate CircuitDbGate
+@inject IJSRuntime JS
 
 <PageTitle>Your profile | HotJob</PageTitle>
 
@@ -76,10 +77,13 @@ else
                     <span class="profile-status @(string.IsNullOrWhiteSpace(profileForm.JobSeekingStatus) ? "profile-status-empty" : string.Empty)"><span></span> @(string.IsNullOrWhiteSpace(profileForm.JobSeekingStatus) ? "Add your job seeking status" : profileForm.JobSeekingStatus)</span>
                 </div>
                 <nav class="profile-nav" aria-label="Profile sections">
-                    <a class="active" href="/profile#personal-info">Personal details</a>
-                    <a href="/profile#cv-management">Manage CVs <span>(@resumes.Count)</span></a>
-                    <a href="/profile#preferences">Career preferences</a>
-                    <a href="/profile#change-password">Change password</a>
+                    <div class="profile-nav-heading">My profile</div>
+                    <a href="/profile#personal-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3-7 8-7s8 3 8 7"/></svg> Personal details</a>
+                    <a href="/profile#cv-management"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></svg> Manage CVs <span>(@resumes.Count)</span></a>
+                    <a href="/profile#preferences"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg> Career preferences</a>
+                    <div class="profile-nav-heading">Account security</div>
+                    <a href="/profile#change-email"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg> Change email</a>
+                    <a href="/profile#change-password"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg> Change password</a>
                 </nav>
             </div>
         </aside>
@@ -93,7 +97,10 @@ else
                     <DataAnnotationsValidator />
                     <div class="profile-form-grid">
                         <label>Full name <InputText @bind-Value="profileForm.FullName" /></label>
-                        <label>Email <InputText @bind-Value="profileForm.Email" type="email" /></label>
+                        <div class="profile-email-field">
+                            <label>Email <input value="@profileForm.Email" type="email" readonly aria-describedby="profile-email-notice" /></label>
+                            <p id="profile-email-notice">Used for signing in and account recovery. <strong>@(emailConfirmed ? "Verified" : "Not verified")</strong> · <a href="/profile#change-email">Change email</a></p>
+                        </div>
                         <label>Date of birth <InputDate Type="InputDateType.Date" @bind-Value="profileForm.DateOfBirth" /></label>
                         <label>Gender
                             <InputSelect @bind-Value="profileForm.Gender">
@@ -461,6 +468,12 @@ else
                     </label>
                 </EditForm>
             </section>
+            <section id="change-email" class="profile-box" aria-labelledby="change-email-title">
+                <div class="profile-box-heading"><div><h2 id="change-email-title">Change email</h2><p>Your email is used for signing in and account recovery.</p></div></div>
+                <p>Current email: <strong>@profileForm.Email</strong> <span class="profile-badge">@(emailConfirmed ? "Verified" : "Not verified")</span></p>
+                <p>Email changes are not available yet.</p>
+                <button class="profile-btn profile-btn-secondary" type="button" disabled>Change email — Coming soon</button>
+            </section>
             <ChangePasswordSection />
         </main>
     </div>
@@ -476,6 +489,9 @@ else
 
     private bool isLoading = true;
     private bool isPremium;
+    private bool emailConfirmed;
+    private IJSObjectReference? profileModule;
+    private IJSObjectReference? profileNavigation;
     private bool hasLoadedOnce;
     private bool isSaving;
     private bool saveIsError;
@@ -547,8 +563,29 @@ else
         }
     }
 
-    public void Dispose() =>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!isLoading && string.IsNullOrWhiteSpace(errorMessage) && profileModule is null)
+        {
+            profileModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/profile-navigation.js");
+            profileNavigation = await profileModule.InvokeAsync<IJSObjectReference>("init");
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
         AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        try
+        {
+            if (profileNavigation is not null)
+            {
+                await profileNavigation.InvokeVoidAsync("dispose");
+                await profileNavigation.DisposeAsync();
+            }
+            if (profileModule is not null) await profileModule.DisposeAsync();
+        }
+        catch (JSDisconnectedException) { }
+    }
 
     private async Task<string> GetUserIdAsync()
     {
@@ -583,6 +620,7 @@ else
             }
 
             isPremium = await CircuitDbGate.RunAsync(() => CandidatePremiumService.IsPremiumAsync(userId));
+            emailConfirmed = result.Data.EmailConfirmed;
 
             var candidate = result.Data.Candidate;
             profileForm = new ProfileForm
@@ -647,7 +685,6 @@ else
         var result = await AccountService.UpdateProfileAsync(userId, new UpdateProfileRequest
         {
             FullName = profileForm.FullName,
-            Email = profileForm.Email,
             DateOfBirth = profileForm.DateOfBirth,
             Gender = profileForm.Gender,
             Address = profileForm.Address,

@@ -105,6 +105,13 @@ public sealed class TokenServiceTests
             AccountType = DTOs.Authentication.AccountType.Candidate
         });
         Assert.True(register.Success, string.Join("; ", register.Errors));
+        var user = await fx.UserManager.FindByIdAsync(register.Data!.UserId);
+        Assert.NotNull(user);
+        var rawToken = await fx.UserManager.GenerateEmailConfirmationTokenAsync(user);
+        var token = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(
+            System.Text.Encoding.UTF8.GetBytes(rawToken));
+        var verification = new hotjob.Services.Account.EmailVerification.EmailVerificationService(fx.UserManager, fx.Db);
+        Assert.True((await verification.ConfirmRegistrationAsync(user.Id, token)).Success);
 
         var login = await fx.AuthService.LoginAsync(new DTOs.Authentication.LoginRequest
         {

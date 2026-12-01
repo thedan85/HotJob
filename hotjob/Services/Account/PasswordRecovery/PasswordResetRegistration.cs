@@ -23,6 +23,7 @@ public static class PasswordResetRegistration
         services.AddSingleton<PasswordResetRateLimiter>();
         services.AddSingleton<PasswordResetQueue>();
         services.AddSingleton<PasswordResetLink>();
+        services.TryAddSingleton<hotjob.Services.Email.PublicBaseUrlProvider>();
         services.AddScoped<IPasswordResetService, PasswordResetService>();
         services.AddScoped<PasswordResetDelivery>();
         services.AddHostedService<PasswordResetWorker>();

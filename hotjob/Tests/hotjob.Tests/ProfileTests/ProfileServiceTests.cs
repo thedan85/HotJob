@@ -67,7 +67,7 @@ public sealed class ProfileServiceTests
     }
 
     [Fact]
-    public async Task Update_Email_Duplicate_ReturnsConflict()
+    public async Task Update_Email_Duplicate_IsRejectedAsUnavailable()
     {
         await using var fx = await TestFixture.CreateAsync();
         var first = await RegisterCandidateAsync(fx, "first@example.com");
@@ -79,7 +79,8 @@ public sealed class ProfileServiceTests
         });
 
         Assert.False(result.Success);
-        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains("Changing email is not available yet", result.Errors);
     }
 
     [Fact]

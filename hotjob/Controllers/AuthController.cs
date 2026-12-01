@@ -82,7 +82,7 @@ public sealed class AuthController(
         var emailVerified = principal.FindFirstValue("email_verified");
         await HttpContext.SignOutAsync(IdentityConstants.ExternalScheme);
 
-        if (bool.TryParse(emailVerified, out var verified) && !verified)
+        if (!bool.TryParse(emailVerified, out var verified) || !verified)
         {
             logger.LogWarning("Google login rejected: Google reported an unverified email.");
             return Redirect(GoogleErrorPath);

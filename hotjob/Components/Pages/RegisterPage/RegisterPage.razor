@@ -6,6 +6,7 @@
 @using hotjob.Services.Account
 @inject IAccountService AccountService
 @inject ILogger<RegisterPage> Logger
+@inject NavigationManager NavigationManager
 
 <PageTitle>Create your HotJob account</PageTitle>
 
@@ -121,10 +122,8 @@
             var result = await AccountService.RegisterAsync(form);
             if (result.Success)
             {
-                isSuccess = true;
-                message = "Your account is ready. Welcome to HotJob.";
-                form = new RegisterAccountRequest { AccountType = AccountType.Candidate };
-                agreedToTerms = false;
+                NavigationManager.NavigateTo(result.Data?.VerificationEmailSent == true
+                    ? "/login?checkEmail=1" : "/login?checkEmail=0");
             }
             else
             {

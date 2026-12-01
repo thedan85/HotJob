@@ -68,6 +68,9 @@ public sealed class AuthService(
         }
 
         await userManager.ResetAccessFailedCountAsync(user);
+        if (!user.EmailConfirmed)
+            return ServiceResult<AuthTokens>.Fail(
+                ServiceErrorType.Unauthorized, "Please verify your email before signing in. You can request another verification email.");
         return await IssueTokensAsync(user, cancellationToken);
     }
 
@@ -107,7 +110,26 @@ public sealed class AuthService(
                 return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
             }
 
-            // Verified Google email matches an existing password account: attach the login.
+            // An unconfirmed local account may have been pre-registered by someone
+            // other than the verified Google mailbox owner. Never preserve that password.
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            if (!user.EmailConfirmed)
+            {
+                if (await userManager.HasPasswordAsync(user))
+                {
+                    var removePassword = await userManager.RemovePasswordAsync(user);
+                    if (!removePassword.Succeeded)
+                        return ServiceResult<AuthTokens>.Fail(
+                            ServiceErrorType.Conflict, "This Google account could not be linked to the existing account.");
+                }
+
+                user.EmailConfirmed = true;
+                var confirmResult = await userManager.UpdateAsync(user);
+                if (!confirmResult.Succeeded)
+                    return ServiceResult<AuthTokens>.Fail(
+                        ServiceErrorType.Conflict, "This Google account could not be linked to the existing account.");
+            }
+
             var linkResult = await userManager.AddLoginAsync(
                 user, new UserLoginInfo(GoogleLoginProvider, providerKey, GoogleLoginProvider));
             if (!linkResult.Succeeded)
@@ -115,11 +137,28 @@ public sealed class AuthService(
                 return ServiceResult<AuthTokens>.Fail(
                     ServiceErrorType.Conflict, "This Google account could not be linked to the existing account.");
             }
+            await transaction.CommitAsync(cancellationToken);
         }
         else if (!user.IsActive)
         {
             logger.LogWarning("Google login blocked for disabled account {UserId}.", user.Id);
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
+        }
+
+        if (!user.EmailConfirmed)
+        {
+            // A linked Google identity proves only its own verified email, not a
+            // different unconfirmed address changed through the existing profile flow.
+            if (!string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase))
+                return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Email verification is required.");
+            await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+            if (await userManager.HasPasswordAsync(user) &&
+                !(await userManager.RemovePasswordAsync(user)).Succeeded)
+                return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Email verification is required.");
+            user.EmailConfirmed = true;
+            if (!(await userManager.UpdateAsync(user)).Succeeded)
+                return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Email verification is required.");
+            await transaction.CommitAsync(cancellationToken);
         }
 
         return await IssueTokensAsync(user, cancellationToken);
@@ -169,6 +208,9 @@ public sealed class AuthService(
         {
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
         }
+
+        if (!user.EmailConfirmed)
+            return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Email verification is required.");
 
         // Rotation: revoke the presented token and link it to its replacement.
         var newRawToken = tokenService.GenerateRefreshToken();
@@ -235,6 +277,9 @@ public sealed class AuthService(
         {
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
         }
+
+        if (!user.EmailConfirmed)
+            return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Email verification is required.");
 
         var roles = await userManager.GetRolesAsync(user);
         var accessToken = tokenService.CreateAccessToken(user, roles, out var accessExpiresAtUtc);

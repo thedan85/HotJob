@@ -36,6 +36,7 @@ public sealed class SmtpEmailSender(
         {
             // SMTP exception text (including authentication responses) is untrusted.
             logger.LogWarning("SMTP email delivery failed ({FailureType}).", exception.GetType().Name);
+            throw new InvalidOperationException("Email delivery failed.");
         }
     }
 }

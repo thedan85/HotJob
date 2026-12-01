@@ -113,17 +113,16 @@ public sealed class RequestInfrastructureTests
     }
 
     [Theory]
-    [InlineData(null, "http://localhost:5168/", "http://localhost:5168/")]
-    [InlineData("https://public.example/app", "http://untrusted.test/", "https://public.example/app/")]
+    [InlineData(null, "http://localhost:5168/", "http://localhost:5168")]
+    [InlineData("https://public.example/app", "http://untrusted.test/", "https://public.example/app")]
     [InlineData("javascript:alert(1)", "https://fallback.test/", null)]
     [InlineData("https://user:pass@example.test", "https://fallback.test/", null)]
     [InlineData("https://example.test/?x=1", "https://fallback.test/", null)]
     [InlineData("https://example.test/#fragment", "https://fallback.test/", null)]
     public void BaseUrl_PrefersConfiguredValueAndRejectsUnsafeUris(string? configured, string fallback, string? expected)
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["App:BaseUrl"] = configured }).Build();
-        Assert.Equal(expected, new PasswordResetLink(config).ResolveBaseUrl(fallback));
+        var provider = hotjob.Tests.EmailVerificationTests.PublicBaseUrlTests.Create(configured, "Development");
+        Assert.Equal(expected, new PasswordResetLink(provider).ResolveBaseUrl(fallback));
     }
 
     [Fact]

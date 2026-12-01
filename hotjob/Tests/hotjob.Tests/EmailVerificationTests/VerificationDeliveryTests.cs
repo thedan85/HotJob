@@ -1,0 +1,127 @@
+using hotjob.Services.Account.EmailVerification;
+using hotjob.Services.Account;
+using hotjob.DTOs.Authentication;
+using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Tests.PasswordRecoveryTests;
+using hotjob.Tests.Support;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.WebUtilities;
+
+namespace hotjob.Tests.EmailVerificationTests;
+
+public sealed class VerificationDeliveryTests
+{
+    [Theory]
+    [InlineData(AccountType.Candidate)]
+    [InlineData(AccountType.Employer)]
+    public async Task RegistrationCreatesUnconfirmedAccountAndSendsEmail(AccountType accountType)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var sender = new FakeEmailSender();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+        var service = new AccountService(fx.UserManager, fx.RoleManager, fx.Db, fx.AuthService,
+            NullLogger<AccountService>.Instance, delivery);
+        var result = await service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "new@example.test", Password = "Str0ng!Pass", FullName = "New User",
+            AccountType = accountType, CompanyName = accountType == AccountType.Employer ? "Example Company" : null,
+            Position = accountType == AccountType.Employer ? "Manager" : null
+        });
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False((await fx.UserManager.FindByIdAsync(result.Data!.UserId))!.EmailConfirmed);
+        Assert.True(result.Data.VerificationEmailSent);
+        Assert.Single(sender.Messages);
+    }
+
+    [Fact]
+    public async Task RegistrationSurvivesDeliveryFailureAndReportsNoEmailSent()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var sender = new FakeEmailSender { Failure = new InvalidOperationException("smtp failure") };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+        var service = new AccountService(fx.UserManager, fx.RoleManager, fx.Db, fx.AuthService,
+            NullLogger<AccountService>.Instance, delivery);
+        var result = await service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "new@example.test", Password = "Str0ng!Pass", FullName = "New User",
+            AccountType = AccountType.Candidate
+        });
+        Assert.True(result.Success);
+        Assert.False(result.Data!.VerificationEmailSent);
+        Assert.False((await fx.UserManager.FindByIdAsync(result.Data.UserId))!.EmailConfirmed);
+    }
+
+    [Fact]
+    public async Task RegistrationEmailLinkConfirmsBeforePasswordLogin()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var sender = new FakeEmailSender();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+        var service = new AccountService(fx.UserManager, fx.RoleManager, fx.Db, fx.AuthService,
+            NullLogger<AccountService>.Instance, delivery);
+        var registered = await service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "person@example.test", Password = "Str0ng!Pass", FullName = "Person",
+            AccountType = AccountType.Candidate
+        });
+        Assert.True(registered.Success);
+        var login = new LoginRequest { Email = "person@example.test", Password = "Str0ng!Pass" };
+        Assert.False((await fx.AuthService.LoginAsync(login)).Success);
+        var html = Assert.Single(sender.Messages).Body;
+        var href = System.Text.RegularExpressions.Regex.Match(html, "href=\"([^\"]+)\"").Groups[1].Value;
+        var query = QueryHelpers.ParseQuery(new Uri(System.Net.WebUtility.HtmlDecode(href)).Query);
+        var verification = new EmailVerificationService(fx.UserManager, fx.Db);
+        Assert.True((await verification.ConfirmRegistrationAsync(query["userId"]!, query["token"]!)).Success);
+        Assert.True((await fx.AuthService.LoginAsync(login)).Success);
+    }
+
+    [Fact]
+    public async Task DeliveryUsesTrustedBaseAndConfiguredLifetime()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("candidate@example.test");
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+        var sender = new FakeEmailSender();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/app/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions { TokenLifetime = TimeSpan.FromMinutes(30) }),
+            NullLogger<RegistrationVerificationDelivery>.Instance);
+
+        Assert.True(await delivery.SendAsync(user.Id));
+        var mail = Assert.Single(sender.Messages);
+        Assert.Equal(user.Email, mail.To);
+        Assert.Contains("https://example.test/app/confirm-email?", mail.Body);
+        Assert.Contains("30 minutes", mail.Body);
+        Assert.DoesNotContain("attacker.test", mail.Body);
+    }
+
+    [Fact]
+    public async Task DeliveryFailureDoesNotConfirmOrDeleteAccount()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("candidate@example.test");
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+        var sender = new FakeEmailSender { Failure = new InvalidOperationException("smtp failure") };
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+
+        Assert.False(await delivery.SendAsync(user.Id));
+        Assert.False((await fx.UserManager.FindByIdAsync(user.Id))!.EmailConfirmed);
+    }
+}
