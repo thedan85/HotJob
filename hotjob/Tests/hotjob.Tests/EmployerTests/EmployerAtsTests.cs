@@ -25,13 +25,13 @@ namespace hotjob.Tests;
 public sealed class EmployerAtsTests
 {
     private static ApplicantService Applicants(TestFixture fx) =>
-        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance);
+        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
 
     private static InterviewService Interviews(TestFixture fx) =>
         new(new ApplicantRepository(fx.Db), TimeProvider.System, NullLogger<InterviewService>.Instance);
 
     private static NotificationService Notifier(TestFixture fx) =>
-        new(new ApplicantRepository(fx.Db));
+        new(new ApplicantRepository(fx.Db), TimeProvider.System);
 
     // The guard loads Employer.Company through a tracked query; drop the seeded
     // state so the service reads fresh rows instead of the fixture's identity map.

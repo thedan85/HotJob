@@ -1,9 +1,11 @@
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
+using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -12,7 +14,9 @@ namespace hotjob.Services.Admin;
 public sealed class EmployerAdminService(
     ApplicationDbContext dbContext,
     IAdminAuditService auditService,
-    ILogger<EmployerAdminService> logger) : IEmployerAdminService
+    ILogger<EmployerAdminService> logger,
+    TimeProvider timeProvider,
+    INotificationBroadcaster? broadcaster = null) : IEmployerAdminService
 {
     private const int MaxReasonLength = 500;
 
@@ -114,27 +118,35 @@ public sealed class EmployerAdminService(
         CancellationToken cancellationToken = default)
     {
         AdminWriteTransaction.EnsureNone(dbContext);
-        var employer = await FindAsync(employerId, cancellationToken);
+        var employer = await FindSnapshotAsync(employerId, cancellationToken);
         if (employer is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
         if (employer.MembershipStatus != MembershipStatus.Pending)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only pending employers can be approved (current status: {employer.MembershipStatus}).");
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
-        {
-            employer.MembershipStatus = MembershipStatus.Active;
-            employer.IsActive = true;
-            await dbContext.SaveChangesAsync(cancellationToken);
+        var companyName = employer.Company?.CompanyName ?? string.Empty;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var result = await ApplyDecisionAsync(
+            employer,
+            now,
+            ct => dbContext.Employers
+                .Where(row => row.Id == employerId
+                    && row.MembershipStatus == employer.MembershipStatus
+                    && row.IsActive == employer.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.MembershipStatus, MembershipStatus.Active)
+                    .SetProperty(row => row.IsActive, true),
+                    ct),
+            AuditActions.EmployerApprove,
+            $"Approved employer '{employer.FullName}' for '{companyName}'.",
+            NotificationKinds.MembershipApproved,
+            NotificationText.Title($"Membership for '{companyName}' approved"),
+            NotificationText.Content($"Your membership for '{companyName}' was approved."),
+            cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.EmployerApprove,
-                AuditTargetTypes.Employer,
-                employer.Id.ToString(),
-                $"Approved employer '{employer.FullName}' for '{employer.Company.CompanyName}'.");
-        }, cancellationToken);
-
-        logger.LogInformation("Admin {AdminId} approved employer {EmployerId}.", adminUserId, employerId);
-        return ServiceResult.Ok();
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} approved employer {EmployerId}.", adminUserId, employerId);
+        return result;
     }
 
     public async Task<ServiceResult> RejectAsync(
@@ -150,30 +162,39 @@ public sealed class EmployerAdminService(
         if (trimmed.Length > MaxReasonLength)
             return ServiceResult.Fail(ServiceErrorType.Validation, $"The reason must be at most {MaxReasonLength} characters.");
 
-        var employer = await FindAsync(employerId, cancellationToken);
+        var employer = await FindSnapshotAsync(employerId, cancellationToken);
         if (employer is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
         if (employer.MembershipStatus != MembershipStatus.Pending)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only pending employers can be rejected (current status: {employer.MembershipStatus}).");
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
-        {
-            employer.MembershipStatus = MembershipStatus.Rejected;
-            employer.IsActive = false;
-            employer.DeactivatedAt = DateTime.UtcNow;
-            employer.DeactivatedByAdminId = adminUserId;
-            employer.DeactivationReason = trimmed;
-            await dbContext.SaveChangesAsync(cancellationToken);
+        var companyName = employer.Company?.CompanyName ?? string.Empty;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var result = await ApplyDecisionAsync(
+            employer,
+            now,
+            ct => dbContext.Employers
+                .Where(row => row.Id == employerId
+                    && row.MembershipStatus == employer.MembershipStatus
+                    && row.IsActive == employer.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.MembershipStatus, MembershipStatus.Rejected)
+                    .SetProperty(row => row.IsActive, false)
+                    .SetProperty(row => row.DeactivatedAt, now)
+                    .SetProperty(row => row.DeactivatedByAdminId, adminUserId)
+                    .SetProperty(row => row.DeactivationReason, trimmed),
+                    ct),
+            AuditActions.EmployerReject,
+            $"Rejected employer '{employer.FullName}' for '{companyName}': {trimmed}",
+            NotificationKinds.MembershipRejected,
+            NotificationText.Title($"Membership for '{companyName}' rejected"),
+            NotificationText.Content($"Your membership for '{companyName}' was rejected. Reason: {trimmed}"),
+            cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.EmployerReject,
-                AuditTargetTypes.Employer,
-                employer.Id.ToString(),
-                $"Rejected employer '{employer.FullName}' for '{employer.Company.CompanyName}': {trimmed}");
-        }, cancellationToken);
-
-        logger.LogInformation("Admin {AdminId} rejected employer {EmployerId}. Reason: {Reason}", adminUserId, employerId, trimmed);
-        return ServiceResult.Ok();
+        // The reason is private: it stays in the audit entry and the recipient message.
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} rejected employer {EmployerId}.", adminUserId, employerId);
+        return result;
     }
 
     public async Task<ServiceResult> DeactivateAsync(
@@ -245,8 +266,84 @@ public sealed class EmployerAdminService(
         return ServiceResult.Ok();
     }
 
+    private async Task<ServiceResult> ApplyDecisionAsync(
+        hotjob.Models.Users.Employer original,
+        DateTime now,
+        Func<CancellationToken, Task<int>> writeEmployer,
+        string auditAction,
+        string auditDetail,
+        string kind,
+        string title,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        // The affected user remains the recipient even when this profile becomes inactive.
+        var recipientActive = await dbContext.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == original.UserId && user.IsActive, cancellationToken);
+
+        var lostRace = false;
+        try
+        {
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                // Zero rows means another decision won the state race. Fail inside the
+                // callback so the shared helper rolls back and clears tracking.
+                if (await writeEmployer(cancellationToken) == 0)
+                {
+                    lostRace = true;
+                    throw new DbUpdateConcurrencyException("Employer changed concurrently.");
+                }
+
+                // A caller may already track this employer with stale in-memory values.
+                // Refresh only that entry; unrelated tracked entities are untouched.
+                var trackedEmployer = dbContext.ChangeTracker.Entries<hotjob.Models.Users.Employer>()
+                    .FirstOrDefault(entry => entry.Entity.Id == original.Id);
+                if (trackedEmployer is not null)
+                    await trackedEmployer.ReloadAsync(cancellationToken);
+
+                if (recipientActive)
+                {
+                    dbContext.Notifications.Add(new Notification
+                    {
+                        UserId = original.UserId,
+                        Title = title,
+                        Content = content,
+                        Kind = kind,
+                        IsRead = false,
+                        CreatedAt = now
+                    });
+                }
+                await dbContext.SaveChangesAsync(cancellationToken);
+
+                await auditService.LogAsync(
+                    auditAction,
+                    AuditTargetTypes.Employer,
+                    original.Id.ToString(),
+                    auditDetail);
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            // Mapped only after RunAsync confirms rollback; no push for lost races.
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer changed concurrently.");
+        }
+
+        if (recipientActive && broadcaster is not null)
+            await broadcaster.NotifyAsync(original.UserId, title, cancellationToken);
+
+        return ServiceResult.Ok();
+    }
+
     private Task<hotjob.Models.Users.Employer?> FindAsync(int employerId, CancellationToken cancellationToken) =>
         dbContext.Employers
+            .Include(e => e.Company)
+            .FirstOrDefaultAsync(e => e.Id == employerId, cancellationToken);
+
+    // Detached snapshot: content and guards use the original values, and a later
+    // caller on this context cannot overwrite the conditional write with stale state.
+    private Task<hotjob.Models.Users.Employer?> FindSnapshotAsync(int employerId, CancellationToken cancellationToken) =>
+        dbContext.Employers
+            .AsNoTracking()
             .Include(e => e.Company)
             .FirstOrDefaultAsync(e => e.Id == employerId, cancellationToken);
 

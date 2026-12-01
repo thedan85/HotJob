@@ -11,8 +11,11 @@ namespace hotjob.Services.Employer;
 public sealed class ApplicantService(
     IApplicantRepository repo,
     ILogger<ApplicantService> logger,
+    TimeProvider timeProvider,
     INotificationBroadcaster? broadcaster = null) : IApplicantService
 {
+    private readonly TimeProvider clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+
     public async Task<ServiceResult<PagedResult<ApplicantListItemResponse>>> ListAsync(
         string? userId,
         ApplicantListQuery query,
@@ -90,48 +93,74 @@ public sealed class ApplicantService(
         if (!employerResult.Success)
             return ServiceResult<ApplicantDetailResponse>.Fail(employerResult.ErrorType!.Value, employerResult.Errors);
 
+        var app = await repo.GetOwnedForUpdateAsync(
+            employerResult.Data!.CompanyProfileId, applicationId, cancellationToken);
+        if (app is null)
+            return ServiceResult<ApplicantDetailResponse>.Fail(ServiceErrorType.NotFound, "Application not found.");
+
+        if (!IsTransitionAllowed(app.CurrentStatus, target))
+            return ServiceResult<ApplicantDetailResponse>.Fail(
+                ServiceErrorType.Conflict,
+                $"Cannot change status from {app.CurrentStatus} to {target}.");
+
+        if (app.CurrentStatus == target)
+            return await GetDetailAsync(userId, applicationId, cancellationToken);
+
+        var expectedStatus = app.CurrentStatus;
+        var candidateUserId = app.Candidate.UserId;
+        var title = NotificationText.Title($"Application {target}");
+        var content = NotificationText.Content(string.IsNullOrWhiteSpace(notes)
+            ? $"Your application for \"{app.JobPosting.Title}\" is now {target}."
+            : $"Your application for \"{app.JobPosting.Title}\" is now {target}. {notes}");
+        var now = clock.GetUtcNow().UtcDateTime;
+        string? recipient = null;
+        ApplicationStatusHistory? addedHistory = null;
+        Notification? addedNotification = null;
+        var committed = false;
+
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
         {
-            var app = await repo.GetOwnedForUpdateAsync(
-                employerResult.Data!.CompanyProfileId, applicationId, cancellationToken);
-            if (app is null)
-                return ServiceResult<ApplicantDetailResponse>.Fail(ServiceErrorType.NotFound, "Application not found.");
-
-            if (!IsTransitionAllowed(app.CurrentStatus, target))
+            var affected = await repo.TryUpdateApplicationStatusAsync(
+                employerResult.Data!.CompanyProfileId, applicationId, expectedStatus, target, cancellationToken);
+            if (affected == 0)
+            {
+                await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<ApplicantDetailResponse>.Fail(
                     ServiceErrorType.Conflict,
-                    $"Cannot change status from {app.CurrentStatus} to {target}.");
-
-            string? candidateUserId = null;
-            if (app.CurrentStatus != target)
-            {
-                app.CurrentStatus = target;
-                candidateUserId = app.Candidate.UserId;
-                repo.AddHistory(new ApplicationStatusHistory
-                {
-                    ApplicationId = app.Id,
-                    Status = target,
-                    ChangedByUserId = userId,
-                    Notes = string.IsNullOrWhiteSpace(notes) ? null : notes,
-                    ChangedAt = DateTime.UtcNow
-                });
-                repo.AddNotification(new Notification
-                {
-                    UserId = candidateUserId,
-                    Title = $"Application {target}",
-                    Content = string.IsNullOrWhiteSpace(notes)
-                        ? $"Your application for \"{app.JobPosting.Title}\" is now {target}."
-                        : $"Your application for \"{app.JobPosting.Title}\" is now {target}. {notes}",
-                    IsRead = false,
-                    CreatedAt = DateTime.UtcNow
-                });
-                await repo.SaveChangesAsync(cancellationToken);
+                    $"Application changed from {expectedStatus} before the status update.");
             }
 
+            addedHistory = new ApplicationStatusHistory
+            {
+                ApplicationId = app.Id,
+                Status = target,
+                ChangedByUserId = userId,
+                Notes = string.IsNullOrWhiteSpace(notes) ? null : notes,
+                ChangedAt = now
+            };
+            repo.AddHistory(addedHistory);
+
+            // Generated messages go only to a still-active candidate account.
+            if (await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
+            {
+                addedNotification = new Notification
+                {
+                    UserId = candidateUserId,
+                    Title = title,
+                    Content = content,
+                    Kind = NotificationKinds.ApplicationStatusChanged,
+                    RelatedJobPostingId = null,
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                repo.AddNotification(addedNotification);
+                recipient = candidateUserId;
+            }
+
+            await repo.SaveChangesAsync(cancellationToken);
             await tx.CommitAsync(cancellationToken);
-            if (candidateUserId is not null && broadcaster is not null)
-                await broadcaster.NotifyAsync(candidateUserId, $"Application {target}", cancellationToken);
+            committed = true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -139,6 +168,22 @@ public sealed class ApplicantService(
             logger.LogError(ex, "Update application {ApplicationId} status failed.", applicationId);
             throw;
         }
+        finally
+        {
+            // Covers Conflict, save/commit failures and cancellation. Only this
+            // call's instances are detached; unrelated tracked work is untouched.
+            if (!committed)
+            {
+                if (addedHistory is not null)
+                    repo.DetachHistory(addedHistory);
+                if (addedNotification is not null)
+                    repo.DetachNotification(addedNotification);
+            }
+        }
+
+        // Persistence is confirmed; a canceled realtime push must not undo the write.
+        if (recipient is not null && broadcaster is not null)
+            await broadcaster.NotifyAsync(recipient, title, cancellationToken);
 
         return await GetDetailAsync(userId, applicationId, cancellationToken);
     }

@@ -5,6 +5,9 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <!-- Swagger loads the retry/non-idempotency warning from the generated XML comments. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
     <!-- Runtime uploads are not build inputs or Hot Reload assets. -->
     <DefaultItemExcludes>$(DefaultItemExcludes);wwwroot/uploads/**;uploads/**</DefaultItemExcludes>
     <DefaultItemExcludesInProjectFolder>$(DefaultItemExcludesInProjectFolder);Tests\**</DefaultItemExcludesInProjectFolder>

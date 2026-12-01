@@ -11,7 +11,7 @@ public sealed class LoginVerificationUiTests
     [Fact]
     public async Task NormalLoginHasNoVerificationUi_ExplicitStateCanBeDismissed()
     {
-        await using var ui = AuthUiTestContext.Create();
+        await using var ui = await AuthUiTestContext.CreateAsync();
         await ui.RenderAsync(typeof(LoginPage));
         var page = ui.Single<LoginPage>();
         var form = ui.GetField<LoginRequest>(page, "form")!;
@@ -40,7 +40,7 @@ public sealed class LoginVerificationUiTests
     [InlineData("0")]
     public async Task RegistrationNoticeExpandsResendAndKeepsConfiguredExpiry(string flag)
     {
-        await using var ui = AuthUiTestContext.Create();
+        await using var ui = await AuthUiTestContext.CreateAsync();
         await ui.RenderAsync(typeof(LoginPage));
         var page = ui.Single<LoginPage>();
         typeof(LoginPage).GetProperty("CheckEmail", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(page, flag);
@@ -58,7 +58,7 @@ public sealed class LoginVerificationUiTests
     [Fact]
     public async Task UnverifiedLoginExpandsResendAndGenericRequestNoticeIsRetained()
     {
-        await using var ui = AuthUiTestContext.Create(new AuthUiOptions
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             JavaScript = new AuthJavaScript { Handler = (_, _) => Task.FromResult(new AuthApiResult
             {
@@ -86,7 +86,7 @@ public sealed class LoginVerificationUiTests
     [Fact]
     public async Task ResendFlagOpensVerificationButNormalCredentialFailureDoesNot()
     {
-        await using var ui = AuthUiTestContext.Create(new AuthUiOptions
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             JavaScript = new AuthJavaScript { Handler = (_, _) => Task.FromResult(new AuthApiResult
             {

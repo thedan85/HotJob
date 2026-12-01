@@ -1,7 +1,9 @@
 using hotjob.Components;
 using hotjob.Components.Layout;
 using hotjob.Components.Pages;
+using hotjob.Data;
 using hotjob.DTOs.Authentication;
+using hotjob.Models;
 using hotjob.Services.Authentication;
 using hotjob.Tests.Support;
 using Microsoft.JSInterop;
@@ -21,7 +23,7 @@ public sealed class AuthNavigationUiTests
     private static async Task<AuthUiTestContext> RenderLoginAsync(
         Func<string, object?[]?, Task<AuthApiResult>> handler)
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             JavaScript = new AuthJavaScript { Handler = handler }
         });
@@ -37,7 +39,7 @@ public sealed class AuthNavigationUiTests
     private static async Task<(AuthUiTestContext Ui, NavMenu Component)> RenderNavAsync(
         Func<string, object?[]?, Task<AuthApiResult>> handler)
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             Roles = ["Employer"],
             Uri = "http://localhost/login",
@@ -239,6 +241,44 @@ public sealed class AuthNavigationUiTests
         await ui.DisposeAsync();
     }
 
+    [Fact]
+    public async Task CandidateNavbarRefresh_ReadsOwnInboxFromFixtureDatabase()
+    {
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Uri = "http://localhost/"
+        });
+        await using var context = ui;
+        var owner = await ui.Fixture.SeedUserAsync("nav-owner@example.com", role: AppRoles.Candidate);
+        var other = await ui.Fixture.SeedUserAsync("nav-other@example.com", role: AppRoles.Candidate);
+        ui.Fixture.Db.Notifications.AddRange(
+            new Notification { UserId = owner.Id, Title = "Own unread" },
+            new Notification { UserId = other.Id, Title = "Foreign unread" },
+            new Notification
+            {
+                UserId = owner.Id,
+                Title = "Alert",
+                Kind = NotificationKinds.JobAlert
+            });
+        await ui.Fixture.Db.SaveChangesAsync();
+        ui.JavaScript.Handler = (id, _) => Task.FromResult(id == "hotjobAuth.me"
+            ? new AuthApiResult
+            {
+                Ok = true,
+                Status = 200,
+                Data = new AuthResponse("access", DateTime.UtcNow.AddHours(1),
+                    owner.Id, "nav-owner@example.com", ["Candidate"])
+            }
+            : new AuthApiResult { Ok = false, Status = 401 });
+
+        await ui.RenderAsync(typeof(NavMenu));
+
+        await ui.AfterRenderAsync(ui.Single<NavMenu>());
+
+        Assert.True(ui.Session.IsAuthenticated);
+        Assert.Contains("aria-label=\"1 unread\"", await ui.HtmlAsync());
+    }
+
     /// <summary>The alert must not compete for width with avatar and sign-out.</summary>
     [Fact]
     public void SignOutErrorFeedback_UsesSeparateFullWidthRow()
@@ -264,7 +304,7 @@ public sealed class AuthNavigationUiTests
     [Fact]
     public async Task AdminRole_NavMenuDoesNotRenderAdminLinks()
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             Roles = ["Admin"],
             Uri = "http://localhost/admin"

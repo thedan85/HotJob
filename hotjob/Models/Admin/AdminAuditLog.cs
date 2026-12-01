@@ -23,6 +23,7 @@ public static class AuditActions
     public const string SkillCreate = "Skill.Create";
     public const string SkillUpdate = "Skill.Update";
     public const string SkillDelete = "Skill.Delete";
+    public const string NotificationBroadcast = "Notification.Broadcast";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -44,7 +45,8 @@ public static class AuditActions
         JobDelete,
         SkillCreate,
         SkillUpdate,
-        SkillDelete
+        SkillDelete,
+        NotificationBroadcast
     ];
 }
 
@@ -57,6 +59,7 @@ public static class AuditTargetTypes
     public const string Skill = "Skill";
     public const string Employer = "Employer";
     public const string Review = "Review";
+    public const string NotificationBroadcast = "NotificationBroadcast";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -66,7 +69,8 @@ public static class AuditTargetTypes
         Job,
         Skill,
         Employer,
-        Review
+        Review,
+        NotificationBroadcast
     ];
 }
 

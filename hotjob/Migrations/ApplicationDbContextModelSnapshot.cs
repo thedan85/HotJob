@@ -315,6 +315,11 @@ namespace hotjob.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("varchar(2000)");
 
+                    b.Property<long>("Revision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(0L);
+
                     b.Property<int>("Round")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
@@ -672,6 +677,9 @@ namespace hotjob.Migrations
 
                     MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<int?>("BroadcastId")
+                        .HasColumnType("int");
+
                     b.Property<string>("Content")
                         .HasMaxLength(2000)
                         .HasColumnType("varchar(2000)");
@@ -701,9 +709,16 @@ namespace hotjob.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("BroadcastId");
+
                     b.HasIndex("RelatedJobPostingId");
 
+                    b.HasIndex("UserId", "BroadcastId")
+                        .IsUnique();
+
                     b.HasIndex("UserId", "IsRead");
+
+                    b.HasIndex("UserId", "CreatedAt", "Id");
 
                     b.HasIndex("UserId", "Kind", "CreatedAt");
 
@@ -711,6 +726,51 @@ namespace hotjob.Migrations
                         .IsUnique();
 
                     b.ToTable("Notifications");
+                });
+
+            modelBuilder.Entity("hotjob.Models.NotificationBroadcast", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
+
+                    b.Property<string>("AdminUserId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<string>("Audience")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("varchar(20)");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<int>("RecipientCount")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("RequestId")
+                        .HasColumnType("char(36)");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("varchar(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AdminUserId", "RequestId")
+                        .IsUnique();
+
+                    b.ToTable("NotificationBroadcasts");
                 });
 
             modelBuilder.Entity("hotjob.Models.Resume.Education", b =>
@@ -1575,6 +1635,11 @@ namespace hotjob.Migrations
 
             modelBuilder.Entity("hotjob.Models.Notification", b =>
                 {
+                    b.HasOne("hotjob.Models.NotificationBroadcast", "Broadcast")
+                        .WithMany()
+                        .HasForeignKey("BroadcastId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("hotjob.Models.Job.JobPosting", "RelatedJob")
                         .WithMany()
                         .HasForeignKey("RelatedJobPostingId")
@@ -1585,6 +1650,8 @@ namespace hotjob.Migrations
                         .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Broadcast");
 
                     b.Navigation("RelatedJob");
 

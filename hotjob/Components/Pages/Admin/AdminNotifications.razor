@@ -1,0 +1,234 @@
+@page "/admin/notifications"
+@layout Layout.AdminLayout
+@rendermode InteractiveServer
+@using System.Threading
+@using hotjob.DTOs.Notifications
+@using hotjob.Services.Admin
+@using hotjob.Services.Common
+@inject IAdminBroadcastService BroadcastService
+@inject CircuitDbGate Gate
+
+<PageTitle>Admin broadcasts | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized Context="adminAuth">
+        <div class="workspace admin-page ab-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Administration</p>
+                    <h1>Broadcast notifications</h1>
+                    <p class="workspace-lede">Send one message to active users. Review the audience and text before sending; a retry keeps the original request key.</p>
+                </div>
+            </section>
+
+            @if (phase == Phase.Draft)
+            {
+                <EditForm EditContext="editContext" OnValidSubmit="ConfirmAsync" aria-busy="@(Busy ? "true" : "false")">
+                    <DataAnnotationsValidator />
+                    <section class="workspace-card ab-form">
+                        <h2>Message details</h2>
+                        <fieldset class="workspace-fieldset" disabled="@ChoicesLocked">
+                            <legend class="visually-hidden">Broadcast message</legend>
+                            <label class="workspace-field">
+                                <span>Audience <span aria-hidden="true">*</span><span class="visually-hidden">(required)</span></span>
+                                <InputSelect id="ab-audience" @bind-Value="draft.Audience" disabled="@ChoicesLocked">
+                                    <option value="All">All active users</option>
+                                    <option value="Candidate">Candidates</option>
+                                    <option value="Employer">Employers</option>
+                                </InputSelect>
+                                <ValidationMessage For="() => draft.Audience" />
+                            </label>
+                            <label class="workspace-field">
+                                <span>Title <span aria-hidden="true">*</span><span class="visually-hidden">(required)</span></span>
+                                <InputText id="ab-title" maxlength="200" @bind-Value="draft.Title" disabled="@ChoicesLocked" />
+                                <span class="workspace-sub">Up to 200 characters.</span>
+                                <ValidationMessage For="() => draft.Title" />
+                            </label>
+                            <label class="workspace-field">
+                                <span>Content <span aria-hidden="true">*</span><span class="visually-hidden">(required)</span></span>
+                                <InputTextArea id="ab-content" maxlength="2000" rows="6" @bind-Value="draft.Content" disabled="@ChoicesLocked" />
+                                <span class="workspace-sub">Up to 2000 characters.</span>
+                                <ValidationMessage For="() => draft.Content" />
+                            </label>
+                        </fieldset>
+                        <div class="workspace-actions">
+                            <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@ChoicesLocked">Review broadcast</button>
+                        </div>
+                    </section>
+                </EditForm>
+            }
+            else if (phase == Phase.Confirmation)
+            {
+                <section class="workspace-card" aria-labelledby="ab-confirm-heading" aria-busy="@(Busy ? "true" : "false")">
+                    <h2 id="ab-confirm-heading">Confirm broadcast</h2>
+                    <dl class="ab-summary">
+                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Title</dt><dd>@captured.Title</dd>
+                        <dt>Content</dt><dd>@captured.Content</dd>
+                    </dl>
+                    <p class="workspace-notice">Recipients receive an in-app message. Check the audience and text before you continue.</p>
+                    <div class="workspace-actions">
+                        <button class="workspace-btn workspace-btn-primary" type="button" @onclick="SendAsync" disabled="@ChoicesLocked">
+                            @(Busy ? "Sending…" : "Send broadcast")
+                        </button>
+                        <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="BackToDraft" disabled="@ChoicesLocked">Edit message</button>
+                    </div>
+                </section>
+            }
+            else if (phase == Phase.Unknown)
+            {
+                <section class="workspace-card" role="status" aria-live="polite" aria-labelledby="ab-unknown-heading" aria-busy="@(Busy ? "true" : "false")">
+                    <h2 id="ab-unknown-heading">Delivery result unknown</h2>
+                    <p>@statusMessage</p>
+                    <p class="workspace-notice">Do not send again unless you intend a second message: this broadcast may already have been delivered.</p>
+                    <dl class="ab-summary">
+                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Title</dt><dd>@captured.Title</dd>
+                        <dt>Content</dt><dd>@captured.Content</dd>
+                    </dl>
+                    <div class="workspace-actions">
+                        <button class="workspace-btn workspace-btn-primary" type="button" @onclick="RetryAsync" disabled="@ChoicesLocked">
+                            @(Busy ? "Retrying…" : "Retry same broadcast")
+                        </button>
+                        <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="AskNewIntent" disabled="@ChoicesLocked">Start a new broadcast</button>
+                    </div>
+                </section>
+            }
+            else if (phase == Phase.Committed)
+            {
+                <section class="workspace-card" role="status" aria-live="polite" aria-labelledby="ab-result-heading">
+                    <h2 id="ab-result-heading">Broadcast sent</h2>
+                    <p class="workspace-stat-value">@(result!.RecipientCount) recipients notified.</p>
+                    <dl class="ab-summary">
+                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Title</dt><dd>@captured.Title</dd>
+                        <dt>Content</dt><dd>@captured.Content</dd>
+                    </dl>
+                    <div class="workspace-actions">
+                        <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="AskNewIntent" disabled="@ChoicesLocked">Send another broadcast</button>
+                    </div>
+                </section>
+            }
+
+            @if (newIntentWarning is not null)
+            {
+                <div class="workspace-alert" role="alert" aria-labelledby="ab-new-intent-heading">
+                    <h2 id="ab-new-intent-heading">Start a new broadcast?</h2>
+                    <p>@newIntentWarning</p>
+                    <div class="workspace-actions">
+                        <button class="workspace-btn workspace-btn-primary" type="button" @onclick="ConfirmNewIntent">Yes, start a new broadcast</button>
+                        <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="CancelNewIntent">Keep this broadcast</button>
+                    </div>
+                </div>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private const string UnknownMessage =
+        "We could not confirm this broadcast. It may already have been delivered. Do not send again unless you intend a second message.";
+
+    private enum Phase { Draft, Confirmation, Unknown, Committed }
+
+    private CreateBroadcastRequest draft = new();
+    private EditContext editContext = default!;
+    private CreateBroadcastRequest? captured;
+    private BroadcastResultDto? result;
+    private Phase phase = Phase.Draft;
+    private string? statusMessage;
+    private string? newIntentWarning;
+    private int sending;
+
+    private bool Busy => Volatile.Read(ref sending) == 1;
+    private bool ChoicesLocked => Busy || newIntentWarning is not null;
+    private bool CanSend => captured is not null && newIntentWarning is null &&
+        phase is Phase.Confirmation or Phase.Unknown;
+
+    protected override void OnInitialized() => editContext = new EditContext(draft);
+
+    private void ConfirmAsync()
+    {
+        if (phase != Phase.Draft || Busy || !editContext.Validate()) return;
+
+        // Own a normalized snapshot. The editable DTO is never handed to the sender.
+        captured = new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = draft.Audience,
+            Title = draft.Title?.Trim() ?? string.Empty,
+            Content = draft.Content?.Trim() ?? string.Empty
+        };
+        phase = Phase.Confirmation;
+        statusMessage = null;
+    }
+
+    private void BackToDraft()
+    {
+        if (Busy) return;
+        captured = null;
+        phase = Phase.Draft;
+    }
+
+    private async Task SendAsync()
+    {
+        if (!CanSend || Busy || Interlocked.CompareExchange(ref sending, 1, 0) != 0) return;
+        statusMessage = null;
+        StateHasChanged(); // show busy/disabled state before the awaited send
+        var request = captured!;
+        try
+        {
+            var response = await Gate.RunAsync(() => BroadcastService.SendAsync(request, CancellationToken.None));
+            if (response.Success && response.Data is not null)
+            {
+                result = response.Data;
+                phase = Phase.Committed;
+            }
+            else
+            {
+                statusMessage = response.Errors.Count == 0
+                    ? UnknownMessage
+                    : $"{UnknownMessage} Service response: {string.Join(" ", response.Errors)}";
+                phase = Phase.Unknown;
+            }
+        }
+        catch (Exception)
+        {
+            // A conflict, throw or cancellation leaves the commit outcome unknown.
+            // Keep the key and payload; never retry with a fresh key automatically.
+            statusMessage = UnknownMessage;
+            phase = Phase.Unknown;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref sending, 0);
+        }
+    }
+
+    private Task RetryAsync() => SendAsync();
+
+    private void AskNewIntent()
+    {
+        if (Busy) return;
+        newIntentWarning = phase == Phase.Committed
+            ? "The previous broadcast was delivered. Starting a new one creates a new request and sends a second message."
+            : "The previous broadcast may already have been delivered. Starting a new one creates a new request and can send a duplicate message.";
+    }
+
+    private void CancelNewIntent() => newIntentWarning = null;
+
+    private void ConfirmNewIntent()
+    {
+        if (Busy) return;
+        captured = null;
+        result = null;
+        statusMessage = null;
+        newIntentWarning = null;
+        draft = new CreateBroadcastRequest();
+        editContext = new EditContext(draft);
+        phase = Phase.Draft;
+    }
+}

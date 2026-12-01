@@ -1,8 +1,10 @@
 using System.ComponentModel.DataAnnotations;
 using hotjob.Data;
 using hotjob.DTOs.Employer;
+using hotjob.Models;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -11,7 +13,13 @@ namespace hotjob.Services.Employer;
 /// <summary>Company profile and team member management backed by EF Core.</summary>
 /// <param name="db">Application database context.</param>
 /// <param name="logger">Logger for company mutations.</param>
-public sealed class CompanyService(ApplicationDbContext db, ILogger<CompanyService> logger) : ICompanyService
+/// <param name="timeProvider">Clock for notification timestamps.</param>
+/// <param name="broadcaster">Optional push after a committed decision.</param>
+public sealed class CompanyService(
+    ApplicationDbContext db,
+    ILogger<CompanyService> logger,
+    TimeProvider timeProvider,
+    INotificationBroadcaster? broadcaster = null) : ICompanyService
 {
     public async Task<ServiceResult<CompanyPageResponse>> GetPageAsync(
         string? userId,
@@ -94,6 +102,7 @@ public sealed class CompanyService(ApplicationDbContext db, ILogger<CompanyServi
 
         var ownerData = owner.Data!;
         var member = await db.Employers
+            .AsNoTracking()
             .Include(e => e.User)
             .SingleOrDefaultAsync(
                 e => e.Id == memberId && e.CompanyProfileId == ownerData.CompanyProfileId,
@@ -107,8 +116,78 @@ public sealed class CompanyService(ApplicationDbContext db, ILogger<CompanyServi
             return ServiceResult<CompanyMemberDto>.Fail(
                 ServiceErrorType.Conflict, "Only pending members can be approved/rejected.");
 
+        var originalStatus = member.MembershipStatus;
+        var originalActive = member.IsActive;
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var companyName = await db.CompanyProfiles
+            .AsNoTracking()
+            .Where(c => c.Id == member.CompanyProfileId)
+            .Select(c => c.CompanyName)
+            .SingleAsync(cancellationToken);
+        var verb = target == MembershipStatus.Active ? "approved" : "rejected";
+        var title = NotificationText.Title($"Membership for '{companyName}' {verb}");
+        var content = NotificationText.Content($"Your membership for '{companyName}' was {verb}.");
+        var kind = target == MembershipStatus.Active
+            ? NotificationKinds.MembershipApproved
+            : NotificationKinds.MembershipRejected;
+
+        // A caller may already track this member with stale values. Detach only that
+        // entry so its later SaveChanges cannot overwrite the guarded write.
+        var trackedMember = db.ChangeTracker.Entries<global::hotjob.Models.Users.Employer>()
+            .FirstOrDefault(entry => entry.Entity.Id == memberId);
+        if (trackedMember is not null)
+            trackedMember.State = EntityState.Detached;
+
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        Notification? note = null;
+        try
+        {
+            var updated = await db.Employers
+                .Where(e => e.Id == memberId
+                    && e.CompanyProfileId == ownerData.CompanyProfileId
+                    && e.MembershipStatus == originalStatus
+                    && e.IsActive == originalActive)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(e => e.MembershipStatus, target),
+                    cancellationToken);
+            if (updated == 0)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<CompanyMemberDto>.Fail(
+                    ServiceErrorType.Conflict, "Membership changed concurrently.");
+            }
+
+            // The affected user stays the recipient even when this profile is inactive.
+            if (await db.Users.AsNoTracking()
+                    .AnyAsync(u => u.Id == member.UserId && u.IsActive, cancellationToken))
+            {
+                note = new Notification
+                {
+                    UserId = member.UserId,
+                    Title = title,
+                    Content = content,
+                    Kind = kind,
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                db.Notifications.Add(note);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch
+        {
+            // Only this operation's added row is removed; unrelated tracking survives.
+            if (note is not null)
+                db.Entry(note).State = EntityState.Detached;
+            throw;
+        }
+
+        if (note is not null && broadcaster is not null)
+            await broadcaster.NotifyAsync(note.UserId, title, cancellationToken);
+
         member.MembershipStatus = target;
-        await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Company owner {UserId} moved member {MemberId} to {Status}.", userId, memberId, target);
         return ServiceResult<CompanyMemberDto>.Ok(ToMember(member));
     }

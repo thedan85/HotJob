@@ -2,9 +2,10 @@ using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.DTOs.Employer;
 using hotjob.DTOs.Job;
-using hotjob.Models;
+using hotjob.DTOs.Notifications;
 using hotjob.Models.Application;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.Candidate;
@@ -14,7 +15,9 @@ namespace hotjob.Services.Candidate;
 /// no-repository shape as AccountService). Every query filters by the caller's
 /// own user id so one candidate can never read another's rows.
 /// </summary>
-public sealed class CandidateService(ApplicationDbContext dbContext) : ICandidateService
+public sealed class CandidateService(
+    ApplicationDbContext dbContext,
+    INotificationInboxService notifications) : ICandidateService
 {
     public async Task<ServiceResult<IReadOnlyList<MyApplicationDto>>> GetMyApplicationsAsync(
         string? userId,
@@ -101,102 +104,41 @@ public sealed class CandidateService(ApplicationDbContext dbContext) : ICandidat
         int pageSize,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-            return ServiceResult<PagedResponse<MyNotificationDto>>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
+        var result = await notifications.ListAsync(userId, page, pageSize, cancellationToken);
+        if (!result.Success)
+            return ServiceResult<PagedResponse<MyNotificationDto>>.Fail(
+                result.ErrorType!.Value, result.Errors);
 
-        page = Math.Max(page, 1);
-        pageSize = Math.Clamp(pageSize, 1, 100);
-
-        // Job alerts have their own page; this feed carries employer messages only.
-        // The null branch is explicit because SQL would reject NULL != 'JobAlert'.
-        var query = dbContext.Notifications
-            .AsNoTracking()
-            .Where(notification => notification.UserId == userId
-                && (notification.Kind == null || notification.Kind != NotificationKinds.JobAlert));
-
-        var total = await query.CountAsync(cancellationToken);
-        var offset = (long)(page - 1) * pageSize;
-        if (offset >= total)
-        {
-            return ServiceResult<PagedResponse<MyNotificationDto>>.Ok(
-                new PagedResponse<MyNotificationDto> { TotalCount = total, Page = page, PageSize = pageSize });
-        }
-
-        var notifications = await query
-            .OrderByDescending(notification => notification.CreatedAt)
-            .ThenByDescending(notification => notification.Id)
-            .Skip((int)offset)
-            .Take(pageSize)
-            .ToListAsync(cancellationToken);
-
+        var data = result.Data!;
         return ServiceResult<PagedResponse<MyNotificationDto>>.Ok(new PagedResponse<MyNotificationDto>
         {
-            Items = notifications.Select(ToDto).ToArray(),
-            TotalCount = total,
-            Page = page,
-            PageSize = pageSize
+            Items = data.Items.Select(ToDto).ToArray(),
+            TotalCount = data.TotalCount,
+            Page = data.Page,
+            PageSize = data.PageSize
         });
     }
 
-    public async Task<ServiceResult<int>> GetUnreadNotificationCountAsync(
+    public Task<ServiceResult<int>> GetUnreadNotificationCountAsync(
         string? userId,
-        CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(userId))
-            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
-
-        var unread = await dbContext.Notifications
-            .AsNoTracking()
-            .CountAsync(
-                notification => notification.UserId == userId
-                    && !notification.IsRead
-                    && (notification.Kind == null || notification.Kind != NotificationKinds.JobAlert),
-                cancellationToken);
-
-        return ServiceResult<int>.Ok(unread);
-    }
+        CancellationToken cancellationToken = default) =>
+        notifications.UnreadCountAsync(userId, cancellationToken);
 
     public async Task<ServiceResult<MyNotificationDto>> MarkNotificationReadAsync(
         string? userId,
         int notificationId,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-            return ServiceResult<MyNotificationDto>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
-
-        var notification = await dbContext.Notifications
-            .FirstOrDefaultAsync(
-                row => row.Id == notificationId && row.UserId == userId,
-                cancellationToken);
-        if (notification is null)
-            return ServiceResult<MyNotificationDto>.Fail(ServiceErrorType.NotFound, "Notification not found.");
-
-        if (!notification.IsRead)
-        {
-            notification.IsRead = true;
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        return ServiceResult<MyNotificationDto>.Ok(ToDto(notification));
+        var result = await notifications.MarkReadAsync(userId, notificationId, cancellationToken);
+        return result.Success
+            ? ServiceResult<MyNotificationDto>.Ok(ToDto(result.Data!))
+            : ServiceResult<MyNotificationDto>.Fail(result.ErrorType!.Value, result.Errors);
     }
 
-    public async Task<ServiceResult<int>> MarkAllNotificationsReadAsync(
+    public Task<ServiceResult<int>> MarkAllNotificationsReadAsync(
         string? userId,
-        CancellationToken cancellationToken = default)
-    {
-        if (string.IsNullOrWhiteSpace(userId))
-            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
-
-        var updated = await dbContext.Notifications
-            .Where(notification => notification.UserId == userId
-                && !notification.IsRead
-                && (notification.Kind == null || notification.Kind != NotificationKinds.JobAlert))
-            .ExecuteUpdateAsync(
-                setters => setters.SetProperty(notification => notification.IsRead, true),
-                cancellationToken);
-
-        return ServiceResult<int>.Ok(updated);
-    }
+        CancellationToken cancellationToken = default) =>
+        notifications.MarkAllReadAsync(userId, cancellationToken);
 
     private IQueryable<Application> OwnedApplications(int candidateId) =>
         dbContext.Applications
@@ -271,6 +213,6 @@ public sealed class CandidateService(ApplicationDbContext dbContext) : ICandidat
                     interview.Status))
                 .ToArray());
 
-    private static MyNotificationDto ToDto(Notification notification) =>
+    private static MyNotificationDto ToDto(NotificationDto notification) =>
         new(notification.Id, notification.Title, notification.Content, notification.IsRead, notification.CreatedAt);
 }

@@ -501,6 +501,7 @@
                                                     <InputTextArea @bind-Value="notifyForm.Content" rows="3" placeholder="Write a short update for the candidate." />
                                                 </label>
                                             </div>
+                                            <p class="workspace-hint">If sending times out, the result is unknown. Your text stays here and is not retried automatically; resend only if you are sure it was not delivered.</p>
                                             <div class="workspace-form-actions">
                                                 <button class="workspace-btn workspace-btn-secondary" type="submit" disabled="@isActing">Send message</button>
                                             </div>
@@ -787,23 +788,39 @@
         }
     }
 
+    private const string UnknownDelivery =
+        "Delivery result is unknown. Your message was kept and is not sent again automatically; resend only if you are sure the candidate did not receive it.";
+
     private async Task NotifyAsync()
     {
         if (selected is null) return;
         actionMessage = actionError = null;
         isActing = true;
-        var userId = await GetUserIdAsync();
-            var result = await CircuitDbGate.RunAsync(() => NotificationService.NotifyAsync(userId, selected.ApplicationId, notifyForm));
-        isActing = false;
-        if (result.Success)
+        try
         {
-            actionMessage = "Message sent to candidate.";
-            notifyForm.Title = string.Empty;
-            notifyForm.Content = null;
+            var userId = await GetUserIdAsync();
+            var result = await CircuitDbGate.RunAsync(
+                () => NotificationService.NotifyAsync(userId, selected.ApplicationId, notifyForm));
+            if (result.Success)
+            {
+                actionMessage = "Message sent to candidate.";
+                notifyForm.Title = string.Empty;
+                notifyForm.Content = null;
+            }
+            else
+            {
+                // A service rejection has a known outcome; keep the input for a deliberate retry.
+                actionError = result.Errors.FirstOrDefault() ?? "Could not send this message.";
+            }
         }
-        else
+        catch (Exception)
         {
-            actionError = result.Errors.FirstOrDefault() ?? "Could not send this message.";
+            // Timeout or transport cancellation: the write may have committed. No auto-resend.
+            actionError = UnknownDelivery;
+        }
+        finally
+        {
+            isActing = false;
         }
     }
 

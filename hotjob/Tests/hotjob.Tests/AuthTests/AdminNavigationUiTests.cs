@@ -23,7 +23,7 @@ public sealed class AdminNavigationUiTests
         string uri = "http://localhost/admin",
         Func<string, object?[]?, Task<AuthApiResult>>? handler = null)
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             Roles = roles,
             Uri = uri,
@@ -46,7 +46,7 @@ public sealed class AdminNavigationUiTests
         foreach (var href in new[]
                  {
                      "admin", "admin/accounts", "admin/companies", "admin/employers",
-                     "admin/jobs", "admin/reviews", "admin/audit-logs", "admin/model"
+                     "admin/jobs", "admin/reviews", "admin/audit-logs", "admin/notifications", "admin/model"
                  })
         {
             Assert.Contains($"href=\"{href}\"", html);

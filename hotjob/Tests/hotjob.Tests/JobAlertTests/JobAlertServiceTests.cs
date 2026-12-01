@@ -8,6 +8,7 @@ using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -488,7 +489,11 @@ public sealed class JobAlertServiceTests
             });
         await fx.Db.SaveChangesAsync();
 
-        var result = await new hotjob.Services.Candidate.CandidateService(fx.Db)
+        var result = await new hotjob.Services.Candidate.CandidateService(
+                fx.Db,
+                new NotificationInboxService(
+                    fx.Services.GetRequiredService<IServiceScopeFactory>(),
+                    new RecordingBroadcaster()))
             .GetMyNotificationsAsync(candidate.Candidate.UserId, 1, 20);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));

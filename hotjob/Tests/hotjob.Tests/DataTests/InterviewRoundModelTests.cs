@@ -17,4 +17,17 @@ public sealed class InterviewRoundModelTests
 
         Assert.Equal(1, property.GetDefaultValue());
     }
+
+    /// <summary>Internal notification revision must default to zero for legacy rows.</summary>
+    [Fact]
+    public async Task InterviewRevision_HasDatabaseDefaultZero()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+
+        var property = fx.Db.Model.FindEntityType(typeof(Interview))!
+            .FindProperty(nameof(Interview.Revision))!;
+
+        Assert.Equal(0L, property.GetDefaultValue());
+        Assert.Equal(0L, new Interview().Revision);
+    }
 }

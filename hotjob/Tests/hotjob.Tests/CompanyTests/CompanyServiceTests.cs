@@ -351,7 +351,7 @@ public sealed class CompanyServiceTests
 public sealed class EmployerCompanyServiceTests
 {
     private static global::hotjob.Services.Employer.CompanyService CreateService(TestFixture fx) =>
-        new(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        new(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
     private static async Task<(string OwnerId, int CompanyId, string OwnerUserId)> SeedCompanyAsync(
         TestFixture fx, string email, int? pendingCount = 0)
@@ -390,7 +390,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.GetPageAsync(ownerId);
 
@@ -415,7 +415,7 @@ public sealed class EmployerCompanyServiceTests
             MembershipStatus = MembershipStatus.Pending
         });
         await fx.Db.SaveChangesAsync();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.GetPageAsync(pending.Id);
 
@@ -428,7 +428,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest
         {
@@ -459,7 +459,7 @@ public sealed class EmployerCompanyServiceTests
             MembershipStatus = MembershipStatus.Active
         });
         await fx.Db.SaveChangesAsync();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.UpdateAsync(member.Id, new UpdateCompanyRequest { Industry = "X" });
 
@@ -473,7 +473,7 @@ public sealed class EmployerCompanyServiceTests
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
         var pendingId = fx.Db.Employers.Where(e => !e.IsOwner).Select(e => e.Id).First();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.ApproveMemberAsync(ownerId, pendingId);
 
@@ -487,7 +487,7 @@ public sealed class EmployerCompanyServiceTests
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
         var pendingId = fx.Db.Employers.Where(e => !e.IsOwner).Select(e => e.Id).First();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.RejectMemberAsync(ownerId, pendingId);
 
@@ -501,7 +501,7 @@ public sealed class EmployerCompanyServiceTests
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
         var ownerRowId = fx.Db.Employers.Where(e => e.IsOwner).Select(e => e.Id).First();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.ApproveMemberAsync(ownerId, ownerRowId);
 
@@ -527,7 +527,7 @@ public sealed class EmployerCompanyServiceTests
         };
         fx.Db.Employers.Add(foreign);
         await fx.Db.SaveChangesAsync();
-        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance);
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
 
         var result = await svc.ApproveMemberAsync(ownerId, foreign.Id);
 

@@ -24,7 +24,7 @@ public sealed class RedirectToLoginTests
     private static async Task<(AuthUiTestContext Ui, RedirectToLogin Component)> ArrangeAsync(
         Func<string, object?[]?, Task<AuthApiResult>> handler, string[]? roles = null)
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
         {
             Roles = roles,
             JavaScript = new AuthJavaScript { Handler = handler }

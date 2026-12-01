@@ -2,6 +2,7 @@ using System.Reflection;
 using hotjob.Components;
 using hotjob.Components.Pages;
 using hotjob.DTOs.Authentication;
+using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
@@ -27,6 +28,12 @@ internal sealed class AuthUiOptions
     public string[]? Roles { get; set; }
     public string Uri { get; set; } = "http://localhost/";
     public AuthJavaScript? JavaScript { get; set; }
+    public string? UserId { get; set; }
+    public TestFixture? Fixture { get; set; }
+    public INotificationRealtime? NotificationRealtime { get; set; }
+    public INotificationBroadcaster? NotificationBroadcaster { get; set; }
+    public INotificationInboxService? Inbox { get; set; }
+    public IAdminBroadcastService? AdminBroadcastService { get; set; }
 }
 
 /// <summary>
@@ -41,35 +48,46 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     private readonly CapturingActivator activator;
     private readonly AuthNavigation navigation;
     private readonly AuthSession session;
+    private readonly TestFixture fixture;
+    private readonly bool ownsFixture;
     private HtmlRootComponent? root;
 
     private AuthUiTestContext(ServiceProvider services, AuthUiRenderer renderer,
         CapturingActivator activator, AuthNavigation navigation, AuthSession session,
-        AuthJavaScript javaScript)
+        AuthJavaScript javaScript, TestFixture fixture, bool ownsFixture)
     {
         this.services = services;
         this.renderer = renderer;
         this.activator = activator;
         this.navigation = navigation;
         this.session = session;
+        this.fixture = fixture;
+        this.ownsFixture = ownsFixture;
         JavaScript = javaScript;
     }
 
     public AuthNavigation Navigation => navigation;
     public AuthSession Session => session;
     public AuthJavaScript JavaScript { get; }
+    public TestFixture Fixture => fixture;
     public HotJobAuthStateProvider Provider => services.GetRequiredService<HotJobAuthStateProvider>();
+    public NotificationCircuitState State => services.GetRequiredService<NotificationCircuitState>();
+    public NotificationFeed Feed => services.GetRequiredService<NotificationFeed>();
+    public INotificationRealtime Realtime => services.GetRequiredService<INotificationRealtime>();
     public IReadOnlyList<IComponent> Components => activator.Components;
     public Dispatcher Dispatcher => renderer.Dispatcher;
 
-    public static AuthUiTestContext Create(AuthUiOptions? options = null)
+    public static async Task<AuthUiTestContext> CreateAsync(AuthUiOptions? options = null)
     {
         options ??= new AuthUiOptions();
+        var ownsFixture = options.Fixture is null;
+        var fixture = options.Fixture ?? await TestFixture.CreateAsync(
+            sqliteConnectionString: $"Data Source=auth-ui-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
         var session = new AuthSession();
         if (options.Roles is { Length: > 0 })
         {
             session.SetTokens(new AuthTokens("access", DateTime.UtcNow.AddHours(1), string.Empty,
-                DateTime.UtcNow, "user-1", "auth@example.test", options.Roles));
+                DateTime.UtcNow, options.UserId ?? "user-1", "auth@example.test", options.Roles));
         }
 
         var javaScript = options.JavaScript ?? new AuthJavaScript();
@@ -86,9 +104,20 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddSingleton<NavigationManager>(navigation);
         collection.AddSingleton<IJSRuntime>(javaScript);
         collection.AddSingleton<IComponentActivator>(activator);
-        collection.AddSingleton(new NotificationFeed(null!, new CircuitDbGate()));
-        collection.AddSingleton<INotificationRealtime>(
-            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance));
+        var realtime = options.NotificationRealtime ?? new NotificationRealtime(
+            NullLogger<NotificationRealtime>.Instance);
+        var inbox = options.Inbox ?? new NotificationInboxService(
+            fixture.Services.GetRequiredService<IServiceScopeFactory>(),
+            options.NotificationBroadcaster ?? new RecordingBroadcaster());
+        var gate = new CircuitDbGate();
+        collection.AddSingleton<INotificationInboxService>(inbox);
+        collection.AddSingleton(gate);
+        collection.AddSingleton(new NotificationFeed(inbox, gate));
+        collection.AddSingleton<INotificationRealtime>(realtime);
+        if (options.AdminBroadcastService is not null)
+            collection.AddSingleton(options.AdminBroadcastService);
+        collection.AddSingleton(TimeProvider.System);
+        collection.AddScoped<NotificationCircuitState>();
         collection.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         collection.AddOptions();
         collection.AddHttpContextAccessor();
@@ -99,7 +128,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
             hotjob.Tests.EmailVerificationTests.PublicBaseUrlTests.Create("https://example.test")));
         var services = collection.BuildServiceProvider();
         var renderer = new AuthUiRenderer(services, services.GetRequiredService<ILoggerFactory>());
-        return new(services, renderer, activator, navigation, session, javaScript);
+        return new(services, renderer, activator, navigation, session, javaScript, fixture, ownsFixture);
     }
 
     public async Task RenderAsync(Type componentType, ParameterView? parameters = null)
@@ -132,6 +161,49 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
             if (method.Invoke(component, arguments) is Task task) await task;
         }).InvokeAsync());
 
+    /// <summary>
+    /// Waits for a real rendered effect using only state signals already raised by the
+    /// operation under test. No extra refresh is requested by the test.
+    /// </summary>
+    public async Task WaitForHtmlAsync(Func<string, bool> predicate, TimeSpan? timeout = null)
+    {
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            using var watch = new ChangeWatcher(State);
+            // Drain work queued by a signal that arrived before this watcher existed.
+            await Dispatcher.InvokeAsync(() => { });
+            var html = await HtmlAsync();
+            if (predicate(html)) return;
+
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                throw new TimeoutException("Rendered effect did not appear before the deadline.");
+
+            await watch.Task.WaitAsync(remaining);
+            await Dispatcher.InvokeAsync(() => { });
+        }
+    }
+
+    private sealed class ChangeWatcher : IDisposable
+    {
+        private readonly NotificationCircuitState state;
+        private readonly TaskCompletionSource changed =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ChangeWatcher(NotificationCircuitState state)
+        {
+            this.state = state;
+            state.Changed += OnChanged;
+        }
+
+        public Task Task => changed.Task;
+
+        private void OnChanged() => changed.TrySetResult();
+
+        public void Dispose() => state.Changed -= OnChanged;
+    }
+
     public T Single<T>() where T : IComponent => Assert.Single(activator.Components.OfType<T>());
 
     public T? GetField<T>(IComponent component, string name) => (T?)component.GetType()
@@ -148,6 +220,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     {
         await ((IAsyncDisposable)renderer).DisposeAsync();
         await services.DisposeAsync();
+        if (ownsFixture) await fixture.DisposeAsync();
     }
 
     private sealed class CapturingActivator : IComponentActivator

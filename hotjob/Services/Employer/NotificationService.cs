@@ -8,6 +8,7 @@ namespace hotjob.Services.Employer;
 
 public sealed class NotificationService(
     IApplicantRepository repo,
+    TimeProvider timeProvider,
     INotificationBroadcaster? broadcaster = null) : INotificationService
 {
     public async Task<ServiceResult<NotificationResponse>> NotifyAsync(
@@ -20,7 +21,13 @@ public sealed class NotificationService(
         if (string.IsNullOrWhiteSpace(title))
             return ServiceResult<NotificationResponse>.Fail(ServiceErrorType.Validation, "Title is required.");
         if (title.Length > 200)
-            return ServiceResult<NotificationResponse>.Fail(ServiceErrorType.Validation, "Title must be at most 200 characters.");
+            return ServiceResult<NotificationResponse>.Fail(
+                ServiceErrorType.Validation, "Title must be at most 200 characters.");
+
+        var content = string.IsNullOrWhiteSpace(request.Content) ? null : request.Content.Trim();
+        if (content?.Length > 2000)
+            return ServiceResult<NotificationResponse>.Fail(
+                ServiceErrorType.Validation, "Content must be at most 2000 characters.");
 
         var employerResult = await EmployerGuard.RequireActiveAsync(repo, userId, cancellationToken);
         if (!employerResult.Success)
@@ -30,17 +37,23 @@ public sealed class NotificationService(
             employerResult.Data!.CompanyProfileId, applicationId, cancellationToken);
         if (app is null)
             return ServiceResult<NotificationResponse>.Fail(ServiceErrorType.NotFound, "Application not found.");
+        if (!await repo.IsUserActiveAsync(app.Candidate.UserId, cancellationToken))
+            return ServiceResult<NotificationResponse>.Fail(
+                ServiceErrorType.Conflict, "Candidate account is unavailable.");
 
         var notification = new Notification
         {
             UserId = app.Candidate.UserId,
             Title = title,
-            Content = string.IsNullOrWhiteSpace(request.Content) ? null : request.Content.Trim(),
+            Content = content,
             IsRead = false,
-            CreatedAt = DateTime.UtcNow
+            CreatedAt = timeProvider.GetUtcNow().UtcDateTime,
+            Kind = NotificationKinds.EmployerMessage
         };
         repo.AddNotification(notification);
         await repo.SaveChangesAsync(cancellationToken);
+
+        // Persistence is confirmed; a canceled realtime push must not look like a failed send.
         if (broadcaster is not null)
             await broadcaster.NotifyAsync(notification.UserId, title, cancellationToken);
 

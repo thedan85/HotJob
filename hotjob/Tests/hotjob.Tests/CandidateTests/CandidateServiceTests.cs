@@ -7,8 +7,10 @@ using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace hotjob.Tests.CandidateTests;
 
@@ -19,7 +21,11 @@ namespace hotjob.Tests.CandidateTests;
 /// </summary>
 public sealed class CandidateServiceTests
 {
-    private static ICandidateService Service(TestFixture fx) => new CandidateService(fx.Db);
+    private static ICandidateService Service(TestFixture fx) =>
+        new CandidateService(fx.Db, Inbox(fx));
+
+    private static NotificationInboxService Inbox(TestFixture fx) =>
+        new(fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster());
 
     private static void Detach(TestFixture fx)
     {
@@ -500,5 +506,83 @@ public sealed class CandidateServiceTests
         Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
         Detach(fx);
         Assert.False(await fx.Db.Notifications.Where(n => n.Id == id).Select(n => n.IsRead).SingleAsync());
+    }
+
+    [Fact]
+    public async Task CandidateDelegates_PreserveFiveFieldDtos()
+    {
+        await using var fx = await TestFixture.CreateAsync(
+            sqliteConnectionString: $"Data Source=delegate-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        var (me, candidateId) = await SeedCandidateAsync(fx, "delegate@example.com");
+        var jobId = await SeedJobAsync(fx, "Delegate Co", "Delegate role");
+        await SeedApplicationAsync(fx, candidateId, jobId);
+        var createdAt = new DateTime(2026, 11, 28, 10, 15, 0, DateTimeKind.Utc);
+        var note = new Notification
+        {
+            UserId = me,
+            Title = "Delegate title",
+            Content = "Delegate body",
+            CreatedAt = createdAt
+        };
+        fx.Db.Notifications.Add(note);
+        await fx.Db.SaveChangesAsync();
+        var id = note.Id;
+        Detach(fx);
+
+        var service = Service(fx);
+        var list = await service.GetMyNotificationsAsync(me, 1, 20);
+
+        Assert.True(list.Success, string.Join("; ", list.Errors));
+        var item = Assert.Single(list.Data!.Items);
+        Assert.Equal(id, item.Id);
+        Assert.Equal("Delegate title", item.Title);
+        Assert.Equal("Delegate body", item.Content);
+        Assert.False(item.IsRead);
+        Assert.Equal(createdAt, item.CreatedAt);
+
+        var unread = await service.GetUnreadNotificationCountAsync(me);
+        Assert.True(unread.Success, string.Join("; ", unread.Errors));
+        Assert.Equal(1, unread.Data);
+
+        var marked = await service.MarkNotificationReadAsync(me, id);
+        Assert.True(marked.Success, string.Join("; ", marked.Errors));
+        Assert.Equal(id, marked.Data!.Id);
+        Assert.Equal("Delegate title", marked.Data.Title);
+        Assert.Equal("Delegate body", marked.Data.Content);
+        Assert.True(marked.Data.IsRead);
+        Assert.Equal(createdAt, marked.Data.CreatedAt);
+
+        var applications = await service.GetMyApplicationsAsync(me);
+        Assert.True(applications.Success, string.Join("; ", applications.Errors));
+        Assert.Single(applications.Data!);
+    }
+
+    [Fact]
+    public async Task DelegateMarkAll_DoesNotMarkAlerts()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (me, _) = await SeedCandidateAsync(fx, "markall@example.com");
+        var message = new Notification { UserId = me, Title = "Message" };
+        var alert = new Notification
+        {
+            UserId = me,
+            Title = "Alert",
+            Kind = NotificationKinds.JobAlert
+        };
+        fx.Db.Notifications.AddRange(message, alert);
+        await fx.Db.SaveChangesAsync();
+        var messageId = message.Id;
+        var alertId = alert.Id;
+        Detach(fx);
+
+        var result = await Service(fx).MarkAllNotificationsReadAsync(me);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(1, result.Data);
+        Detach(fx);
+        Assert.True(await fx.Db.Notifications
+            .Where(n => n.Id == messageId).Select(n => n.IsRead).SingleAsync());
+        Assert.False(await fx.Db.Notifications
+            .Where(n => n.Id == alertId).Select(n => n.IsRead).SingleAsync());
     }
 }

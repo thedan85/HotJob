@@ -30,7 +30,9 @@ public sealed class ApplicationServiceTests
         string JobTitle,
         IReadOnlyList<string> ActiveEmployerUserIds,
         string PendingEmployerUserId,
-        string OtherCompanyEmployerUserId);
+        string OtherCompanyEmployerUserId,
+        string InactiveEmployerUserId,
+        string DisabledUserEmployerUserId);
 
     private static async Task<JobHarness> SeedJobAsync(
         TestFixture fx,
@@ -72,6 +74,27 @@ public sealed class ApplicationServiceTests
             MembershipStatus = MembershipStatus.Pending
         });
 
+        var inactive = await fx.SeedUserAsync($"inactive-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = inactive.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Inactive",
+            MembershipStatus = MembershipStatus.Active,
+            IsActive = false
+        });
+
+        var disabled = await fx.SeedUserAsync($"disabled-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        disabled.IsActive = false;
+        await fx.UserManager.UpdateAsync(disabled);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = disabled.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Disabled user",
+            MembershipStatus = MembershipStatus.Active
+        });
+
         var otherCompany = new CompanyProfile
         {
             CompanyName = $"Other {suffix}",
@@ -99,7 +122,8 @@ public sealed class ApplicationServiceTests
         fx.Db.JobPostings.Add(job);
         await fx.Db.SaveChangesAsync();
 
-        return new JobHarness(company.Id, job.Id, title, activeIds, pending.Id, otherUser.Id);
+        return new JobHarness(company.Id, job.Id, title, activeIds, pending.Id, otherUser.Id,
+            inactive.Id, disabled.Id);
     }
 
     private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(
@@ -222,7 +246,11 @@ public sealed class ApplicationServiceTests
         });
         Assert.DoesNotContain(notifications, notification => notification.UserId == job.PendingEmployerUserId);
         Assert.DoesNotContain(notifications, notification => notification.UserId == job.OtherCompanyEmployerUserId);
+        Assert.DoesNotContain(notifications, notification => notification.UserId == job.InactiveEmployerUserId);
+        Assert.DoesNotContain(notifications, notification => notification.UserId == job.DisabledUserEmployerUserId);
         Assert.DoesNotContain(notifications, notification => notification.UserId == userId);
+        Assert.All(notifications, notification =>
+            Assert.Equal(NotificationKinds.ApplicationSubmitted, notification.Kind));
     }
 
     [Fact]

@@ -12,10 +12,16 @@ public sealed class NotificationBroadcaster(
     {
         try
         {
-            logger.LogDebug("Pushing notification {Title} to user {UserId}.", title, userId);
+            // Title is legacy signature only; never log user-authored content.
+            logger.LogDebug("Invalidating notification inbox for user {UserId}.", userId);
             await realtime.PublishAsync(userId, cancellationToken);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            // Transport cancellation after commit is best-effort, not a failed write.
+            logger.LogDebug("Notification invalidation for user {UserId} was canceled.", userId);
+        }
+        catch (Exception exception)
         {
             logger.LogWarning(exception, "Notification push to user {UserId} failed.", userId);
         }

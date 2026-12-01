@@ -14,13 +14,14 @@ public sealed class AdminLayoutTests
         "AdminJobs.razor",
         "AdminReviews.razor",
         "AdminAuditLogs.razor",
+        "AdminNotifications.razor",
         "AdminModel.razor"
     ];
 
     [Fact]
     public async Task AdminLayout_HasSkipLinkAndNoJobSeekerFooter()
     {
-        var ui = AuthUiTestContext.Create(new AuthUiOptions { Roles = ["Admin"] });
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions { Roles = ["Admin"] });
         await using var context = ui;
         await ui.RenderAsync(typeof(AdminLayout));
 

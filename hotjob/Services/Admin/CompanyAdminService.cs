@@ -1,9 +1,11 @@
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
+using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -12,7 +14,9 @@ namespace hotjob.Services.Admin;
 public sealed class CompanyAdminService(
     ApplicationDbContext dbContext,
     IAdminAuditService auditService,
-    ILogger<CompanyAdminService> logger) : ICompanyAdminService
+    ILogger<CompanyAdminService> logger,
+    TimeProvider timeProvider,
+    INotificationBroadcaster? broadcaster = null) : ICompanyAdminService
 {
     private const int MaxReasonLength = 500;
 
@@ -120,24 +124,32 @@ public sealed class CompanyAdminService(
         if (company.Status == CompanyStatus.Approved)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Company is already approved.");
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
-        {
-            company.Status = CompanyStatus.Approved;
-            company.VerifiedAt = DateTime.UtcNow;
-            company.VerifiedByAdminId = adminUserId;
-            company.RejectionReason = null;
-            company.IsActive = true;
-            await dbContext.SaveChangesAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var name = company.CompanyName;
+        var result = await ApplyDecisionAsync(
+            company,
+            now,
+            ct => dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, CompanyStatus.Approved)
+                    .SetProperty(row => row.VerifiedAt, now)
+                    .SetProperty(row => row.VerifiedByAdminId, adminUserId)
+                    .SetProperty(row => row.RejectionReason, (string?)null)
+                    .SetProperty(row => row.IsActive, true),
+                    ct),
+            AuditActions.CompanyApprove,
+            $"Approved company '{name}'.",
+            NotificationKinds.CompanyApproved,
+            NotificationText.Title($"Company '{name}' approved"),
+            NotificationText.Content($"Company '{name}' was approved."),
+            cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.CompanyApprove,
-                AuditTargetTypes.Company,
-                company.Id.ToString(),
-                $"Approved company '{company.CompanyName}'.");
-        }, cancellationToken);
-
-        logger.LogInformation("Admin {AdminId} approved company {CompanyId}.", adminUserId, companyId);
-        return ServiceResult.Ok();
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} approved company {CompanyId}.", adminUserId, companyId);
+        return result;
     }
 
     public async Task<ServiceResult> RejectAsync(
@@ -160,23 +172,32 @@ public sealed class CompanyAdminService(
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Company is already rejected.");
 
         // Rejecting an Approved company revokes its approval (kept from the original admin flow).
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
-        {
-            company.Status = CompanyStatus.Rejected;
-            company.RejectionReason = trimmed;
-            company.VerifiedAt = DateTime.UtcNow;
-            company.VerifiedByAdminId = adminUserId;
-            await dbContext.SaveChangesAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var name = company.CompanyName;
+        var result = await ApplyDecisionAsync(
+            company,
+            now,
+            ct => dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, CompanyStatus.Rejected)
+                    .SetProperty(row => row.RejectionReason, trimmed)
+                    .SetProperty(row => row.VerifiedAt, now)
+                    .SetProperty(row => row.VerifiedByAdminId, adminUserId),
+                    ct),
+            AuditActions.CompanyReject,
+            $"Rejected company '{name}': {trimmed}",
+            NotificationKinds.CompanyRejected,
+            NotificationText.Title($"Company '{name}' rejected"),
+            NotificationText.Content($"Company '{name}' was rejected. Reason: {trimmed}"),
+            cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.CompanyReject,
-                AuditTargetTypes.Company,
-                company.Id.ToString(),
-                $"Rejected company '{company.CompanyName}': {trimmed}");
-        }, cancellationToken);
-
-        logger.LogInformation("Admin {AdminId} rejected company {CompanyId}. Reason: {Reason}", adminUserId, companyId, trimmed);
-        return ServiceResult.Ok();
+        // The reason is private: it stays in the audit entry and the recipient message.
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} rejected company {CompanyId}.", adminUserId, companyId);
+        return result;
     }
 
     public async Task<ServiceResult> DeactivateAsync(
@@ -196,25 +217,35 @@ public sealed class CompanyAdminService(
         if (!company.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Company is already deactivated.");
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
-        {
-            company.IsActive = false;
-            company.DeactivatedAt = DateTime.UtcNow;
-            company.DeactivatedByAdminId = adminUserId;
-            await dbContext.SaveChangesAsync(cancellationToken);
-
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var name = company.CompanyName;
+        var result = await ApplyDecisionAsync(
+            company,
+            now,
+            ct => dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.IsActive, false)
+                    .SetProperty(row => row.DeactivatedAt, now)
+                    .SetProperty(row => row.DeactivatedByAdminId, adminUserId),
+                    ct),
+            AuditActions.CompanyDeactivate,
             // CompanyProfile has no reason column; the audit entry is where the reason is kept.
-            await auditService.LogAsync(
-                AuditActions.CompanyDeactivate,
-                AuditTargetTypes.Company,
-                company.Id.ToString(),
-                trimmed is null
-                    ? $"Deactivated company '{company.CompanyName}'."
-                    : $"Deactivated company '{company.CompanyName}': {trimmed}");
-        }, cancellationToken);
+            trimmed is null
+                ? $"Deactivated company '{name}'."
+                : $"Deactivated company '{name}': {trimmed}",
+            NotificationKinds.CompanySuspended,
+            NotificationText.Title($"Company '{name}' suspended"),
+            NotificationText.Content(trimmed is null
+                ? $"Company '{name}' was suspended."
+                : $"Company '{name}' was suspended. Reason: {trimmed}"),
+            cancellationToken);
 
-        logger.LogInformation("Admin {AdminId} deactivated company {CompanyId}.", adminUserId, companyId);
-        return ServiceResult.Ok();
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} deactivated company {CompanyId}.", adminUserId, companyId);
+        return result;
     }
 
     public async Task<ServiceResult> ReactivateAsync(
@@ -229,24 +260,116 @@ public sealed class CompanyAdminService(
         if (company.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Company is already active.");
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var name = company.CompanyName;
+        var result = await ApplyDecisionAsync(
+            company,
+            now,
+            ct => dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId
+                    && row.Status == company.Status
+                    && row.IsActive == company.IsActive)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.IsActive, true)
+                    .SetProperty(row => row.DeactivatedAt, (DateTime?)null)
+                    .SetProperty(row => row.DeactivatedByAdminId, (string?)null),
+                    ct),
+            AuditActions.CompanyReactivate,
+            $"Reactivated company '{name}'.",
+            NotificationKinds.CompanyReactivated,
+            NotificationText.Title($"Company '{name}' reactivated"),
+            NotificationText.Content($"Company '{name}' was reactivated."),
+            cancellationToken);
+
+        if (result.Success)
+            logger.LogInformation("Admin {AdminId} reactivated company {CompanyId}.", adminUserId, companyId);
+        return result;
+    }
+
+    private async Task<ServiceResult> ApplyDecisionAsync(
+        CompanyProfile original,
+        DateTime now,
+        Func<CancellationToken, Task<int>> writeCompany,
+        string auditAction,
+        string auditDetail,
+        string kind,
+        string title,
+        string content,
+        CancellationToken cancellationToken)
+    {
+        // Resolve the audience before the write: suspension and rejection must not
+        // filter out the very members the decision affects. Dedupe by ordinal id.
+        var recipients = (await dbContext.Employers
+                .AsNoTracking()
+                .Where(employer => employer.CompanyProfileId == original.Id
+                    && employer.IsActive
+                    && (employer.IsOwner || employer.MembershipStatus == MembershipStatus.Active)
+                    && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
+                .Select(employer => employer.UserId)
+                .ToListAsync(cancellationToken))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var lostRace = false;
+        try
         {
-            company.IsActive = true;
-            company.DeactivatedAt = null;
-            company.DeactivatedByAdminId = null;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                // Zero rows means another admin won the state race. Fail inside the
+                // callback so the shared helper rolls back and clears tracking.
+                if (await writeCompany(cancellationToken) == 0)
+                {
+                    lostRace = true;
+                    throw new DbUpdateConcurrencyException("Company changed concurrently.");
+                }
 
-            await auditService.LogAsync(
-                AuditActions.CompanyReactivate,
-                AuditTargetTypes.Company,
-                company.Id.ToString(),
-                $"Reactivated company '{company.CompanyName}'.");
-        }, cancellationToken);
+                // A caller may already track this company with stale in-memory values.
+                // Refresh only that entry: otherwise the audit SaveChanges below would
+                // overwrite the guarded write. Unrelated tracked entities are untouched.
+                var trackedCompany = dbContext.ChangeTracker.Entries<CompanyProfile>()
+                    .FirstOrDefault(entry => entry.Entity.Id == original.Id);
+                if (trackedCompany is not null)
+                    await trackedCompany.ReloadAsync(cancellationToken);
 
-        logger.LogInformation("Admin {AdminId} reactivated company {CompanyId}.", adminUserId, companyId);
+                foreach (var userId in recipients)
+                {
+                    dbContext.Notifications.Add(new Notification
+                    {
+                        UserId = userId,
+                        Title = title,
+                        Content = content,
+                        Kind = kind,
+                        IsRead = false,
+                        CreatedAt = now
+                    });
+                }
+                await dbContext.SaveChangesAsync(cancellationToken);
+
+                await auditService.LogAsync(
+                    auditAction,
+                    AuditTargetTypes.Company,
+                    original.Id.ToString(),
+                    auditDetail);
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            // Mapped only after RunAsync confirms rollback; no push for lost races.
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "Company changed concurrently.");
+        }
+
+        if (broadcaster is not null)
+        {
+            foreach (var userId in recipients)
+                await broadcaster.NotifyAsync(userId, title, cancellationToken);
+        }
+
         return ServiceResult.Ok();
     }
 
+    // Detached snapshot: content and guards use the original values, and a later
+    // caller on this context cannot overwrite the conditional write with stale state.
     private Task<CompanyProfile?> FindAsync(int companyId, CancellationToken cancellationToken) =>
-        dbContext.CompanyProfiles.FirstOrDefaultAsync(c => c.Id == companyId, cancellationToken);
+        dbContext.CompanyProfiles.AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == companyId, cancellationToken);
 }
