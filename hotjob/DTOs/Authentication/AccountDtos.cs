@@ -3,6 +3,11 @@ using hotjob.Models.Users;
 
 namespace hotjob.DTOs.Authentication;
 
+public sealed class VerificationResendRequest
+{
+    public string? Email { get; set; }
+}
+
 public sealed class RegisterAccountRequest
 {
     [Required, EmailAddress, MaxLength(256)]
@@ -55,7 +60,10 @@ public sealed record RegisteredAccountResponse(
     string Email,
     bool HasCandidateProfile,
     bool HasEmployerProfile,
-    int? CompanyProfileId);
+    int? CompanyProfileId)
+{
+    public bool VerificationEmailSent { get; init; }
+}
 
 public sealed class CandidateProfileDto
 {

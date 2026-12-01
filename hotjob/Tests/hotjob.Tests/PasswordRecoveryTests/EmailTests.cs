@@ -23,8 +23,10 @@ public sealed class EmailTests
             Host = "smtp.example.test", Username = "dummy-user", Password = "SENTINEL_PASSWORD",
             From = "sender@example.test"
         });
-        await new SmtpEmailSender(options, log, () => client)
-            .SendAsync("recipient@example.test", "subject", "SENTINEL_TOKEN");
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new SmtpEmailSender(options, log, () => client)
+                .SendAsync("recipient@example.test", "subject", "SENTINEL_TOKEN"));
+        Assert.DoesNotContain("SENTINEL", failure.Message);
         Assert.Equal(SecureSocketOptions.StartTls, client.RequestedSecurity);
         Assert.Equal(587, client.RequestedPort);
         Assert.Equal(15_000, client.Timeout);
@@ -142,6 +144,7 @@ internal sealed class TestEnvironment(string environment = "Development") : IHos
 
 internal sealed class RecordingLogger<T> : ILogger<T>
 {
+    public List<LogLevel> Levels { get; } = [];
     public List<string> Messages { get; } = [];
     public List<Exception?> Exceptions { get; } = [];
     public string Text => string.Join("\n", Messages);
@@ -151,6 +154,7 @@ internal sealed class RecordingLogger<T> : ILogger<T>
         Func<TState, Exception?, string> formatter)
     {
         Messages.Add(formatter(state, exception));
+        Levels.Add(logLevel);
         Exceptions.Add(exception);
     }
 }

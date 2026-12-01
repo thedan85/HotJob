@@ -196,6 +196,9 @@
 }
 
 .profile-nav a {
+    display: flex;
+    align-items: center;
+    gap: 9px;
     padding: 9px 12px;
     border: 1px solid transparent;
     border-radius: 9px;
@@ -218,6 +221,27 @@
     background: var(--hj-surface-tint);
     color: var(--hj-primary);
     font-weight: 600;
+    box-shadow: inset 3px 0 0 var(--hj-accent);
+}
+
+.profile-nav-heading {
+    margin: 12px 12px 4px;
+    color: var(--hj-muted);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+}
+
+.profile-nav svg {
+    width: 17px;
+    height: 17px;
+    flex: 0 0 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
 
 .profile-nav a span {
@@ -307,6 +331,7 @@
 }
 
 .profile-form-grid input,
+.profile-form-grid select,
 .profile-form-grid textarea,
 .preference-grid input {
     width: 100%;
@@ -331,11 +356,19 @@
 }
 
 .profile-form-grid input:focus,
+.profile-form-grid select:focus,
 .profile-form-grid textarea:focus,
 .preference-grid input:focus {
     outline: none;
     border-color: var(--hj-primary);
     box-shadow: var(--hj-focus);
+}
+
+.profile-email-field p {
+    margin: 7px 0 0;
+    color: var(--hj-ink-soft);
+    font-size: 12px;
+    line-height: 1.5;
 }
 
 .profile-form-grid input::placeholder,

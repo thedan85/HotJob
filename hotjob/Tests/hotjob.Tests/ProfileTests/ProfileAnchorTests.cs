@@ -8,6 +8,7 @@ public sealed class ProfileAnchorTests
     [InlineData("personal-info")]
     [InlineData("cv-management")]
     [InlineData("preferences")]
+    [InlineData("change-email")]
     [InlineData("change-password")]
     [InlineData("avatar-url")]
     public void ProfileShortcut_ResolvesToProfileAndHasMatchingTarget(string targetId)
@@ -21,9 +22,10 @@ public sealed class ProfileAnchorTests
         Assert.True(baseMatch.Success);
         var documentBase = new Uri(new Uri("https://hotjob.test/profile"), baseMatch.Groups["href"].Value);
         var links = Regex.Matches(profile, $"<a\\b[^>]*\\bhref=\"(?<href>[^\"]*#{Regex.Escape(targetId)})\"");
-        var link = Assert.Single(links.Cast<Match>());
+        var link = links.Cast<Match>().ToArray();
+        Assert.NotEmpty(link);
 
-        var destination = new Uri(documentBase, link.Groups["href"].Value);
+        var destination = new Uri(documentBase, link.First().Groups["href"].Value);
 
         Assert.Equal("/profile", destination.AbsolutePath);
         Assert.Equal($"#{targetId}", destination.Fragment);

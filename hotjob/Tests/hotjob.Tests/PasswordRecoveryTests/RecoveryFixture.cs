@@ -14,7 +14,10 @@ internal static class RecoveryFixture
     public static Task<TestFixture> CreateAsync(FakeEmailSender sender, Action<IServiceCollection>? configure = null,
         Dictionary<string, string?>? settings = null) => TestFixture.CreateAsync(services =>
     {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(settings ?? []).Build();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(settings ??
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostEnvironment>(
+            new hotjob.Tests.EmailVerificationTests.UrlEnvironment());
         services.AddSingleton<IConfiguration>(config);
         services.AddSingleton<IEmailSender>(sender);
         services.AddSingleton(TimeProvider.System);

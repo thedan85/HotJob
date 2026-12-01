@@ -7,6 +7,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace hotjob.Tests;
 
@@ -36,6 +39,7 @@ public sealed class AuthControllerTests
         public string? SeenSessionToken;
         public string? SeenLogoutCookie;
         public string? SeenLogoutUserId;
+        public bool GoogleCalled;
 
         public Task<ServiceResult<AuthTokens>> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
         {
@@ -45,7 +49,10 @@ public sealed class AuthControllerTests
 
         public Task<ServiceResult<AuthTokens>> LoginWithGoogleAsync(
             string? providerKey, string? email, string? displayName, CancellationToken cancellationToken = default)
-            => throw new NotImplementedException();
+        {
+            GoogleCalled = true;
+            return Task.FromResult(ServiceResult<AuthTokens>.Ok(SampleTokens()));
+        }
 
         public Task<ServiceResult<AuthTokens>> RefreshAsync(string? rawRefreshToken, CancellationToken cancellationToken = default)
         {
@@ -65,6 +72,43 @@ public sealed class AuthControllerTests
             SeenLogoutUserId = currentUserId;
             return Task.FromResult(LogoutResult);
         }
+    }
+
+    private sealed class ExternalAuthentication(ClaimsPrincipal principal) : IAuthenticationService
+    {
+        public Task<AuthenticateResult> AuthenticateAsync(HttpContext context, string? scheme) =>
+            Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, IdentityConstants.ExternalScheme)));
+        public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => Task.CompletedTask;
+        public Task ChallengeAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => throw new NotSupportedException();
+        public Task ForbidAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => throw new NotSupportedException();
+        public Task SignInAsync(HttpContext context, string? scheme, ClaimsPrincipal principal, AuthenticationProperties? properties) => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("false", false)]
+    [InlineData("not-a-boolean", false)]
+    [InlineData("true", true)]
+    [InlineData("True", true)]
+    public async Task GoogleCallback_RequiresExplicitVerifiedClaim(string? verified, bool accepted)
+    {
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, "google-id"),
+            new(ClaimTypes.Email, "google@example.test")
+        };
+        if (verified is not null) claims.Add(new Claim("email_verified", verified));
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(claims, "Google"));
+        var stub = new StubAuthService();
+        var controller = CreateController(stub);
+        controller.HttpContext.RequestServices = new ServiceCollection()
+            .AddSingleton<IAuthenticationService>(new ExternalAuthentication(principal))
+            .BuildServiceProvider();
+
+        var action = Assert.IsType<RedirectResult>(await controller.GoogleCallback(CancellationToken.None));
+        Assert.Equal(accepted, stub.GoogleCalled);
+        Assert.Equal(accepted ? "/" : "/login?googleError=failed", action.Url);
+        Assert.Equal(accepted, !string.IsNullOrEmpty(GetSetCookie(controller)));
     }
 
     private static AuthController CreateController(

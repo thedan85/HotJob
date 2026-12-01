@@ -3,6 +3,7 @@ using hotjob.DTOs.Authentication;
 using hotjob.Services.Account;
 using hotjob.Services.Common;
 using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Services.Account.EmailVerification;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -12,6 +13,16 @@ namespace hotjob.Controllers;
 [Route("api/account")]
 public sealed class AccountController(IAccountService accountService) : ControllerBase
 {
+    [HttpPost("resend-verification")]
+    [AllowAnonymous]
+    public IActionResult ResendVerification(
+        [FromBody] VerificationResendRequest? request,
+        [FromServices] VerificationResendService resend)
+    {
+        var ip = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return Ok(resend.Request(request?.Email, ip, $"{Request.Scheme}://{Request.Host}"));
+    }
+
     /// <summary>Request a password reset link. Always returns a fixed generic notice.</summary>
     [HttpPost("forgot-password")]
     [AllowAnonymous]
@@ -55,6 +66,7 @@ public sealed class AccountController(IAccountService accountService) : Controll
             await accountService.GetProfileAsync(userId, cancellationToken));
     }
 
+    /// <summary>Update editable profile fields. Email changes return 400 with "Changing email is not available yet".</summary>
     [HttpPut("profile")]
     [Authorize]
     [ProducesResponseType(typeof(ProfileResponse), StatusCodes.Status200OK)]

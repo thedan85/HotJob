@@ -6,6 +6,8 @@ using hotjob.Services.Authentication;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Notifications;
+using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Services.Account.EmailVerification;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Forms;
@@ -88,6 +90,13 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddSingleton<INotificationRealtime>(
             new NotificationRealtime(NullLogger<NotificationRealtime>.Instance));
         collection.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        collection.AddOptions();
+        collection.AddHttpContextAccessor();
+        collection.AddSingleton<PasswordResetCallerContext>();
+        collection.AddSingleton<VerificationResendQueue>();
+        collection.AddSingleton(sp => new VerificationResendService(
+            sp.GetRequiredService<VerificationResendQueue>(), new PasswordResetRateLimiter(TimeProvider.System),
+            hotjob.Tests.EmailVerificationTests.PublicBaseUrlTests.Create("https://example.test")));
         var services = collection.BuildServiceProvider();
         var renderer = new AuthUiRenderer(services, services.GetRequiredService<ILoggerFactory>());
         return new(services, renderer, activator, navigation, session, javaScript);

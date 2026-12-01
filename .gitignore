@@ -4,7 +4,10 @@
 *.user
 *.suo
 TestResults/
-docs\test
+docs/test
+docs/admin
+docs/superpowers
+.superpowers
 build.log
 *.log
 .env.local

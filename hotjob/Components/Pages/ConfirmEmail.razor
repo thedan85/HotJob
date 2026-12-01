@@ -1,0 +1,53 @@
+@page "/confirm-email"
+@layout MainLayout
+@rendermode InteractiveServer
+@using hotjob.Services.Account.EmailVerification
+@inject IEmailVerificationService Verification
+@inject Microsoft.Extensions.Options.IOptions<hotjob.Services.Account.PasswordRecovery.PasswordResetOptions> RecoveryOptions
+
+<PageTitle>Confirm email | HotJob</PageTitle>
+<HeadContent><meta name="referrer" content="no-referrer" /></HeadContent>
+<main class="login-card">
+    <section class="login-form-panel">
+        <div class="login-form-inner">
+            <h1>Confirm your email</h1>
+            @if (succeeded)
+            {
+                <p role="status">Your email address is confirmed. You can now sign in.</p>
+                <a href="/login">Go to login</a>
+            }
+            else if (failed)
+            {
+                <p role="alert">This verification link is invalid, has expired, or has already been used.</p>
+                <p>Links expire in @hotjob.Services.Email.Templates.EmailTokenLifetime.Describe(RecoveryOptions.Value.TokenLifetime).</p>
+                <a href="/login?resend=1">Resend verification email</a>
+            }
+            else
+            {
+                <p>Confirm your email address to complete your HotJob registration.</p>
+                <button type="button" @onclick="ConfirmAsync" disabled="@busy">Confirm my email</button>
+            }
+        </div>
+    </section>
+</main>
+
+@code {
+    [SupplyParameterFromQuery(Name = "userId")] private string? UserId { get; set; }
+    [SupplyParameterFromQuery(Name = "token")] private string? Token { get; set; }
+    private bool succeeded;
+    private bool failed;
+    private bool busy;
+
+    private async Task ConfirmAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var result = await Verification.ConfirmRegistrationAsync(UserId ?? "", Token ?? "");
+            succeeded = result.Success;
+            failed = !result.Success;
+        }
+        finally { busy = false; }
+    }
+}

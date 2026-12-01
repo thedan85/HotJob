@@ -29,12 +29,21 @@ using Microsoft.IdentityModel.Tokens;
 using hotjob.Configuration;
 using hotjob.Services.Email;
 using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Services.Account.EmailVerification;
 
 var builder = WebApplication.CreateBuilder(args);
 
 DevelopmentEnvironmentFile.Load(builder.Configuration, builder.Environment, Directory.GetCurrentDirectory());
 builder.Services.AddRecoveryEmail(builder.Configuration, builder.Environment);
 builder.Services.AddPasswordRecovery(builder.Configuration);
+builder.Services.AddScoped<IEmailVerificationService, EmailVerificationService>();
+builder.Services.AddScoped<RegistrationVerificationDelivery>();
+builder.Services.AddSingleton<VerificationResendQueue>();
+builder.Services.AddSingleton(sp => new VerificationResendService(
+    sp.GetRequiredService<VerificationResendQueue>(),
+    new PasswordResetRateLimiter(sp.GetRequiredService<TimeProvider>()),
+    sp.GetRequiredService<PublicBaseUrlProvider>()));
+builder.Services.AddHostedService<VerificationResendWorker>();
 
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();

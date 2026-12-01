@@ -1,6 +1,7 @@
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
 using hotjob.Services.Common;
+using hotjob.Services.Account.EmailVerification;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -10,6 +11,82 @@ namespace hotjob.Tests;
 public sealed class GoogleLoginTests
 {
     private const string ProviderKey = "google-subject-123";
+
+    [Fact]
+    public async Task LinkedGoogle_UnconfirmedMatchingEmail_RemovesPasswordBeforeConfirming()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("linked@example.com", "Str0ng!Pass");
+        Assert.True((await fx.UserManager.AddLoginAsync(user,
+            new UserLoginInfo("Google", ProviderKey, "Google"))).Succeeded);
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+        var result = await fx.AuthService.LoginWithGoogleAsync(ProviderKey, "linked@example.com", "Linked");
+        Assert.True(result.Success);
+        Assert.True(user.EmailConfirmed);
+        Assert.False(await fx.UserManager.HasPasswordAsync(user));
+    }
+
+    [Fact]
+    public async Task LinkedGoogle_UnconfirmedDifferentEmail_CannotIssueTokens()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass");
+        Assert.True((await fx.UserManager.AddLoginAsync(user,
+            new UserLoginInfo("Google", ProviderKey, "Google"))).Succeeded);
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+        var result = await fx.AuthService.LoginWithGoogleAsync(ProviderKey, "google@example.com", "Linked");
+        Assert.False(result.Success);
+        Assert.False(user.EmailConfirmed);
+        Assert.Empty(fx.Db.RefreshTokens);
+    }
+
+    [Fact]
+    public async Task GoogleLogin_AfterVerifiedEmailChange_UsesSameExternalAccount()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await EnsureCandidateRoleAsync(fx);
+        var first = await fx.AuthService.LoginWithGoogleAsync(
+            ProviderKey, "google@example.com", "Google Person");
+        Assert.True(first.Success);
+        var verification = new EmailVerificationService(fx.UserManager, fx.Db);
+        var request = await verification.BeginEmailChangeAsync(first.Data!.UserId, "changed@example.com");
+        Assert.True(request.Success);
+        Assert.True((await verification.ConfirmEmailChangeAsync(
+            first.Data.UserId, "changed@example.com", request.Data!)).Success);
+
+        var next = await fx.AuthService.LoginWithGoogleAsync(
+            ProviderKey, "google@example.com", "Google Person");
+        Assert.True(next.Success);
+        Assert.Equal(first.Data.UserId, next.Data!.UserId);
+        Assert.Equal("changed@example.com", next.Data.Email);
+        Assert.Equal(1, await fx.Db.Users.CountAsync());
+    }
+
+    [Fact]
+    public async Task GoogleLogin_UnconfirmedLocalAccount_RemovesUntrustedPasswordAndConfirmsEmail()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        const string password = "Str0ng!Pass";
+        var user = await fx.SeedUserAsync("unconfirmed@example.com", password);
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+
+        var result = await fx.AuthService.LoginWithGoogleAsync(
+            ProviderKey, "unconfirmed@example.com", "Google User");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var linked = await fx.UserManager.FindByLoginAsync("Google", ProviderKey);
+        Assert.NotNull(linked);
+        Assert.True(linked.EmailConfirmed);
+        Assert.False(await fx.UserManager.HasPasswordAsync(linked));
+        Assert.False((await fx.AuthService.LoginAsync(new LoginRequest
+        {
+            Email = "unconfirmed@example.com",
+            Password = password
+        })).Success);
+    }
 
     [Fact]
     public async Task GoogleLogin_NewEmail_CreatesCandidateUser_AndIssuesTokens()

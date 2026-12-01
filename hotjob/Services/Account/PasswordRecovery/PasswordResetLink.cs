@@ -1,20 +1,10 @@
 namespace hotjob.Services.Account.PasswordRecovery;
 
-public sealed class PasswordResetLink(IConfiguration configuration)
+public sealed class PasswordResetLink(hotjob.Services.Email.PublicBaseUrlProvider publicBaseUrl)
 {
-    public string? ResolveBaseUrl(string fallback)
-    {
-        var configured = configuration["App:BaseUrl"];
-        var candidate = string.IsNullOrWhiteSpace(configured) ? fallback : configured;
-        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri) ||
-            (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps) ||
-            !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) ||
-            !string.IsNullOrEmpty(uri.Fragment))
-            return null;
-        return uri.AbsoluteUri.TrimEnd('/') + "/";
-    }
+    public string? ResolveBaseUrl(string fallback) => publicBaseUrl.Resolve(fallback);
 
     public static string Build(string baseUrl, string email, string token) =>
-        new Uri(new Uri(baseUrl), "reset-password").AbsoluteUri +
+        new Uri(new Uri(baseUrl.TrimEnd('/') + "/"), "reset-password").AbsoluteUri +
         $"?email={Uri.EscapeDataString(email)}&token={Uri.EscapeDataString(token)}";
 }

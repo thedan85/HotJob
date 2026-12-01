@@ -4,6 +4,7 @@ using hotjob.DTOs.Authentication;
 using hotjob.Models.Users;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
+using hotjob.Services.Account.EmailVerification;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -15,7 +16,8 @@ public sealed class AccountService(
     RoleManager<IdentityRole> roleManager,
     ApplicationDbContext dbContext,
     IAuthService authService,
-    ILogger<AccountService> logger) : IAccountService
+    ILogger<AccountService> logger,
+    RegistrationVerificationDelivery? verificationDelivery = null) : IAccountService
 {
     public async Task<ServiceResult<RegisteredAccountResponse>> RegisterAsync(
         RegisterAccountRequest request,
@@ -41,6 +43,7 @@ public sealed class AccountService(
             {
                 UserName = request.Email.Trim(),
                 Email = request.Email.Trim(),
+                EmailConfirmed = false,
                 IsActive = true
             };
 
@@ -92,8 +95,11 @@ public sealed class AccountService(
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
 
+            var sent = verificationDelivery is not null &&
+                await verificationDelivery.SendAsync(user.Id, CancellationToken.None);
             return ServiceResult<RegisteredAccountResponse>.Ok(
-                ToResponse(user, request.AccountType == AccountType.Employer, companyProfileId));
+                ToResponse(user, request.AccountType == AccountType.Employer, companyProfileId)
+                    with { VerificationEmailSent = sent });
         }
         catch (DbUpdateException exception)
         {
@@ -159,24 +165,12 @@ public sealed class AccountService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
-            var email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim();
-            if (email is not null && !string.Equals(user.Email, email, StringComparison.OrdinalIgnoreCase))
-            {
-                var existingUser = await userManager.FindByEmailAsync(email);
-                if (existingUser is not null && existingUser.Id != user.Id)
-                    return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "An account with this email already exists.");
-
-                var emailResult = await userManager.SetEmailAsync(user, email);
-                if (!emailResult.Succeeded)
-                    return ProfileIdentityFailure(emailResult);
-                var usernameResult = await userManager.SetUserNameAsync(user, email);
-                if (!usernameResult.Succeeded)
-                    return ProfileIdentityFailure(usernameResult);
-                user.EmailConfirmed = false;
-                var updateResult = await userManager.UpdateAsync(user);
-                if (!updateResult.Succeeded)
-                    return ProfileIdentityFailure(updateResult);
-            }
+            // Retain Email in the request contract for older clients, but never
+            // mutate account identity through a general profile update.
+            if (request.Email is not null &&
+                !string.Equals(user.Email, request.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+                return ServiceResult<ProfileResponse>.Fail(
+                    ServiceErrorType.Validation, "Changing email is not available yet");
 
             if (candidate is not null)
             {
