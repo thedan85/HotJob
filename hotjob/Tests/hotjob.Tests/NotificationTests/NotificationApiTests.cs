@@ -251,7 +251,7 @@ public sealed class NotificationApiTests
         var routed = await fx.Db.Notifications.AsNoTracking().SingleAsync();
         Assert.Equal(new string('a', 200), routed.Title);
         Assert.Equal(new string('b', 2000), routed.Content);
-        Assert.Equal(NotificationKinds.EmployerMessage, routed.Kind);
+        Assert.Null(routed.Kind);
 
         var service = app.Services.GetRequiredService<INotificationService>();
         var direct = await service.NotifyAsync(employer.Id, application.Id,
@@ -625,12 +625,12 @@ public sealed class NotificationApiTests
         builder.Services.AddSingleton<ApplicationDbContext>(fx.Db);
         builder.Services.AddScoped<IAdminAuditService, AdminAuditService>();
         builder.Services.AddSingleton<INotificationBroadcaster>(new RecordingBroadcaster());
-        builder.Services.AddScoped<IAdminBroadcastService>(services => new AdminBroadcastService(
+        builder.Services.AddScoped<IAdminBroadcastService>(services => new TransactionalAdminBroadcastService(
             fx.Services.GetRequiredService<IServiceScopeFactory>(),
             services.GetRequiredService<IAdminAuditService>(),
             TimeProvider.System,
             services.GetRequiredService<INotificationBroadcaster>(),
-            services.GetRequiredService<ILogger<AdminBroadcastService>>()));
+            services.GetRequiredService<ILogger<TransactionalAdminBroadcastService>>()));
         builder.Services.AddSingleton<INotificationInboxService>(
             new NotificationInboxService(
                 fx.Services.GetRequiredService<IServiceScopeFactory>(),

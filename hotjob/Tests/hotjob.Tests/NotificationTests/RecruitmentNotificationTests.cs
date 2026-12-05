@@ -253,8 +253,8 @@ public sealed class RecruitmentNotificationTests
         var first = await fx.Db.Notifications.AsNoTracking().SingleAsync();
         Assert.Equal(200, first.Title.Length);
         Assert.Equal(2000, first.Content!.Length);
-        Assert.Equal(NotificationKinds.EmployerMessage, first.Kind);
-        Assert.Null(first.RelatedJobPostingId);
+        Assert.Null(first.Kind);
+        Assert.Equal(job.Id, first.RelatedJobPostingId);
         Assert.Single(push.UserIds);
 
         foreach (var request in new[]
@@ -324,7 +324,7 @@ public sealed class RecruitmentNotificationTests
         Assert.True(sent.Success, string.Join("; ", sent.Errors));
         var notes = await fx.Db.Notifications.AsNoTracking().ToListAsync();
         var generated = Assert.Single(notes, note => note.Kind == NotificationKinds.ApplicationSubmitted);
-        var manual = Assert.Single(notes, note => note.Kind == NotificationKinds.EmployerMessage);
+        var manual = Assert.Single(notes, note => note.Title == "Next steps");
         Assert.Equal(Clock.UtcDateTime, generated.CreatedAt);
         Assert.Equal(Clock.UtcDateTime, manual.CreatedAt);
         Assert.DoesNotContain("SECRET_SNAPSHOT", generated.Content);

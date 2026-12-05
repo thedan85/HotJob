@@ -66,6 +66,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             .HasIndex(x => x.CompanyName).IsUnique();
         modelBuilder.Entity<CompanyProfile>().Property(x => x.IsActive).HasDefaultValue(true);
 
+        // IsActive means "not suspended by an admin", so a row nobody touched must be active. The column
+        // was first added with DEFAULT 0 (20261018151155), which hid every job; the database default now
+        // matches the CLR default. Sentinel true: EF omits only a true value on insert, so an explicit
+        // false is still written instead of being replaced by the database default.
+        modelBuilder.Entity<CompanyProfile>().Property(x => x.IsActive).HasDefaultValue(true).HasSentinel(true);
+        modelBuilder.Entity<Employer>().Property(x => x.IsActive).HasDefaultValue(true).HasSentinel(true);
+
         modelBuilder.Entity<Resume>().HasOne(x => x.Candidate).WithMany(x => x.Resumes).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Education>().HasOne(x => x.Resume).WithMany(x => x.Educations).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<WorkExperience>().HasOne(x => x.Resume).WithMany(x => x.WorkExperiences).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
@@ -80,6 +87,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<JobPosting>().HasOne(x => x.Company).WithMany(x => x.JobPostings).HasForeignKey(x => x.CompanyProfileId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<JobPosting>().HasOne(x => x.CreatedBy).WithMany(x => x.CreatedJobs).HasForeignKey(x => x.CreatedByEmployerId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<JobPosting>().HasOne(x => x.ReviewedBy).WithMany().HasForeignKey(x => x.ReviewedByAdminId).OnDelete(DeleteBehavior.SetNull);
+        modelBuilder.Entity<JobPosting>().HasOne(x => x.ModeratedBy).WithMany().HasForeignKey(x => x.ModeratedByAdminId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMin).HasPrecision(18, 2);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMax).HasPrecision(18, 2);
 

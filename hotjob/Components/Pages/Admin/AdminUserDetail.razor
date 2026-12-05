@@ -1,0 +1,439 @@
+@page "/admin/accounts/{UserId}"
+@rendermode InteractiveServer
+@using hotjob.Data
+@using hotjob.DTOs.Admin
+@using hotjob.Services.Admin
+@using hotjob.Services.Common
+@inject IAdminUserService AdminUserService
+@inject IAdminService AdminService
+@inject IAdminBillingService BillingService
+@inject IAdminPrivacyService PrivacyService
+
+<PageTitle>Account detail | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow"><a href="/admin/accounts">← Accounts</a></p>
+                    <h1>@(detail?.FullName ?? detail?.Email ?? "Account")</h1>
+                    @if (detail is not null)
+                    {
+                        <p class="workspace-lede">@detail.Email · joined @detail.CreatedAt.ToString("dd MMM yyyy")</p>
+                    }
+                </div>
+            </section>
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading account">
+                    <p class="workspace-sub">Loading account…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else if (detail is not null)
+            {
+                @if (actionMessage is not null)
+                {
+                    <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+                }
+                @if (temporaryPassword is not null)
+                {
+                    <div class="workspace-notice" role="status">
+                        <p><strong>Temporary password:</strong> <code>@temporaryPassword</code></p>
+                        <p class="workspace-sub">Shown only once. Give it to the user through a trusted channel and ask them to change it after signing in. All their sessions were ended.</p>
+                    </div>
+                }
+
+                <section class="workspace-card" aria-labelledby="account-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="account-heading">Account</h2>
+                    </div>
+                    <dl class="workspace-meta">
+                        <div><dt>Status</dt><dd><span class="workspace-badge @(detail.IsActive ? "is-success" : "is-danger")">@(detail.IsActive ? "Active" : "Disabled")</span></dd></div>
+                        <div><dt>Roles</dt><dd>@(detail.Roles.Count == 0 ? "-" : string.Join(", ", detail.Roles))</dd></div>
+                        <div><dt>Email confirmed</dt><dd>@(detail.EmailConfirmed ? "Yes" : "No")</dd></div>
+                        <div><dt>Created</dt><dd>@detail.CreatedAt.ToString("dd MMM yyyy HH:mm")</dd></div>
+                    </dl>
+                    @if (IsProtected)
+                    {
+                        <p class="workspace-sub">@(detail.UserId == currentUserId ? "This is your account. Use your profile to change your password." : "Administrator accounts cannot be disabled or reset here.")</p>
+                    }
+                    else if (IsErased)
+                    {
+                        <p class="workspace-sub">This account's personal data was erased. It stays disabled and its password cannot be reset.</p>
+                    }
+                    else
+                    {
+                        <div class="workspace-toolbar-actions">
+                            <button class="workspace-btn workspace-btn-small @(detail.IsActive ? "workspace-btn-danger" : "workspace-btn-secondary")" type="button"
+                                    disabled="@busy" @onclick="() => SetActiveAsync(!detail.IsActive)">@(detail.IsActive ? "Disable account" : "Enable account")</button>
+                            <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button"
+                                    disabled="@busy" @onclick="ResetPasswordAsync">@(confirmReset ? "Confirm password reset?" : "Reset password")</button>
+                        </div>
+                    }
+                </section>
+
+                @if (detail.Candidate is { } candidate)
+                {
+                    <section class="workspace-card" aria-labelledby="candidate-heading">
+                        <div class="workspace-section-head">
+                            <h2 id="candidate-heading">Candidate profile</h2>
+                        </div>
+                        <dl class="workspace-meta">
+                            <div><dt>Name</dt><dd>@candidate.FullName</dd></div>
+                            <div><dt>Position</dt><dd>@(candidate.Position ?? "-")</dd></div>
+                            <div><dt>Preferred location</dt><dd>@(candidate.PreferredLocation ?? "-")</dd></div>
+                            <div><dt>Job seeking</dt><dd>@(candidate.JobSeekingStatus ?? "-")</dd></div>
+                            <div><dt>Premium</dt><dd>@(candidate.IsPremium ? $"Active until {candidate.PremiumUntil:dd MMM yyyy}" : "No")</dd></div>
+                            <div><dt>Discoverable by employers</dt><dd>@(candidate.IsDiscoverable ? "Yes" : "No")</dd></div>
+                        </dl>
+
+                        @if (premiumPlans.Count > 0)
+                        {
+                            <div class="admin-reject-form">
+                                <label class="workspace-field">
+                                    <span>Grant Premium</span>
+                                    <select @bind="grantPlanCode">
+                                        @foreach (var plan in premiumPlans)
+                                        {
+                                            <option value="@plan.Code">@plan.Name (@plan.DurationDays days)@(plan.IsActive ? string.Empty : " · off sale")</option>
+                                        }
+                                    </select>
+                                </label>
+                                <label class="workspace-field">
+                                    <span>Reason (required)</span>
+                                    <textarea @bind="grantReason" maxlength="300" rows="2" placeholder="e.g. contest prize, support compensation"></textarea>
+                                </label>
+                                <p class="workspace-sub">Adds one period for free, extending any active Premium. Recorded as a zero-amount payment and in the audit log.</p>
+                                <div class="workspace-toolbar-actions">
+                                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="GrantPremiumAsync">Grant Premium</button>
+                                </div>
+                            </div>
+                        }
+
+                        <h3>Resumes (@candidate.Resumes.Count)</h3>
+                        @if (candidate.Resumes.Count == 0)
+                        {
+                            <p class="workspace-sub">No resumes.</p>
+                        }
+                        else
+                        {
+                            <ul class="admin-summary-list">
+                                @foreach (var resume in candidate.Resumes)
+                                {
+                                    <li>
+                                        @resume.Title
+                                        @if (resume.IsPrimary) { <span class="workspace-badge is-published">Primary</span> }
+                                        <span class="workspace-sub">@(resume.HasFile ? "file attached" : "no file") · @resume.CreatedAt.ToString("dd MMM yyyy")</span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+
+                        <h3>Applications (@candidate.ApplicationCount)</h3>
+                        @if (candidate.RecentApplications.Count == 0)
+                        {
+                            <p class="workspace-sub">No applications.</p>
+                        }
+                        else
+                        {
+                            @if (candidate.ApplicationCount > candidate.RecentApplications.Count)
+                            {
+                                <p class="workspace-sub">Latest @candidate.RecentApplications.Count shown.</p>
+                            }
+                            <div style="overflow-x:auto">
+                                <table class="admin-table">
+                                    <thead>
+                                        <tr><th>Job</th><th>Company</th><th>Status</th><th>Applied</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var application in candidate.RecentApplications)
+                                        {
+                                            <tr>
+                                                <td><a href="/admin/applications/@application.Id">@application.JobTitle</a></td>
+                                                <td>@application.CompanyName</td>
+                                                <td><span class="workspace-badge is-muted">@application.Status</span></td>
+                                                <td>@application.AppliedAt.ToString("dd MMM yyyy")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    </section>
+                }
+
+                @if (detail.Employer is { } employer)
+                {
+                    <section class="workspace-card" aria-labelledby="employer-heading">
+                        <div class="workspace-section-head">
+                            <h2 id="employer-heading">Employer membership</h2>
+                        </div>
+                        <dl class="workspace-meta">
+                            <div><dt>Name</dt><dd>@employer.FullName</dd></div>
+                            <div><dt>Position</dt><dd>@(employer.Position ?? "-")</dd></div>
+                            <div><dt>Company</dt><dd>@employer.CompanyName</dd></div>
+                            <div><dt>Membership</dt><dd>@employer.MembershipStatus@(employer.IsOwner ? " · owner" : string.Empty)@(employer.IsActive ? string.Empty : " · deactivated")</dd></div>
+                            <div><dt>Jobs created</dt><dd>@employer.JobsCreated</dd></div>
+                        </dl>
+                    </section>
+                }
+
+                @if (CanErase)
+                {
+                    <section class="workspace-card" aria-labelledby="erase-heading">
+                        <div class="workspace-section-head">
+                            <div>
+                                <h2 id="erase-heading">Erase personal data</h2>
+                                <p class="workspace-sub">Use only on the candidate's verified request. Removes the profile, CV content and files, cover letters, saved jobs, inbox and any pending or rejected company join request, removes the name from employers' "new application" notices, and disables the account under a placeholder email. Open applications are withdrawn and scheduled interviews cancelled; applications (dates, history, interviews), review ratings and payments are kept. This cannot be undone.</p>
+                            </div>
+                        </div>
+                        <div class="admin-reject-form">
+                            <label class="workspace-field">
+                                <span>Reason / request reference (required)</span>
+                                <input @bind="eraseReason" maxlength="300" />
+                            </label>
+                            <label class="workspace-field">
+                                <span>Type the account email to confirm</span>
+                                <input @bind="eraseConfirmEmail" @bind:event="oninput" autocomplete="off" placeholder="@detail.Email" />
+                            </label>
+                            <div class="workspace-toolbar-actions">
+                                <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                        disabled="@(busy || !string.Equals(eraseConfirmEmail?.Trim(), detail.Email, StringComparison.OrdinalIgnoreCase))"
+                                        @onclick="EraseAsync">Erase personal data</button>
+                            </div>
+                        </div>
+                    </section>
+                }
+
+                <section class="workspace-card" aria-labelledby="audit-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="audit-heading">Admin actions on this account</h2>
+                    </div>
+                    @if (detail.RecentAudit.Count == 0)
+                    {
+                        <p class="workspace-sub">None yet.</p>
+                    }
+                    else
+                    {
+                        <ul class="admin-summary-list">
+                            @foreach (var log in detail.RecentAudit)
+                            {
+                                <li>
+                                    <span class="workspace-badge is-muted">@log.Action</span>
+                                    @log.CreatedAt.ToString("dd MMM yyyy HH:mm") · @log.AdminEmail
+                                    @if (!string.IsNullOrWhiteSpace(log.Detail)) { <span class="workspace-sub"> · @log.Detail</span> }
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    [Parameter]
+    public string UserId { get; set; } = string.Empty;
+
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    private AdminUserDetailDto? detail;
+    private bool isLoading = true;
+    private bool busy;
+    private bool confirmReset;
+    private string? eraseReason;
+    private string? eraseConfirmEmail;
+
+    // A pending or rejected join request is erased along with the candidate; an active membership is not.
+    private bool CanErase => detail is { Candidate: not null }
+        && detail.Employer?.MembershipStatus is null or not hotjob.Models.Users.MembershipStatus.Active
+        && !IsProtected
+        && !IsErased;
+
+    private bool IsErased => detail is not null && AdminPrivacyService.IsAnonymizedEmail(detail.Email);
+    private string? errorMessage;
+    private string? actionMessage;
+    private bool actionSucceeded;
+    private string? temporaryPassword;
+    private string? currentUserId;
+    private string? loadedUserId;
+    private IReadOnlyList<AdminPlanDto> premiumPlans = [];
+    private string? grantPlanCode;
+    private string? grantReason;
+
+    private bool IsProtected => detail is not null
+        && (detail.UserId == currentUserId || detail.Roles.Contains(AppRoles.Admin));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (AuthState is not null)
+        {
+            var state = await AuthState;
+            currentUserId = state.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        }
+
+        if (loadedUserId != UserId)
+        {
+            loadedUserId = UserId;
+            temporaryPassword = null;
+            actionMessage = null;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var result = await AdminUserService.GetDetailAsync(UserId);
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                detail = null;
+                return;
+            }
+
+            errorMessage = null;
+            detail = result.Data;
+
+            if (detail.Candidate is not null && premiumPlans.Count == 0)
+            {
+                var plans = await BillingService.ListPlansAsync();
+                premiumPlans = (plans.Data ?? [])
+                    .Where(plan => plan.Audience == nameof(hotjob.Models.Billing.PlanAudience.Candidate) && plan.DurationDays > 0)
+                    .ToList();
+                grantPlanCode ??= premiumPlans.FirstOrDefault()?.Code;
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task SetActiveAsync(bool active)
+    {
+        confirmReset = false;
+        // The service only succeeds when the account ends up in this state, so the message is accurate.
+        await RunAsync(
+            async () => await AdminService.SetUserActiveAsync(UserId, active),
+            active ? "Account enabled." : "Account disabled and its sessions ended.");
+    }
+
+    private async Task ResetPasswordAsync()
+    {
+        if (!confirmReset)
+        {
+            confirmReset = true;
+            return;
+        }
+
+        confirmReset = false;
+        temporaryPassword = null;
+        await RunAsync(async () =>
+        {
+            var result = await AdminUserService.ResetPasswordAsync(UserId);
+            temporaryPassword = result.Data?.TemporaryPassword;
+            return result;
+        }, "Password reset.");
+    }
+
+    private async Task GrantPremiumAsync()
+    {
+        confirmReset = false;
+        var reasonText = grantReason?.Trim();
+        if (string.IsNullOrWhiteSpace(grantPlanCode) || string.IsNullOrWhiteSpace(reasonText))
+        {
+            actionSucceeded = false;
+            actionMessage = "Choose a plan and enter a reason.";
+            return;
+        }
+
+        DateTime? expires = null;
+        await RunAsync(async () =>
+        {
+            var result = await BillingService.GrantCandidatePremiumAsync(UserId, grantPlanCode, reasonText);
+            expires = result.Data?.ExpiresAt;
+            return result;
+        }, "Premium granted.");
+
+        if (actionSucceeded)
+        {
+            actionMessage = expires is { } until ? $"Premium granted until {until:dd MMM yyyy}." : "Premium granted.";
+            grantReason = null;
+        }
+    }
+
+    private async Task EraseAsync()
+    {
+        confirmReset = false;
+        if (string.IsNullOrWhiteSpace(eraseReason))
+        {
+            actionSucceeded = false;
+            actionMessage = "Enter a reason.";
+            return;
+        }
+
+        AdminAnonymizeResultDto? outcome = null;
+        await RunAsync(async () =>
+        {
+            var result = await PrivacyService.AnonymizeCandidateAsync(UserId, eraseReason, eraseConfirmEmail ?? string.Empty);
+            outcome = result.Data;
+            return result;
+        }, "Personal data erased.");
+
+        if (actionSucceeded && outcome is not null)
+        {
+            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed ({outcome.ApplicationsWithdrawn} withdrawn, {outcome.InterviewsCancelled} interview(s) cancelled), {outcome.FilesDeleted} file(s) removed.";
+            eraseReason = null;
+            eraseConfirmEmail = null;
+        }
+    }
+
+    private async Task RunAsync(Func<Task<ServiceResult>> write, string successMessage)
+    {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return;
+
+        busy = true;
+        actionMessage = null;
+        actionSucceeded = false;
+        try
+        {
+            var result = await write();
+            if (!result.Success)
+            {
+                actionMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            actionSucceeded = true;
+            actionMessage = successMessage;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            actionMessage = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

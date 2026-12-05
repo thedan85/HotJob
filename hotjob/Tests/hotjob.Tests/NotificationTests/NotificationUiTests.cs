@@ -362,8 +362,9 @@ public sealed class NotificationUiTests
 
         // B's list fails. A's private row must still disappear before the query.
         inbox.FailList = true;
-        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
-            second.Id, "switch-two@example.test", [AppRoles.Candidate]));
+        var accessToken = fixture.TokenService.CreateAccessToken(second, [AppRoles.Candidate], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, [AppRoles.Candidate]));
         await ui.WaitForHtmlAsync(html => !html.Contains("First user message"));
 
         Assert.DoesNotContain("First user message", await ui.HtmlAsync());
@@ -467,8 +468,9 @@ public sealed class NotificationUiTests
         Assert.Contains("First user message", await ui.HtmlAsync());
 
         inbox.HoldList = true;
-        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
-            second.Id, "delay-two@example.test", [AppRoles.Candidate]));
+        var accessToken = fixture.TokenService.CreateAccessToken(second, [AppRoles.Candidate], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, [AppRoles.Candidate]));
         try
         {
             await inbox.ListStarted.Task.WaitAsync(Bounded);

@@ -21,6 +21,17 @@ public static class NotificationKinds
     public const string MembershipApproved = "MembershipApproved";
     public const string MembershipRejected = "MembershipRejected";
     public const string AdminBroadcast = "AdminBroadcast";
+    /// <summary>An administrator approved or rejected the recipient's company.</summary>
+    public const string CompanyReview = "CompanyReview";
+
+    /// <summary>An administrator removed one of the recipient company's job postings.</summary>
+    public const string JobModeration = "JobModeration";
+
+    /// <summary>An administrator approved or rejected one of the recipient company's job postings.</summary>
+    public const string JobReview = "JobReview";
+
+    /// <summary>An administrator announcement sent to a group of users.</summary>
+    public const string Broadcast = "Broadcast";
 }
 
 /// <summary>In-app notification for a user.</summary>

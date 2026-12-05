@@ -1,0 +1,259 @@
+@page "/admin/categories"
+@rendermode InteractiveServer
+@using hotjob.DTOs.Admin
+@using hotjob.Services.Admin
+@using hotjob.Services.Common
+@inject ICategoryAdminService CategoryService
+
+<PageTitle>Admin categories | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Administration</p>
+                    <h1>Job categories</h1>
+                    <p class="workspace-lede">Categories employers tag jobs with and candidates filter by. Names are unique; a category still used by a job cannot be deleted.</p>
+                </div>
+            </section>
+
+            <section class="workspace-card" aria-labelledby="new-category-heading">
+                <div class="workspace-section-head">
+                    <h2 id="new-category-heading">Add a category</h2>
+                </div>
+                <div class="workspace-toolbar-actions">
+                    <label class="workspace-field">
+                        <span>Name</span>
+                        <input @bind="newName" maxlength="100" placeholder="e.g. Game Development" />
+                    </label>
+                    <label class="workspace-field workspace-field-grow">
+                        <span>Description (optional)</span>
+                        <input @bind="newDescription" maxlength="500" />
+                    </label>
+                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="CreateAsync">Add category</button>
+                </div>
+            </section>
+
+            <section class="workspace-toolbar" aria-label="Filter categories">
+                <label class="workspace-field">
+                    <span>Search</span>
+                    <input type="search" @bind="searchTerm" @bind:after="LoadAsync" placeholder="Category name" />
+                </label>
+            </section>
+
+            @if (actionMessage is not null)
+            {
+                <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+            }
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading categories">
+                    <p class="workspace-sub">Loading categories…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else
+            {
+                <section class="workspace-card" aria-labelledby="admin-categories-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="admin-categories-heading">Categories</h2>
+                            <p class="workspace-sub">@items.Count shown</p>
+                        </div>
+                    </div>
+                    @if (items.Count == 0)
+                    {
+                        <p class="workspace-sub">No categories match.</p>
+                    }
+                    else
+                    {
+                        <div style="overflow-x:auto">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr><th>Name</th><th>Description</th><th>Jobs</th><th>Action</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var category in items)
+                                    {
+                                        @if (editingId == category.Id)
+                                        {
+                                            <tr>
+                                                <td><input class="admin-input" @bind="editName" maxlength="100" aria-label="Category name" /></td>
+                                                <td><input class="admin-input" @bind="editDescription" maxlength="500" aria-label="Description" /></td>
+                                                <td>@category.JobCount</td>
+                                                <td>
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="SaveAsync">Save</button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="CancelEdit">Cancel</button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                        else
+                                        {
+                                            <tr>
+                                                <td>@category.Name</td>
+                                                <td>@(string.IsNullOrWhiteSpace(category.Description) ? "-" : category.Description)</td>
+                                                <td>@category.JobCount</td>
+                                                <td>
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginEdit(category)">Edit</button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@(busy || category.JobCount > 0)"
+                                                                title="@(category.JobCount > 0 ? "Used by jobs" : null)" @onclick="() => DeleteAsync(category)">
+                                                            @(pendingDeleteId == category.Id ? "Confirm delete?" : "Delete")
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private IReadOnlyList<AdminCategoryDto> items = [];
+    private string? searchTerm;
+    private bool isLoading = true;
+    private bool busy;
+    private string? errorMessage;
+    private string? actionMessage;
+    private bool actionSucceeded;
+    private string? newName;
+    private string? newDescription;
+    private int? editingId;
+    private string? editName;
+    private string? editDescription;
+    private int? pendingDeleteId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var result = await CategoryService.ListAsync(searchTerm);
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            errorMessage = null;
+            items = result.Data;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task CreateAsync()
+    {
+        if (await RunAsync(
+                async () => await CategoryService.CreateAsync(new SaveCategoryRequest { Name = newName ?? string.Empty, Description = newDescription }),
+                $"Category \"{newName?.Trim()}\" added."))
+        {
+            newName = null;
+            newDescription = null;
+        }
+    }
+
+    private void BeginEdit(AdminCategoryDto category)
+    {
+        pendingDeleteId = null;
+        editingId = category.Id;
+        editName = category.Name;
+        editDescription = category.Description;
+    }
+
+    private void CancelEdit()
+    {
+        editingId = null;
+        editName = null;
+        editDescription = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (editingId is not { } categoryId)
+        {
+            return;
+        }
+
+        if (await RunAsync(
+                async () => await CategoryService.UpdateAsync(categoryId, new SaveCategoryRequest { Name = editName ?? string.Empty, Description = editDescription }),
+                "Category saved."))
+        {
+            CancelEdit();
+        }
+    }
+
+    private async Task DeleteAsync(AdminCategoryDto category)
+    {
+        if (pendingDeleteId != category.Id)
+        {
+            pendingDeleteId = category.Id;
+            CancelEdit();
+            return;
+        }
+
+        pendingDeleteId = null;
+        await RunAsync(() => CategoryService.DeleteAsync(category.Id), $"Category \"{category.Name}\" deleted.");
+    }
+
+    private async Task<bool> RunAsync(Func<Task<ServiceResult>> write, string successMessage)
+    {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return false;
+
+        busy = true;
+        actionMessage = null;
+        actionSucceeded = false;
+        try
+        {
+            var result = await write();
+            if (!result.Success)
+            {
+                actionMessage = string.Join(" ", result.Errors);
+                return false;
+            }
+
+            actionSucceeded = true;
+            actionMessage = successMessage;
+            await LoadAsync();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            actionMessage = ex.Message;
+            return false;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -214,6 +214,7 @@ internal sealed class ReviewPage : IAsyncDisposable
         collection.AddCascadingAuthenticationState();
         collection.AddSingleton<IComponentActivator>(activator);
         collection.AddSingleton(session);
+        collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(fx.TokenService);
         collection.AddSingleton<HotJobAuthStateProvider>();
         collection.AddSingleton<AuthenticationStateProvider>(
             s => s.GetRequiredService<HotJobAuthStateProvider>());

@@ -156,8 +156,9 @@ public sealed class MyApplicationsPageTests
         var second = await ui.Fixture.SeedUserAsync("switch-two@example.com");
         ui.Fixture.Db.Candidates.Add(new Candidate { UserId = second.Id, FullName = "Second Candidate" });
         await ui.Fixture.Db.SaveChangesAsync();
-        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
-            second.Id, "switch-two@example.com", ["Candidate"]));
+        var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, ["Candidate"]));
         await ui.WaitForHtmlAsync(html => !html.Contains("Older unread"));
 
         Assert.DoesNotContain("Older unread", await ui.HtmlAsync());
@@ -189,8 +190,9 @@ public sealed class MyApplicationsPageTests
         await ui.Fixture.Db.SaveChangesAsync();
 
         inbox!.HoldList = true;
-        ui.Provider.SignIn(new AuthTokens("new", DateTime.UtcNow.AddHours(1), "", DateTime.UtcNow,
-            second.Id, "delay-two@example.com", ["Candidate"]));
+        var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, ["Candidate"]));
         try
         {
             await inbox!.ListStarted!.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -373,6 +375,7 @@ public sealed class MyApplicationsPageTests
             collection.AddAuthorizationCore();
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
+            collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(fixture.TokenService);
             collection.AddSingleton<HotJobAuthStateProvider>();
             collection.AddSingleton<AuthenticationStateProvider>(
                 s => s.GetRequiredService<HotJobAuthStateProvider>());

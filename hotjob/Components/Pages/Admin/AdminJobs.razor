@@ -9,6 +9,7 @@
 @using hotjob.Services.Common
 @inject IJobAdminService JobAdminService
 @inject IAdminService AdminService
+@inject IAdminBillingService BillingService
 @inject AuthenticationStateProvider AuthenticationStateProvider
 
 <PageTitle>Admin jobs | HotJob</PageTitle>
@@ -20,7 +21,7 @@
                 <div class="workspace-header-copy">
                     <p class="workspace-eyebrow">Administration</p>
                     <h1>Job posting management</h1>
-                    <p class="workspace-lede">Approve or reject postings waiting for review, and remove inappropriate or outdated listings.</p>
+                    <p class="workspace-lede">Approve or reject postings waiting for review. Removing a posting closes it for good, keeps its applications on record and tells the employer why.</p>
                 </div>
             </section>
 
@@ -36,10 +37,30 @@
                     </select>
                 </label>
                 <label class="workspace-field">
+                    <span>Featured</span>
+                    <select @bind="featuredFilter" @bind:after="ApplyFiltersAsync">
+                        <option value="">Any</option>
+                        <option value="yes">Featured now</option>
+                        <option value="no">Not featured</option>
+                    </select>
+                </label>
+                <label class="workspace-field">
+                    <span>Removed by admin</span>
+                    <select @bind="removedFilter" @bind:after="ApplyFiltersAsync">
+                        <option value="">Any</option>
+                        <option value="yes">Removed</option>
+                        <option value="no">Not removed</option>
+                    </select>
+                </label>
+                <label class="workspace-field">
                     <span>Search</span>
                     <input type="search" @bind="searchTerm" @bind:after="ApplyFiltersAsync" placeholder="Title or company" />
                 </label>
             </section>
+            @if (CompanyId is not null)
+            {
+                <p class="workspace-sub">Showing one company's postings only. <a href="/admin/jobs">Show all companies</a></p>
+            }
 
             @if (actionMessage is not null)
             {
@@ -82,27 +103,144 @@
                                 @foreach (var job in paged.Items)
                                 {
                                     <tr>
-                                        <td>@job.Title</td>
-                                        <td>@job.CompanyName</td>
+                                        <td>
+                                            @if (job.Status == nameof(JobStatus.Published) && job.ModeratedAt is null)
+                                            {
+                                                <a href="/jobs/@job.Id" target="_blank" rel="noopener">@job.Title</a>
+                                            }
+                                            else
+                                            {
+                                                @job.Title
+                                            }
+                                            @if (job.FeaturedUntil is { } featuredUntil && featuredUntil > DateTime.UtcNow)
+                                            {
+                                                <span class="workspace-badge is-published">Featured</span>
+                                            }
+                                        </td>
+                                        <td><a href="/admin/companies/@job.CompanyProfileId">@job.CompanyName</a></td>
                                         <td>@(string.IsNullOrWhiteSpace(job.City) ? "-" : job.City)</td>
                                         <td>
-                                            <span class="workspace-badge @StatusClass(job.Status)">@job.Status</span>
+                                            @if (job.ModeratedAt is not null)
+                                            {
+                                                <span class="workspace-badge is-rejected" title="@job.ModerationReason">Removed</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="workspace-badge @StatusClass(job.Status)">@job.Status</span>
+                                            }
                                         </td>
                                         <td>@job.CreatedAt.ToString("dd MMM yyyy")</td>
-                                        <td>@job.ApplicationCount</td>
                                         <td>
-                                            <div class="workspace-toolbar-actions">
-                                                @if (job.Status == nameof(JobStatus.PendingApproval))
-                                                {
-                                                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="() => ApproveJobAsync(job.Id)">Approve</button>
-                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginReject(job.Id)">Reject</button>
-                                                }
-                                                <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="() => DeleteJobAsync(job.Id)">
-                                                    @(pendingDeleteId == job.Id ? "Confirm delete?" : "Delete")
-                                                </button>
-                                            </div>
+                                            @if (job.ApplicationCount > 0)
+                                            {
+                                                <a href="/admin/applications?jobId=@job.Id">@job.ApplicationCount</a>
+                                            }
+                                            else
+                                            {
+                                                <span>0</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (job.ModeratedAt is not null)
+                                            {
+                                                <span class="workspace-sub">Removed @job.ModeratedAt.Value.ToString("dd MMM yyyy")</span>
+                                            }
+                                            else
+                                            {
+                                                <div class="workspace-toolbar-actions">
+                                                    @if (job.Status == nameof(JobStatus.PendingApproval))
+                                                    {
+                                                        <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="() => ApproveJobAsync(job.Id)">Approve</button>
+                                                        <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginReject(job.Id)">Reject</button>
+                                                    }
+                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginRemove(job.Id)">Remove</button>
+                                                    @if (IsFeatured(job))
+                                                    {
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginFeature(job.Id, grant: false)">Unfeature</button>
+                                                    }
+                                                    else if (CanFeature(job))
+                                                    {
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginFeature(job.Id, grant: true)">Feature</button>
+                                                    }
+                                                    @if (job.ApplicationCount == 0)
+                                                    {
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="() => DeleteJobAsync(job.Id)">
+                                                            @(pendingDeleteId == job.Id ? "Confirm delete?" : "Delete")
+                                                        </button>
+                                                    }
+                                                </div>
+                                            }
                                         </td>
                                     </tr>
+                                    @if (job.ModeratedAt is not null && !string.IsNullOrWhiteSpace(job.ModerationReason))
+                                    {
+                                        <tr>
+                                            <td colspan="7"><span class="workspace-sub">Removal reason: @job.ModerationReason</span></td>
+                                        </tr>
+                                    }
+                                    @if (featuringId == job.Id)
+                                    {
+                                        <tr>
+                                            <td colspan="7">
+                                                <div class="admin-reject-form">
+                                                    @if (featureGrant)
+                                                    {
+                                                        <label class="workspace-field">
+                                                            <span>Days to feature</span>
+                                                            <input type="number" min="1" max="365" @bind="featureDays" />
+                                                        </label>
+                                                    }
+                                                    <label class="workspace-field">
+                                                        <span>Reason (required)</span>
+                                                        <textarea @bind="featureReason" maxlength="300" rows="2"
+                                                                  placeholder="@(featureGrant ? "e.g. partner promotion" : "e.g. complaint, paid by mistake")"></textarea>
+                                                    </label>
+                                                    <p class="workspace-sub">
+                                                        @(featureGrant
+                                                            ? "Free feature, extending any running window. Recorded as a zero-amount payment and in the audit log."
+                                                            : $"Ends the feature now (currently until {job.FeaturedUntil:dd MMM yyyy HH:mm} UTC). No refund is made.")
+                                                    </p>
+                                                    @if (featureError is not null)
+                                                    {
+                                                        <div class="workspace-alert" role="alert">@featureError</div>
+                                                    }
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="() => ConfirmFeatureAsync(job.Id)">
+                                                            @(featureGrant ? "Confirm feature" : "Confirm unfeature")
+                                                        </button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="CancelFeature">Cancel</button>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
+                                    @if (removingId == job.Id)
+                                    {
+                                        <tr>
+                                            <td colspan="7">
+                                                <div class="admin-reject-form">
+                                                    <label class="workspace-field">
+                                                        <span>Removal reason (required, shown to the employer)</span>
+                                                        <textarea @bind="removalReason" maxlength="500" rows="2"
+                                                                  placeholder="Explain which rule this posting breaks."></textarea>
+                                                    </label>
+                                                    <p class="workspace-sub">The posting is closed permanently and its @job.ApplicationCount application(s) stay on record; open ones are rejected and the candidates notified.</p>
+                                                    @if (removeError is not null)
+                                                    {
+                                                        <div class="workspace-alert" role="alert">@removeError</div>
+                                                    }
+                                                    <div class="workspace-toolbar-actions">
+                                                        <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                                                disabled="@busy" @onclick="() => RemoveJobAsync(job.Id)">
+                                                            @(busy ? "Removing…" : "Confirm removal")
+                                                        </button>
+                                                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button"
+                                                                disabled="@busy" @onclick="CancelRemove">Cancel</button>
+                                                    </div>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
                                     @if (rejectingId == job.Id)
                                     {
                                         <tr>
@@ -163,6 +301,12 @@
     private int page = 1;
     private JobStatus? statusFilter;
     private string? searchTerm;
+    private string featuredFilter = string.Empty;
+    private string removedFilter = string.Empty;
+
+    /// <summary>Optional company filter, e.g. /admin/jobs?companyId=3 from the company page.</summary>
+    [SupplyParameterFromQuery(Name = "companyId")]
+    public int? CompanyId { get; set; }
     private bool isLoading = true;
     private bool busy;
     private string? errorMessage;
@@ -172,6 +316,14 @@
     private string? rejectionReason;
     private string? rejectError;
     private int? pendingDeleteId;
+    private int? removingId;
+    private int? featuringId;
+    private bool featureGrant;
+    private int featureDays = 7;
+    private string? featureReason;
+    private string? featureError;
+    private string? removalReason;
+    private string? removeError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -185,7 +337,16 @@
         page = requestedPage ?? page;
         try
         {
-            var result = await JobAdminService.ListAsync(page, PageSize, searchTerm, statusFilter);
+            var result = await JobAdminService.ListAsync(new AdminJobQuery
+            {
+                Page = page,
+                PageSize = PageSize,
+                Search = searchTerm,
+                Status = statusFilter,
+                CompanyId = CompanyId,
+                IsFeatured = ToFlag(featuredFilter),
+                IsModerated = ToFlag(removedFilter)
+            });
             if (!result.Success || result.Data is null)
             {
                 errorMessage = string.Join("; ", result.Errors);
@@ -217,8 +378,122 @@
             "Job approved. The employer can now publish it.");
     }
 
+    private static bool IsFeatured(JobListItemDto job) =>
+        job.FeaturedUntil is { } until && until > DateTime.UtcNow;
+
+    private static bool CanFeature(JobListItemDto job) =>
+        job.ModeratedAt is null
+        && job.Status is nameof(JobStatus.Draft) or nameof(JobStatus.PendingApproval) or nameof(JobStatus.Approved) or nameof(JobStatus.Published);
+
+    private void BeginFeature(int jobId, bool grant)
+    {
+        CancelRemove();
+        CancelReject();
+        pendingDeleteId = null;
+        featuringId = jobId;
+        featureGrant = grant;
+        featureDays = 7;
+        featureReason = null;
+        featureError = null;
+    }
+
+    private void CancelFeature()
+    {
+        featuringId = null;
+        featureReason = null;
+        featureError = null;
+    }
+
+    private async Task ConfirmFeatureAsync(int jobId)
+    {
+        var reason = featureReason?.Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            featureError = "Enter a reason.";
+            return;
+        }
+
+        DateTime? until = null;
+        var grant = featureGrant;
+        var days = featureDays;
+        var failure = await RunAsync(
+            async () =>
+            {
+                var result = grant
+                    ? await BillingService.GrantFeaturedAsync(jobId, days, reason)
+                    : await BillingService.RevokeFeaturedAsync(jobId, reason);
+                until = result.Data?.ExpiresAt;
+                return result;
+            },
+            () => grant ? $"Job featured until {until:dd MMM yyyy HH:mm} UTC." : "Feature ended.");
+        if (failure is null)
+        {
+            CancelFeature();
+        }
+        else
+        {
+            featureError = failure;
+        }
+    }
+
+    private void BeginRemove(int jobId)
+    {
+        CancelFeature();
+        CancelReject();
+        pendingDeleteId = null;
+        removingId = jobId;
+        removalReason = null;
+        removeError = null;
+    }
+
+    private void CancelRemove()
+    {
+        removingId = null;
+        removalReason = null;
+        removeError = null;
+    }
+
+    private async Task RemoveJobAsync(int jobId)
+    {
+        var reason = removalReason?.Trim();
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            removeError = "Enter a removal reason.";
+            return;
+        }
+
+        var adminId = await GetAdminIdAsync();
+        if (adminId is null)
+        {
+            removeError = string.Join("; ", NotSignedIn().Errors);
+            return;
+        }
+
+        var closed = 0;
+        var failure = await RunAsync(
+            async () =>
+            {
+                var result = await JobAdminService.RemoveAsync(jobId, adminId, reason);
+                closed = result.Data;
+                return result;
+            },
+            () => closed == 0
+                ? "Job removed. The employer has been notified."
+                : $"Job removed. {closed} open application(s) were closed and the candidates notified.");
+        if (failure is null)
+        {
+            CancelRemove();
+        }
+        else
+        {
+            removeError = failure;
+        }
+    }
+
     private void BeginReject(int jobId)
     {
+        CancelRemove();
+        CancelFeature();
         rejectingId = jobId;
         rejectionReason = null;
         rejectError = null;
@@ -268,8 +543,15 @@
     }
 
     /// <summary>Runs an admin write, then reloads. Returns the error, if any.</summary>
-    private async Task<string?> RunAsync(Func<Task<ServiceResult>> write, string successMessage)
+    private Task<string?> RunAsync(Func<Task<ServiceResult>> write, string successMessage) =>
+        RunAsync(write, () => successMessage);
+
+    private async Task<string?> RunAsync(Func<Task<ServiceResult>> write, Func<string> successMessage)
     {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return "Another action is still running.";
+
         busy = true;
         actionMessage = null;
         actionSucceeded = false;
@@ -282,7 +564,7 @@
             }
 
             actionSucceeded = true;
-            actionMessage = successMessage;
+            actionMessage = successMessage();
             await LoadAsync();
             return null;
         }
@@ -295,6 +577,13 @@
             busy = false;
         }
     }
+
+    private static bool? ToFlag(string value) => value switch
+    {
+        "yes" => true,
+        "no" => false,
+        _ => null
+    };
 
     private static ServiceResult NotSignedIn() =>
         ServiceResult.Fail(ServiceErrorType.Unauthorized, "Sign in as an administrator to review job postings.");

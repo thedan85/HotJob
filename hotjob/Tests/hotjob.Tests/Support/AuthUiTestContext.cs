@@ -91,6 +91,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         }
 
         var javaScript = options.JavaScript ?? new AuthJavaScript();
+        javaScript.MintWith = fixture.TokenService;
         var navigation = new AuthNavigation(options.Uri);
         var activator = new CapturingActivator();
         var collection = new ServiceCollection();
@@ -98,6 +99,7 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddAuthorizationCore();
         collection.AddCascadingAuthenticationState();
         collection.AddSingleton(session);
+        collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(fixture.TokenService);
         collection.AddSingleton<HotJobAuthStateProvider>();
         collection.AddSingleton<AuthenticationStateProvider>(
             s => s.GetRequiredService<HotJobAuthStateProvider>());
@@ -261,6 +263,27 @@ internal sealed class AuthJavaScript : IJSRuntime
     public Func<string, object?[]?, Task<AuthApiResult>> Handler { get; set; } =
         (_, _) => Task.FromResult(new AuthApiResult { Ok = false, Status = 401 });
 
+    /// <summary>When set, successful auth responses are re-issued as real signed tokens
+    /// (the circuit sign-in validates them), whatever handler a test installed.</summary>
+    public hotjob.Services.Authentication.ITokenService? MintWith { get; set; }
+
+    private AuthApiResult Mint(AuthApiResult result)
+    {
+        if (MintWith is null || !result.Ok || result.Data is not AuthResponse auth)
+            return result;
+        var relayUser = new hotjob.Models.Users.ApplicationUser
+        {
+            Id = auth.UserId, Email = auth.Email, UserName = auth.Email, SecurityStamp = "stamp-1"
+        };
+        var minted = MintWith.CreateAccessToken(relayUser, auth.Roles.ToList(), out var mintedExpires);
+        return new AuthApiResult
+        {
+            Ok = result.Ok,
+            Status = result.Status,
+            Data = new AuthResponse(minted, mintedExpires, auth.UserId, auth.Email, auth.Roles, auth.DisplayName)
+        };
+    }
+
     public List<string> Calls { get; } = [];
     public int SessionChecks => Calls.Count(id => id == "hotjobAuth.me");
     public int LoginCalls => Calls.Count(id => id == "hotjobAuth.login");
@@ -273,7 +296,7 @@ internal sealed class AuthJavaScript : IJSRuntime
         {
             var task = Handler(identifier, args);
             return task.IsCompletedSuccessfully
-                ? ValueTask.FromResult((TValue)(object)task.Result)
+                ? ValueTask.FromResult((TValue)(object)Mint(task.Result))
                 : new ValueTask<TValue>(Cast<TValue>(task));
         }
         catch (Exception exception)
@@ -286,6 +309,6 @@ internal sealed class AuthJavaScript : IJSRuntime
         string identifier, CancellationToken cancellationToken, object?[]? args) =>
         InvokeAsync<TValue>(identifier, args);
 
-    private static async Task<TValue> Cast<TValue>(Task<AuthApiResult> task) =>
-        (TValue)(object)await task;
+    private async Task<TValue> Cast<TValue>(Task<AuthApiResult> task) =>
+        (TValue)(object)Mint(await task);
 }

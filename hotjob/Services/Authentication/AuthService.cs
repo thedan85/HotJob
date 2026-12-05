@@ -20,6 +20,12 @@ public sealed record AuthTokens(
     IReadOnlyList<string> Roles)
 {
     public string? DisplayName { get; init; }
+
+    /// <summary>
+    /// Fingerprint of the security stamp the access token was minted with (see <c>SessionStamp</c>).
+    /// Set only by <see cref="HotJobAuthStateProvider.SignIn"/> from the validated token; never sent to clients.
+    /// </summary>
+    public string? StampFingerprint { get; init; }
 }
 
 public sealed class AuthService(

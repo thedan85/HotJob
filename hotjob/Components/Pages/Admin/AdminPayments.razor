@@ -1,0 +1,332 @@
+@page "/admin/payments"
+@rendermode InteractiveServer
+@using System.Globalization
+@using hotjob.DTOs.Admin
+@using hotjob.DTOs.Common
+@using hotjob.Models.Billing
+@using hotjob.Services.Admin
+@inject IAdminBillingService BillingService
+
+<PageTitle>Admin payments | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Administration</p>
+                    <h1>Payments</h1>
+                    <p class="workspace-lede">Every VNPay checkout and manual admin grant, newest first. A paid VNPay purchase can be refunded in full here; the time it bought is taken back.</p>
+                </div>
+            </section>
+
+            <section class="workspace-toolbar" aria-label="Filter payments">
+                <label class="workspace-field">
+                    <span>Status</span>
+                    <select @bind="statusFilter" @bind:after="ApplyFiltersAsync">
+                        <option value="">All statuses</option>
+                        @foreach (var option in Enum.GetValues<PaymentStatus>())
+                        {
+                            <option value="@option">@option</option>
+                        }
+                    </select>
+                </label>
+                <label class="workspace-field">
+                    <span>Purpose</span>
+                    <select @bind="purposeFilter" @bind:after="ApplyFiltersAsync">
+                        <option value="">All purposes</option>
+                        @foreach (var option in Enum.GetValues<PaymentPurpose>())
+                        {
+                            <option value="@option">@PurposeLabel(option.ToString())</option>
+                        }
+                    </select>
+                </label>
+                <label class="workspace-field">
+                    <span>From (UTC)</span>
+                    <input type="date" @bind="fromDate" @bind:after="ApplyFiltersAsync" />
+                </label>
+                <label class="workspace-field">
+                    <span>To (UTC, inclusive)</span>
+                    <input type="date" @bind="toDate" @bind:after="ApplyFiltersAsync" />
+                </label>
+                <label class="workspace-field">
+                    <span>Search</span>
+                    <input type="search" @bind="searchTerm" @bind:after="ApplyFiltersAsync" placeholder="VNPay reference or payer email" />
+                </label>
+            </section>
+
+            @if (actionMessage is not null)
+            {
+                <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+            }
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading payments">
+                    <p class="workspace-sub">Loading payments…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else if (paged is not null)
+            {
+                <section class="workspace-card" aria-labelledby="admin-payments-heading">
+                    <div class="workspace-section-head">
+                        <div>
+                            <h2 id="admin-payments-heading">Payments</h2>
+                            <p class="workspace-sub">@paged.TotalCount total · page @paged.Page of @Math.Max(paged.TotalPages, 1)</p>
+                        </div>
+                    </div>
+                    @if (paged.TotalCount == 0)
+                    {
+                        <p class="workspace-sub">No payments match these filters.</p>
+                    }
+                    else
+                    {
+                        <div style="overflow-x:auto">
+                            <table class="admin-table">
+                                <thead>
+                                    <tr>
+                                        <th>Created (UTC)</th>
+                                        <th>Reference</th>
+                                        <th>Purpose</th>
+                                        <th>For</th>
+                                        <th>Amount</th>
+                                        <th>Status</th>
+                                        <th>Payer</th>
+                                        <th>VNPay</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var payment in paged.Items)
+                                    {
+                                        <tr>
+                                            <td>@payment.CreatedAt.ToString("dd MMM yyyy HH:mm")</td>
+                                            <td>
+                                                <code>@payment.VnpTxnRef</code>
+                                                @if (payment.IsManualGrant)
+                                                {
+                                                    <span class="workspace-badge is-muted">Manual grant</span>
+                                                }
+                                            </td>
+                                            <td>@PurposeLabel(payment.Purpose)@(payment.PlanName is null ? string.Empty : $" · {payment.PlanName}")</td>
+                                            <td>
+                                                @if (payment.CompanyId is { } companyId)
+                                                {
+                                                    <a href="/admin/companies/@companyId">@payment.CompanyName</a>
+                                                }
+                                                @if (payment.CandidateUserId is { } candidateUserId)
+                                                {
+                                                    <a href="/admin/accounts/@Uri.EscapeDataString(candidateUserId)">@payment.CandidateName</a>
+                                                }
+                                                @if (payment.JobTitle is not null)
+                                                {
+                                                    <span class="workspace-sub"> · @payment.JobTitle</span>
+                                                }
+                                            </td>
+                                            <td>@Vnd(payment.Amount)</td>
+                                            <td><span class="workspace-badge @StatusClass(payment.Status)">@payment.Status</span>@(payment.PaidAt is { } paidAt ? $" {paidAt:dd MMM HH:mm}" : string.Empty)</td>
+                                            <td>@payment.PayerEmail</td>
+                                            <td>@(payment.VnpResponseCode ?? "-")@(payment.VnpBankCode is null ? string.Empty : $" · {payment.VnpBankCode}")</td>
+                                            <td>
+                                                @if (payment.CanRefund)
+                                                {
+                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                                            disabled="@busy" @onclick="() => BeginRefund(payment.Id)">Refund</button>
+                                                }
+                                                else if (payment.RefundedAt is { } refundedAt)
+                                                {
+                                                    <span class="workspace-sub">Refunded @refundedAt.ToString("dd MMM HH:mm")</span>
+                                                }
+                                            </td>
+                                        </tr>
+                                        @if (!string.IsNullOrWhiteSpace(payment.Note))
+                                        {
+                                            <tr>
+                                                <td colspan="9"><span class="workspace-sub">Note: @payment.Note</span></td>
+                                            </tr>
+                                        }
+                                        @if (refundingId == payment.Id)
+                                        {
+                                            <tr>
+                                                <td colspan="9">
+                                                    <div class="admin-reject-form">
+                                                        <label class="workspace-field">
+                                                            <span>Refund reason (required, kept in the audit log)</span>
+                                                            <textarea @bind="refundReason" maxlength="300" rows="2"
+                                                                      placeholder="Why is this payment being refunded?"></textarea>
+                                                        </label>
+                                                        <p class="workspace-sub">VNPay returns the full @Vnd(payment.Amount) to the payer. The time this payment bought (@PurposeLabel(payment.Purpose)) is taken back; time already used is not. This cannot be undone.</p>
+                                                        @if (refundError is not null)
+                                                        {
+                                                            <div class="workspace-alert" role="alert">@refundError</div>
+                                                        }
+                                                        <div class="workspace-toolbar-actions">
+                                                            <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
+                                                                    disabled="@busy" @onclick="() => RefundAsync(payment.Id)">
+                                                                @(busy ? "Refunding…" : "Confirm refund")
+                                                            </button>
+                                                            <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button"
+                                                                    disabled="@busy" @onclick="CancelRefund">Cancel</button>
+                                                        </div>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    }
+                    @if (paged.TotalPages > 1)
+                    {
+                        <nav class="jobs-pager" aria-label="Payment pages">
+                            <button type="button" class="page-btn" disabled="@(paged.Page <= 1)"
+                                    @onclick="() => LoadAsync(paged.Page - 1)">← Prev</button>
+                            <span class="page-info">Page @paged.Page of @paged.TotalPages · @paged.TotalCount payments</span>
+                            <button type="button" class="page-btn" disabled="@(paged.Page >= paged.TotalPages)"
+                                    @onclick="() => LoadAsync(paged.Page + 1)">Next →</button>
+                        </nav>
+                    }
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private const int PageSize = 25;
+
+    private PagedResponse<AdminPaymentListItemDto>? paged;
+    private PaymentStatus? statusFilter;
+    private PaymentPurpose? purposeFilter;
+    private DateOnly? fromDate;
+    private DateOnly? toDate;
+    private string? searchTerm;
+    private bool isLoading = true;
+    private string? errorMessage;
+    private int? refundingId;
+    private string? refundReason;
+    private string? refundError;
+    private bool busy;
+    private string? actionMessage;
+    private bool actionSucceeded;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync(1);
+    }
+
+    private void BeginRefund(int paymentId)
+    {
+        refundingId = paymentId;
+        refundReason = null;
+        refundError = null;
+        actionMessage = null;
+    }
+
+    private void CancelRefund()
+    {
+        refundingId = null;
+        refundError = null;
+    }
+
+    private async Task RefundAsync(int paymentId)
+    {
+        if (string.IsNullOrWhiteSpace(refundReason))
+        {
+            refundError = "A reason is required.";
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var result = await BillingService.RefundPaymentAsync(paymentId, refundReason);
+            if (!result.Success || result.Data is null)
+            {
+                refundError = string.Join("; ", result.Errors);
+                return;
+            }
+
+            refundingId = null;
+            actionSucceeded = true;
+            actionMessage = $"Payment #{paymentId} refunded through VNPay"
+                + (result.Data.VnpRefundTransactionNo is { } refundNo ? $" (refund #{refundNo})" : string.Empty)
+                + (result.Data.EntitlementExpiresAt is { } expires ? $". Entitlement now ends {expires:dd MMM yyyy HH:mm} UTC." : ".");
+            await LoadAsync(paged?.Page ?? 1);
+        }
+        catch (Exception ex)
+        {
+            refundError = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private Task ApplyFiltersAsync() => LoadAsync(1);
+
+    private async Task LoadAsync(int page)
+    {
+        try
+        {
+            var result = await BillingService.ListPaymentsAsync(new AdminPaymentQuery
+            {
+                Status = statusFilter,
+                Purpose = purposeFilter,
+                FromUtc = fromDate?.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                ToUtc = toDate?.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+                Search = searchTerm,
+                Page = page,
+                PageSize = PageSize
+            });
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            errorMessage = null;
+            paged = result.Data;
+            if (paged.TotalCount > 0 && page > paged.TotalPages)
+            {
+                await LoadAsync(paged.TotalPages);
+            }
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private static string Vnd(decimal amount) => $"{amount.ToString("N0", CultureInfo.InvariantCulture)} VND";
+
+    private static string PurposeLabel(string purpose) => purpose switch
+    {
+        nameof(PaymentPurpose.EmployerPlan) => "Employer plan",
+        nameof(PaymentPurpose.EmployerFeatured) => "Featured job",
+        nameof(PaymentPurpose.CandidatePremium) => "Candidate premium",
+        _ => purpose
+    };
+
+    private static string StatusClass(string status) => status switch
+    {
+        nameof(PaymentStatus.Paid) => "is-success",
+        nameof(PaymentStatus.Pending) => "is-pending",
+        nameof(PaymentStatus.Failed) => "is-danger",
+        nameof(PaymentStatus.Refunded) => "is-pending",
+        _ => "is-muted"
+    };
+}

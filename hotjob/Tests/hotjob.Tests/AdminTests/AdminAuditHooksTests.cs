@@ -34,7 +34,7 @@ public sealed class AdminAuditHooksTests
             "employer" => () => fx.CreateEmployerAdminService().ApproveAsync(1, "admin"),
             "jobApprove" => () => fx.CreateJobAdminService().ApproveAsync(1, "admin"),
             "review" => () => fx.CreateReviewAdminService().DeleteAsync(1, "admin"),
-            "user" => () => service.ToggleUserActiveAsync("missing"),
+            "user" => () => service.SetUserActiveAsync("missing", active: false),
             "job" => () => service.DeleteJobAsync(1),
             "create" => () => service.CreateSkillAsync(new CreateSkillRequest { Name = "Rust" }),
             "update" => () => service.UpdateSkillAsync(1, new UpdateSkillRequest { Name = "Rust" }),
@@ -81,7 +81,8 @@ public sealed class AdminAuditHooksTests
             {
                 "approve" => await fx.CreateCompanyAdminService().ApproveAsync(companyId, admin.Id),
                 "reject" => await fx.CreateCompanyAdminService().RejectAsync(companyId, admin.Id, "Reason"),
-                "lock" or "unlock" => await service.ToggleUserActiveAsync(userId),
+                "lock" => await service.SetUserActiveAsync(userId, active: false),
+                "unlock" => await service.SetUserActiveAsync(userId, active: true),
                 "job" => await service.DeleteJobAsync(jobId),
                 "create" => await service.CreateSkillAsync(new CreateSkillRequest { Name = "New skill" }),
                 "update" => await service.UpdateSkillAsync(skillId, new UpdateSkillRequest { Name = "Updated" }),
@@ -117,7 +118,7 @@ public sealed class AdminAuditHooksTests
     }
 
     [Fact]
-    public async Task ToggleUserActive_WhenAuditInsertFails_RollsBackUserChange()
+    public async Task SetUserActive_WhenAuditInsertFails_RollsBackUserChange()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("rollback@example.com");
@@ -125,7 +126,7 @@ public sealed class AdminAuditHooksTests
         await fx.Db.Database.ExecuteSqlRawAsync(
             "CREATE TRIGGER fail_audit BEFORE INSERT ON AdminAuditLogs BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END");
 
-        await Assert.ThrowsAsync<DbUpdateException>(() => fx.CreateAdminService().ToggleUserActiveAsync(user.Id));
+        await Assert.ThrowsAsync<DbUpdateException>(() => fx.CreateAdminService().SetUserActiveAsync(user.Id, active: false));
 
         fx.Db.ChangeTracker.Clear();
         Assert.True((await fx.Db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id)).IsActive);
@@ -133,12 +134,12 @@ public sealed class AdminAuditHooksTests
     }
 
     [Fact]
-    public async Task ToggleUserActive_WhenIdentityMissing_DoesNotPersistChange()
+    public async Task SetUserActive_WhenIdentityMissing_DoesNotPersistChange()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("rollback@example.com");
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fx.CreateAdminService().ToggleUserActiveAsync(user.Id));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fx.CreateAdminService().SetUserActiveAsync(user.Id, active: false));
 
         fx.Db.ChangeTracker.Clear();
         Assert.True((await fx.Db.Users.AsNoTracking().SingleAsync(u => u.Id == user.Id)).IsActive);
@@ -146,15 +147,15 @@ public sealed class AdminAuditHooksTests
     }
 
     [Fact]
-    public async Task ToggleUserActive_WritesLockThenUnlockEntries()
+    public async Task SetUserActive_WritesLockThenUnlockEntries()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("target@example.com");
         fx.SignInAdmin("admin-1", "admin@example.com");
         var service = fx.CreateAdminService();
 
-        var locked = await service.ToggleUserActiveAsync(user.Id);
-        var unlocked = await service.ToggleUserActiveAsync(user.Id);
+        var locked = await service.SetUserActiveAsync(user.Id, active: false);
+        var unlocked = await service.SetUserActiveAsync(user.Id, active: true);
 
         Assert.True(locked.Success);
         Assert.True(unlocked.Success);

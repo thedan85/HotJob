@@ -26,7 +26,7 @@ public sealed class AccountLockSafetyTests
         var admin = await fx.SeedUserAsync("admin@example.com", role: AppRoles.Admin);
         fx.SignInAdmin(admin.Id, admin.Email!);
 
-        var result = await fx.CreateAdminService().ToggleUserActiveAsync(admin.Id);
+        var result = await fx.CreateAdminService().SetUserActiveAsync(admin.Id, active: false);
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
@@ -42,7 +42,7 @@ public sealed class AccountLockSafetyTests
         var other = await fx.SeedUserAsync("other-admin@example.com", role: AppRoles.Admin);
         fx.SignInAdmin(admin.Id, admin.Email!);
 
-        var result = await fx.CreateAdminService().ToggleUserActiveAsync(other.Id);
+        var result = await fx.CreateAdminService().SetUserActiveAsync(other.Id, active: false);
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
@@ -60,7 +60,7 @@ public sealed class AccountLockSafetyTests
         await fx.Db.SaveChangesAsync();
         fx.SignInAdmin(admin.Id, admin.Email!);
 
-        var result = await fx.CreateAdminService().ToggleUserActiveAsync(other.Id);
+        var result = await fx.CreateAdminService().SetUserActiveAsync(other.Id, active: true);
 
         Assert.True(result.Success);
         Assert.True((await fx.Db.Users.AsNoTracking().SingleAsync(u => u.Id == other.Id)).IsActive);
@@ -87,7 +87,7 @@ public sealed class AccountLockSafetyTests
         await fx.Db.SaveChangesAsync();
         fx.SignInAdmin(admin.Id, admin.Email!);
 
-        var result = await fx.CreateAdminService().ToggleUserActiveAsync(target.Id);
+        var result = await fx.CreateAdminService().SetUserActiveAsync(target.Id, active: false);
 
         Assert.True(result.Success);
         var tokens = await fx.Db.RefreshTokens.AsNoTracking().ToDictionaryAsync(t => t.TokenHash);
@@ -108,10 +108,10 @@ public sealed class AccountLockSafetyTests
             new hotjob.DTOs.Authentication.LoginRequest { Email = "target@example.com", Password = "Str0ng!Pass" });
         Assert.True(login.Success);
         fx.SignInAdmin(admin.Id, admin.Email!);
-        Assert.True((await fx.CreateAdminService().ToggleUserActiveAsync(target.Id)).Success);
+        Assert.True((await fx.CreateAdminService().SetUserActiveAsync(target.Id, active: false)).Success);
 
         // Re-enable: the old refresh token must stay dead.
-        Assert.True((await fx.CreateAdminService().ToggleUserActiveAsync(target.Id)).Success);
+        Assert.True((await fx.CreateAdminService().SetUserActiveAsync(target.Id, active: true)).Success);
         fx.Db.ChangeTracker.Clear();
 
         Assert.False((await fx.AuthService.GetSessionAsync(login.Data!.RefreshToken)).Success);
@@ -124,7 +124,7 @@ public sealed class AccountLockSafetyTests
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("user@example.com");
 
-        var context = TokenContext(fx, user.Id);
+        var context = TokenContext(fx, user.Id, user.SecurityStamp);
         await ActiveAccountTokenValidation.RejectInactiveAccountAsync(context);
 
         Assert.Null(context.Result);
@@ -138,7 +138,21 @@ public sealed class AccountLockSafetyTests
         user.IsActive = false;
         await fx.Db.SaveChangesAsync();
 
-        var context = TokenContext(fx, user.Id);
+        var context = TokenContext(fx, user.Id, user.SecurityStamp);
+        await ActiveAccountTokenValidation.RejectInactiveAccountAsync(context);
+
+        Assert.NotNull(context.Result?.Failure);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task JwtValidation_RejectsTokenWithoutOrWithAnOutdatedStamp(bool outdated)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+
+        var context = TokenContext(fx, user.Id, outdated ? "stamp-before-a-password-reset" : null);
         await ActiveAccountTokenValidation.RejectInactiveAccountAsync(context);
 
         Assert.NotNull(context.Result?.Failure);
@@ -163,7 +177,7 @@ public sealed class AccountLockSafetyTests
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("user@example.com");
         var (handler, session, provider) = CreateCircuit(fx);
-        provider.SignIn(Tokens(user.Id));
+        Assert.True(provider.SignIn(Tokens(fx, user)));
         user.IsActive = false;
         await fx.Db.SaveChangesAsync();
 
@@ -183,14 +197,18 @@ public sealed class AccountLockSafetyTests
 
         Assert.True(await handler.RevalidateAsync(CancellationToken.None));
 
-        provider.SignIn(Tokens(user.Id));
+        Assert.True(provider.SignIn(Tokens(fx, user)));
         Assert.True(await handler.RevalidateAsync(CancellationToken.None));
         Assert.True(session.IsAuthenticated);
     }
 
-    private static TokenValidatedContext TokenContext(TestFixture fx, string? userId)
+    private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)
     {
-        var claims = userId is null ? Array.Empty<Claim>() : [new Claim(ClaimTypes.NameIdentifier, userId)];
+        var claims = new List<Claim>();
+        if (userId is not null)
+            claims.Add(new Claim(ClaimTypes.NameIdentifier, userId));
+        if (securityStamp is not null)
+            claims.Add(new Claim(SessionStamp.ClaimType, SessionStamp.Fingerprint(securityStamp)));
         var httpContext = new DefaultHttpContext { RequestServices = fx.Services.CreateScope().ServiceProvider };
         var scheme = new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, null, typeof(JwtBearerHandler));
         return new TokenValidatedContext(httpContext, scheme, new JwtBearerOptions())
@@ -203,7 +221,7 @@ public sealed class AccountLockSafetyTests
         CreateCircuit(TestFixture fx)
     {
         var session = new AuthSession();
-        var provider = new HotJobAuthStateProvider(session);
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
         var handler = new AccountStatusCircuitHandler(
             session,
             provider,
@@ -213,7 +231,10 @@ public sealed class AccountLockSafetyTests
         return (handler, session, provider);
     }
 
-    private static AuthTokens Tokens(string userId) => new(
-        "access", DateTime.UtcNow.AddMinutes(60), "refresh", DateTime.UtcNow.AddDays(7),
-        userId, "user@example.com", [AppRoles.Candidate]);
+    /// <summary>What the browser relays after login: a real access token for the user.</summary>
+    private static AuthTokens Tokens(TestFixture fx, ApplicationUser user)
+    {
+        var accessToken = fx.TokenService.CreateAccessToken(user, [AppRoles.Candidate], out var expiresAtUtc);
+        return new AuthTokens(accessToken, expiresAtUtc, string.Empty, DateTime.UtcNow, user.Id, user.Email!, [AppRoles.Candidate]);
+    }
 }

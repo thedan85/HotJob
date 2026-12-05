@@ -134,8 +134,7 @@ public sealed class EmployerAdminService(
                     && row.MembershipStatus == employer.MembershipStatus
                     && row.IsActive == employer.IsActive)
                 .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(row => row.MembershipStatus, MembershipStatus.Active)
-                    .SetProperty(row => row.IsActive, true),
+                    .SetProperty(row => row.MembershipStatus, MembershipStatus.Active),
                     ct),
             AuditActions.EmployerApprove,
             $"Approved employer '{employer.FullName}' for '{companyName}'.",
@@ -244,6 +243,10 @@ public sealed class EmployerAdminService(
         var employer = await FindAsync(employerId, cancellationToken);
         if (employer is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
+        // A rejected request is stored as deactivated with the rejection reason; "reactivating" it
+        // would erase that reason and leave a Rejected-but-active membership.
+        if (employer.MembershipStatus == MembershipStatus.Rejected)
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "A rejected membership cannot be reactivated.");
         if (employer.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is already active.");
 

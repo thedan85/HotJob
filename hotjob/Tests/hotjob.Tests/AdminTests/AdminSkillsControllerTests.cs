@@ -118,10 +118,13 @@ public sealed class AdminSkillsControllerTests
         public Task<ServiceResult<AdminDashboardDto>> GetDashboardAsync(CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(AdminUserQuery query, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(int page, int pageSize, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task<ServiceResult<bool>> ToggleUserActiveAsync(string userId, CancellationToken cancellationToken = default) =>
+        public Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
         public Task<ServiceResult<bool>> DeleteJobAsync(int jobId, CancellationToken cancellationToken = default) =>
@@ -132,6 +135,9 @@ public sealed class AdminSkillsControllerTests
 
         public Task<ServiceResult<PagedResponse<AdminSkillDto>>> GetSkillsAsync(string? search, string? category, int page, int pageSize, CancellationToken cancellationToken = default) =>
             Task.FromResult(PageResult);
+
+        public Task<ServiceResult<IReadOnlyList<string>>> GetSkillCategoriesAsync(CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
 
         public Task<ServiceResult<AdminSkillDto>> GetSkillAsync(int skillId, CancellationToken cancellationToken = default) =>
             Task.FromResult(DetailResult);

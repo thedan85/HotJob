@@ -18,8 +18,20 @@ public sealed class JobAdminController(IJobAdminService jobAdminService) : Admin
         [FromQuery] int pageSize = 20,
         [FromQuery] string? search = null,
         [FromQuery] JobStatus? status = null,
+        [FromQuery] int? companyId = null,
+        [FromQuery] bool? isFeatured = null,
+        [FromQuery] bool? isModerated = null,
         CancellationToken cancellationToken = default) =>
-        OkOrFailure(await jobAdminService.ListAsync(page, pageSize, search, status, cancellationToken));
+        OkOrFailure(await jobAdminService.ListAsync(new AdminJobQuery
+        {
+            Page = page,
+            PageSize = pageSize,
+            Search = search,
+            Status = status,
+            CompanyId = companyId,
+            IsFeatured = isFeatured,
+            IsModerated = isModerated
+        }, cancellationToken));
 
     [HttpGet("pending")]
     [ProducesResponseType(typeof(PagedResponse<JobListItemDto>), StatusCodes.Status200OK)]
@@ -66,5 +78,24 @@ public sealed class JobAdminController(IJobAdminService jobAdminService) : Admin
         }
 
         return NoContentOrFailure(await jobAdminService.RejectAsync(id, adminId, request.Reason, cancellationToken));
+    }
+
+    /// <summary>Takes a violating posting down (Closed, kept on record). Returns the number of applications closed.</summary>
+    [HttpPost("{id:int}/remove")]
+    [ProducesResponseType(typeof(int), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Remove(
+        int id,
+        [FromBody] RemoveJobRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (CurrentAdminUserId is not { } adminId)
+        {
+            return MissingAdminIdentity();
+        }
+
+        return OkOrFailure(await jobAdminService.RemoveAsync(id, adminId, request.Reason, cancellationToken));
     }
 }

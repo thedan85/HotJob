@@ -1,4 +1,3 @@
-using System.Text;
 using hotjob.Components;
 using hotjob.Data;
 using hotjob.Middleware;
@@ -156,17 +155,8 @@ builder.Services.AddAuthentication(options =>
     })
     .AddJwtBearer(options =>
     {
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuerSigningKey = true,
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
-            ValidateIssuer = true,
-            ValidIssuer = jwtIssuer,
-            ValidateAudience = true,
-            ValidAudience = jwtAudience,
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.FromMinutes(1)
-        };
+        // Same rules the Blazor circuit applies to tokens relayed through the browser.
+        options.TokenValidationParameters = JwtValidation.Parameters(jwtSecret, jwtIssuer, jwtAudience);
         options.Events = new JwtBearerEvents
         {
             OnTokenValidated = hotjob.Services.Authentication.ActiveAccountTokenValidation.RejectInactiveAccountAsync
@@ -243,8 +233,8 @@ builder.Services.AddScoped<hotjob.Services.Employer.ICompanyService, hotjob.Serv
 builder.Services.AddScoped<hotjob.Services.Employer.ICandidateSearchService, hotjob.Services.Employer.CandidateSearchService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminService, hotjob.Services.Admin.AdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminAuditService, hotjob.Services.Admin.AdminAuditService>();
-builder.Services.AddScoped<hotjob.Services.Admin.IAdminBroadcastService, hotjob.Services.Admin.AdminBroadcastService>();
-builder.Services.AddScoped<IVnPayService, VnPayService>();
+// Typed client: VnPayService calls the VNPay merchant web API for refunds.
+builder.Services.AddHttpClient<IVnPayService, VnPayService>(client => client.Timeout = TimeSpan.FromSeconds(30));
 builder.Services.AddScoped<IBillingService, BillingService>();
 builder.Services.AddScoped<IEntitlementService, EntitlementService>();
 builder.Services.AddScoped<ICandidatePremiumService, CandidatePremiumService>();
@@ -259,6 +249,14 @@ builder.Services.AddScoped<hotjob.Services.Employer.IReviewService, hotjob.Servi
 builder.Services.AddScoped<hotjob.Services.Admin.IEmployerAdminService, hotjob.Services.Admin.EmployerAdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.ICompanyAdminService, hotjob.Services.Admin.CompanyAdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IJobAdminService, hotjob.Services.Admin.JobAdminService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminUserService, hotjob.Services.Admin.AdminUserService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminReportService, hotjob.Services.Admin.AdminReportService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminBillingService, hotjob.Services.Admin.AdminBillingService>();
+builder.Services.AddScoped<hotjob.Services.Admin.ICategoryAdminService, hotjob.Services.Admin.CategoryAdminService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminBroadcastService, hotjob.Services.Admin.TransactionalAdminBroadcastService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminAnnouncementService, hotjob.Services.Admin.AdminAnnouncementService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminApplicationService, hotjob.Services.Admin.AdminApplicationService>();
+builder.Services.AddScoped<hotjob.Services.Admin.IAdminPrivacyService, hotjob.Services.Admin.AdminPrivacyService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Services.Admin.ReviewAdminService>();
 
 var app = builder.Build();

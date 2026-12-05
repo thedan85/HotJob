@@ -341,12 +341,12 @@ internal static class BroadcastTestSupport
         TestFixture fx,
         INotificationBroadcaster push,
         TimeProvider? clock = null) =>
-        new AdminBroadcastService(
+        new TransactionalAdminBroadcastService(
             fx.Services.GetRequiredService<IServiceScopeFactory>(),
             fx.CreateAuditService(),
             clock ?? new FakeTimeProvider(Clock),
             push,
-            NullLogger<AdminBroadcastService>.Instance);
+            NullLogger<TransactionalAdminBroadcastService>.Instance);
 
     internal static CreateBroadcastRequest Request(
         Guid? requestId = null,

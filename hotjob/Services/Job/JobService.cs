@@ -139,9 +139,28 @@ public sealed class JobService(
 
         var wasPublished = job.Status == JobStatus.Published;
         var requestedStatus = request.Status ?? job.Status;
+
+        // Draft is the one status DeleteOrCloseAsync hard-deletes, so a job candidates have applied to
+        // must never return to it: the Application FK cascades and would erase every applicant.
+        if (requestedStatus == JobStatus.Draft
+            && job.Status != JobStatus.Draft
+            && await dbContext.Applications.AnyAsync(application => application.JobPostingId == job.Id, cancellationToken))
+        {
+            return ServiceResult<JobDetailResponse>.Fail(
+                ServiceErrorType.Conflict,
+                "This job already has applications, so it cannot go back to Draft. Publish or close it instead.");
+        }
+
         // Closed/Expired/Rejected jobs hold no quota slot; moving one back into the pipeline takes one.
         var reopening = job.Status is JobStatus.Closed or JobStatus.Expired or JobStatus.Rejected
             && requestedStatus is JobStatus.Draft or JobStatus.Published;
+        if (reopening && job.ModeratedAt is not null)
+        {
+            return ServiceResult<JobDetailResponse>.Fail(
+                ServiceErrorType.Conflict,
+                "This job was removed by an administrator and cannot be reopened.");
+        }
+
         if (reopening)
         {
             var entitlement = await entitlementService.GetForCompanyAsync(
@@ -164,7 +183,13 @@ public sealed class JobService(
         // mirroring CreateAsync.
         var submittingForApproval = requestedStatus == JobStatus.Published
             && job.Status is not (JobStatus.Approved or JobStatus.Published);
-        if (submittingForApproval)
+        // The approval covers the text and pay the admin read. Changing them on an approved or live job
+        // sends it back for review (hidden until approved again) so a vetted posting cannot be swapped
+        // for different content; skills, categories and the deadline come from fixed inputs and do not.
+        var editedAfterReview = job.Status is JobStatus.Approved or JobStatus.Published
+            && requestedStatus is JobStatus.Approved or JobStatus.Published
+            && ReviewedContentChanged(job, request);
+        if (submittingForApproval || editedAfterReview)
         {
             requestedStatus = JobStatus.PendingApproval;
             job.SubmittedForApprovalAt = DateTime.UtcNow;
@@ -215,13 +240,18 @@ public sealed class JobService(
         }
 
         var job = await dbContext.JobPostings
+            .Include(posting => posting.Applications)
+            .ThenInclude(application => application.Candidate)
             .FirstOrDefaultAsync(posting => posting.Id == id && posting.CompanyProfileId == employer.CompanyProfileId, cancellationToken);
         if (job is null)
         {
             return ServiceResult<JobDeleteResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
 
-        if (job.Status == JobStatus.Draft)
+        // Only a draft nobody applied to is deleted. Applications cascade with the job, so a draft that
+        // still has applicants (e.g. from before drafts with applications were blocked) is closed instead,
+        // keeping their applications, history and interviews.
+        if (job.Status == JobStatus.Draft && job.Applications.Count == 0)
         {
             // Keep the previous delete graph: load applications before removal.
             await dbContext.JobPostings
@@ -270,7 +300,16 @@ public sealed class JobService(
                     setters => setters.SetProperty(posting => posting.Status, JobStatus.Closed),
                     cancellationToken);
             // Detach on a lost CAS too: a retry must re-read the winning status.
+            // Snapshot unrelated Added rows first: detaching the job (loaded with its
+            // applications) cascade-detaches Added dependents of those applications.
+            var addedBeforeJobDetach = dbContext.ChangeTracker.Entries()
+                .Where(entry => entry.State == EntityState.Added)
+                .Select(entry => entry.Entity)
+                .ToList();
             dbContext.Entry(job).State = EntityState.Detached;
+            foreach (var addedEntity in addedBeforeJobDetach)
+                if (dbContext.Entry(addedEntity).State == EntityState.Detached)
+                    dbContext.Entry(addedEntity).State = EntityState.Added;
             if (jobAffected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -293,12 +332,19 @@ public sealed class JobService(
                     return ConflictClose($"Application {application.Id}");
                 }
 
+                var scheduledInterviews = await dbContext.Interviews
+                    .Where(interview => interview.ApplicationId == application.Id
+                        && interview.Status == InterviewStatus.Scheduled)
+                    .ToListAsync(cancellationToken);
+                foreach (var interview in scheduledInterviews)
+                    interview.Status = InterviewStatus.Cancelled;
+
                 var history = new ApplicationStatusHistory
                 {
                     ApplicationId = application.Id,
                     Status = ApplicationStatus.Rejected,
                     ChangedByUserId = userId,
-                    Notes = "Job closed",
+                    Notes = ApplicationHistoryNotes.JobClosed,
                     ChangedAt = changedAt
                 };
                 dbContext.ApplicationStatusHistories.Add(history);
@@ -310,11 +356,12 @@ public sealed class JobService(
                     var notification = new Notification
                     {
                         UserId = application.CandidateUserId,
-                        Title = NotificationText.Title("Application Rejected"),
-                        Content = NotificationText.Content(
-                            $"Your application for \"{job.Title}\" was rejected. Reason: Job closed."),
+                        Title = NotificationText.Title("Application closed"),
+                        Content = NotificationText.Content(scheduledInterviews.Count > 0
+                            ? $"The job \"{job.Title}\" is no longer open, so your application was closed and your scheduled interview was cancelled. Reason: Job closed."
+                            : $"The job \"{job.Title}\" is no longer open, so your application was closed. Reason: Job closed."),
                         Kind = NotificationKinds.ApplicationStatusChanged,
-                        RelatedJobPostingId = null,
+                        RelatedJobPostingId = job.Id,
                         IsRead = false,
                         CreatedAt = changedAt
                     };
@@ -345,7 +392,7 @@ public sealed class JobService(
         if (broadcaster is not null)
         {
             foreach (var userIdToNotify in notifiedUserIds.Distinct(StringComparer.Ordinal))
-                await broadcaster.NotifyAsync(userIdToNotify, "Application Rejected", cancellationToken);
+                await broadcaster.NotifyAsync(userIdToNotify, "Application closed", cancellationToken);
         }
 
         logger.LogInformation("Employer {EmployerId} closed job {JobId}.", employer.Id, job.Id);
@@ -824,6 +871,13 @@ public sealed class JobService(
     private static List<JobSkillInput> DistinctSkills(List<JobSkillInput> skills) =>
         skills.GroupBy(skill => skill.SkillId).Select(group => group.Last()).ToList();
 
+    /// <summary>Free text and pay are what an admin vets; any change to them needs a new review.</summary>
+    private static bool ReviewedContentChanged(JobPosting job, CreateJobRequest request) =>
+        !string.Equals(job.Title, request.Title.Trim(), StringComparison.Ordinal)
+        || !string.Equals(job.Description, request.Description.Trim(), StringComparison.Ordinal)
+        || job.SalaryMin != request.SalaryMin
+        || job.SalaryMax != request.SalaryMax;
+
     private async Task<List<string>> ValidateAsync(CreateJobRequest request, CancellationToken cancellationToken)
     {
         var errors = new List<string>();
@@ -1005,7 +1059,8 @@ public sealed class JobService(
             job.FeaturedUntil,
             job.SubmittedForApprovalAt,
             job.ReviewedAt,
-            job.RejectionReason);
+            job.RejectionReason,
+            job.ModerationReason);
 
     public async Task<ServiceResult<PagedResponse<SkillMatchJobListItemDto>>> GetJobsMatchingResumeAsync(
         string userId,

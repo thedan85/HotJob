@@ -333,8 +333,8 @@ public sealed class ApplicationStatusNotificationTests
         Assert.All(notes, note =>
         {
             Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
-            Assert.Null(note.RelatedJobPostingId);
-            Assert.Equal("Application Rejected", note.Title);
+            Assert.Equal(job.Id, note.RelatedJobPostingId);
+            Assert.Equal("Application closed", note.Title);
             Assert.Contains("Job closed", note.Content);
             Assert.Equal(Clock.UtcDateTime, note.CreatedAt);
             Assert.True(note.Title.Length <= 200);

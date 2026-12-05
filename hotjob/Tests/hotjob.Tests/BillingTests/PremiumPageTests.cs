@@ -141,6 +141,8 @@ public sealed class PremiumPageTests
             PlanCalls++;
             return ReadPlan?.Invoke() ?? Task.FromResult(Plan);
         }
+        public Task<PremiumOffer?> GetOfferAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(Plan is null ? null : new PremiumOffer(Plan.Code, Plan.Name, Plan.Price, Plan.DurationDays));
         public Task<CandidatePremiumStatus?> GetStatusAsync(string? userId, CancellationToken cancellationToken = default)
         {
             StatusCalls++;
@@ -187,6 +189,7 @@ public sealed class PremiumPageTests
             collection.AddAuthorizationCore();
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
+            collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(new hotjob.Services.Authentication.TokenService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient", AccessTokenMinutes = 60 })));
             collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
             collection.AddSingleton<ICandidatePremiumService>(service);
             collection.AddSingleton(gate ?? new CircuitDbGate());

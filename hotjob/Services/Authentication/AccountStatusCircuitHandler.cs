@@ -7,7 +7,8 @@ namespace hotjob.Services.Authentication;
 /// <summary>
 /// A Blazor circuit keeps its <see cref="AuthSession"/> for as long as the tab stays open, so a
 /// user disabled by an admin would otherwise keep working. This handler re-checks the account
-/// periodically and signs the circuit out once the user is disabled or deleted.
+/// periodically and signs the circuit out once the user is disabled or deleted, or once the
+/// security stamp the session was signed in with has rotated (password reset, data erasure...).
 /// </summary>
 public sealed class AccountStatusCircuitHandler(
     AuthSession session,
@@ -34,28 +35,32 @@ public sealed class AccountStatusCircuitHandler(
 
     /// <summary>
     /// Checks the signed-in user once; signs the circuit out and returns <c>false</c> when the
-    /// account is no longer active. Anonymous circuits return <c>true</c>.
+    /// account is no longer active or its sessions were ended (security stamp rotated).
+    /// Anonymous circuits return <c>true</c>.
     /// </summary>
     public async Task<bool> RevalidateAsync(CancellationToken cancellationToken)
     {
-        var userId = session.Tokens?.UserId;
+        var tokens = session.Tokens;
+        var userId = tokens?.UserId;
         if (string.IsNullOrEmpty(userId))
             return true;
 
         // Own scope: the circuit's DbContext may be in use by a component right now.
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-        var isActive = await db.Users
+        var account = await db.Users
             .AsNoTracking()
-            .AnyAsync(user => user.Id == userId && user.IsActive, cancellationToken)
+            .Where(user => user.Id == userId)
+            .Select(user => new { user.IsActive, user.SecurityStamp })
+            .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (isActive)
+        if (account is { IsActive: true } && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 
         // Only sign out if the same user is still on the circuit (they may have switched meanwhile).
         if (session.Tokens?.UserId == userId)
         {
-            logger.LogInformation("Signing out circuit for disabled user {UserId}.", userId);
+            logger.LogInformation("Signing out circuit for user {UserId}: account disabled or its sessions were ended.", userId);
             authStateProvider.SignOut();
         }
 

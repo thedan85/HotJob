@@ -17,8 +17,11 @@ public sealed class AdminService(
     ApplicationDbContext dbContext,
     UserManager<ApplicationUser> userManager,
     RoleManager<IdentityRole> roleManager,
-    IAdminAuditService auditService) : IAdminService
+    IAdminAuditService auditService,
+    TimeProvider? timeProvider = null) : IAdminService
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
     public async Task<ServiceResult<AdminDashboardDto>> GetDashboardAsync(CancellationToken cancellationToken = default)
     {
         var totalUsers = await dbContext.Users.CountAsync(cancellationToken).ConfigureAwait(false);
@@ -71,6 +74,33 @@ public sealed class AdminService(
         var closedJobs = await dbContext.JobPostings.CountAsync(job => job.Status == JobStatus.Closed, cancellationToken).ConfigureAwait(false);
         var expiredJobs = await dbContext.JobPostings.CountAsync(job => job.Status == JobStatus.Expired, cancellationToken).ConfigureAwait(false);
 
+        var now = clock.GetUtcNow().UtcDateTime;
+        var last30Days = now.AddDays(-30);
+        var monthStart = new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        var totalApplications = await dbContext.Applications.CountAsync(cancellationToken).ConfigureAwait(false);
+        var recentApplications = await dbContext.Applications
+            .CountAsync(application => application.AppliedAt >= last30Days, cancellationToken)
+            .ConfigureAwait(false);
+        var statusRows = await dbContext.Applications
+            .GroupBy(application => application.CurrentStatus)
+            .Select(group => new { Status = group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var applicationsByStatus = statusRows
+            .OrderBy(row => row.Status)
+            .Select(row => new AdminStatusCountDto(row.Status.ToString(), row.Count))
+            .ToList();
+
+        // Summed in memory: SQLite cannot aggregate decimal columns, and one month of payments is small.
+        var paidThisMonth = await dbContext.Payments
+            .AsNoTracking()
+            .Where(payment => payment.Status == hotjob.Models.Billing.PaymentStatus.Paid
+                && payment.PaidAt != null && payment.PaidAt >= monthStart)
+            .Select(payment => payment.Amount)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
         return ServiceResult<AdminDashboardDto>.Ok(new AdminDashboardDto(
             totalUsers,
             activeUsers,
@@ -85,22 +115,57 @@ public sealed class AdminService(
             publishedJobs,
             draftJobs,
             closedJobs,
-            expiredJobs));
+            expiredJobs,
+            totalApplications,
+            recentApplications,
+            applicationsByStatus,
+            paidThisMonth.Sum(),
+            paidThisMonth.Count(amount => amount > 0))); // manual admin grants are zero-amount
     }
 
-    public async Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(
+    public Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(
         int page,
         int pageSize,
+        CancellationToken cancellationToken = default) =>
+        GetUsersAsync(new AdminUserQuery { Page = page, PageSize = pageSize }, cancellationToken);
+
+    public async Task<ServiceResult<PagedResponse<AdminUserListItemDto>>> GetUsersAsync(
+        AdminUserQuery query,
         CancellationToken cancellationToken = default)
     {
-        (page, pageSize) = NormalizePage(page, pageSize);
+        ArgumentNullException.ThrowIfNull(query);
+        var (page, pageSize) = NormalizePage(query.Page, query.PageSize);
 
-        var query = dbContext.Users
-            .AsNoTracking()
+        var roleFilter = string.IsNullOrWhiteSpace(query.Role) ? null : query.Role.Trim();
+        if (roleFilter is not null && roleFilter is not (AppRoles.Admin or AppRoles.Candidate or AppRoles.Employer))
+            return ServiceResult<PagedResponse<AdminUserListItemDto>>.Fail(ServiceErrorType.Validation, "Unknown role filter.");
+
+        var users = dbContext.Users.AsNoTracking();
+        if (roleFilter is not null)
+        {
+            users = users.Where(user => dbContext.UserRoles.Any(userRole => userRole.UserId == user.Id
+                && dbContext.Roles.Any(r => r.Id == userRole.RoleId && r.Name == roleFilter)));
+        }
+
+        if (query.IsActive is { } isActive)
+        {
+            users = users.Where(user => user.IsActive == isActive);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var pattern = LikePattern(query.Search);
+            users = users.Where(user =>
+                EF.Functions.Like(user.Email!, pattern, LikeEscape)
+                || (user.Candidate != null && EF.Functions.Like(user.Candidate.FullName, pattern, LikeEscape))
+                || (user.Employer != null && EF.Functions.Like(user.Employer.FullName, pattern, LikeEscape)));
+        }
+
+        var ordered = users
             .OrderByDescending(user => user.CreatedAt)
             .ThenByDescending(user => user.Id);
 
-        var total = await query.CountAsync(cancellationToken).ConfigureAwait(false);
+        var total = await ordered.CountAsync(cancellationToken).ConfigureAwait(false);
         var offset = (long)(page - 1) * pageSize;
         if (offset >= total)
         {
@@ -108,7 +173,7 @@ public sealed class AdminService(
                 new PagedResponse<AdminUserListItemDto> { TotalCount = total, Page = page, PageSize = pageSize });
         }
 
-        var users = await query
+        var items = await ordered
             .Skip((int)offset)
             .Take(pageSize)
             .Select(user => new AdminUserListItemDto(
@@ -128,14 +193,26 @@ public sealed class AdminService(
 
         return ServiceResult<PagedResponse<AdminUserListItemDto>>.Ok(new PagedResponse<AdminUserListItemDto>
         {
-            Items = users,
+            Items = items,
             TotalCount = total,
             Page = page,
             PageSize = pageSize
         });
     }
 
-    public async Task<ServiceResult<bool>> ToggleUserActiveAsync(string userId, CancellationToken cancellationToken = default)
+    private const string LikeEscape = "\\";
+
+    /// <summary>Substring LIKE pattern with the user's %, _ and \ taken literally.</summary>
+    private static string LikePattern(string term)
+    {
+        var escaped = term.Trim()
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal);
+        return $"%{escaped}%";
+    }
+
+    public async Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default)
     {
         EnsureNoTransaction();
         if (string.IsNullOrWhiteSpace(userId))
@@ -148,7 +225,25 @@ public sealed class AdminService(
         if (user is null)
             return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "User not found.");
 
-        if (user.IsActive)
+        // A Blazor circuit keeps one context for the whole tab, so this may be a copy loaded by an
+        // earlier action that another admin has changed since. Decide on the stored state.
+        await dbContext.Entry(user).ReloadAsync(cancellationToken).ConfigureAwait(false);
+        if (dbContext.Entry(user).State == EntityState.Detached)
+            return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "User not found.");
+
+        if (user.IsActive == active)
+        {
+            return ServiceResult<bool>.Fail(
+                ServiceErrorType.Conflict,
+                active ? "This account is already enabled." : "This account is already disabled.");
+        }
+
+        if (active)
+        {
+            if (AdminPrivacyService.IsAnonymizedEmail(user.Email))
+                return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This account's personal data was erased; it stays disabled.");
+        }
+        else
         {
             // Locking: an admin can never lock themselves out, nor lock another administrator
             // (which would let two admins lock each other and leave the system without one).
@@ -167,33 +262,50 @@ public sealed class AdminService(
         var committed = false;
         try
         {
-        user.IsActive = !user.IsActive;
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            user.IsActive = active;
+            // ConcurrencyStamp is the optimistic-concurrency token: a concurrent change to this account
+            // makes the save fail instead of being silently overwritten.
+            user.ConcurrencyStamp = Guid.NewGuid().ToString();
+            if (!active)
+            {
+                // Rotating the stamp ends every access token and circuit at once, and keeps them dead
+                // if the account is re-enabled later.
+                user.SecurityStamp = Guid.NewGuid().ToString("N");
+            }
 
-        if (!user.IsActive)
-        {
-            // End every session. Refresh/restore already reject disabled users; revoking also
-            // means re-enabling the account does not revive the old sessions.
-            var now = DateTime.UtcNow;
-            await dbContext.RefreshTokens
-                .Where(token => token.UserId == user.Id && token.RevokedAtUtc == null)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(token => token.RevokedAtUtc, now)
-                    .SetProperty(token => token.RevokedReason, "AccountDisabled"), cancellationToken)
-                .ConfigureAwait(false);
-        }
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This account was changed by someone else. Reload and try again.");
+            }
 
-        await auditService.LogAsync(
-            user.IsActive ? AuditActions.UserUnlock : AuditActions.UserLock,
-            AuditTargetTypes.User,
-            user.Id,
-            user.IsActive
-                ? $"Enabled account for {user.Email}."
-                : $"Disabled account for {user.Email}.").ConfigureAwait(false);
+            if (!active)
+            {
+                // End every session. Refresh/restore already reject disabled users; revoking also
+                // means re-enabling the account does not revive the old sessions.
+                var now = clock.GetUtcNow().UtcDateTime;
+                await dbContext.RefreshTokens
+                    .Where(token => token.UserId == user.Id && token.RevokedAtUtc == null)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(token => token.RevokedAtUtc, now)
+                        .SetProperty(token => token.RevokedReason, "AccountDisabled"), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await auditService.LogAsync(
+                active ? AuditActions.UserUnlock : AuditActions.UserLock,
+                AuditTargetTypes.User,
+                user.Id,
+                active
+                    ? $"Enabled account for {user.Email}."
+                    : $"Disabled account for {user.Email}.").ConfigureAwait(false);
 
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        committed = true;
-        return ServiceResult<bool>.Ok(true);
+            committed = true;
+            return ServiceResult<bool>.Ok(true);
         }
         finally
         {
@@ -217,6 +329,10 @@ public sealed class AdminService(
             .ConfigureAwait(false);
         if (job is null)
             return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Job not found.");
+
+        // Deleting would cascade away applications, their history and interviews.
+        if (await dbContext.Applications.AnyAsync(application => application.JobPostingId == jobId, cancellationToken).ConfigureAwait(false))
+            return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This job has applications. Remove it instead so their history is kept.");
 
         var jobTitle = job.Title;
         var companyName = job.Company.CompanyName;
@@ -350,6 +466,20 @@ public sealed class AdminService(
         return dto is null
             ? ServiceResult<AdminSkillDto>.Fail(ServiceErrorType.NotFound, "Skill not found.")
             : ServiceResult<AdminSkillDto>.Ok(dto);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<string>>> GetSkillCategoriesAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var categories = await dbContext.Skills
+            .AsNoTracking()
+            .Where(skill => skill.Category != null && skill.Category != "")
+            .Select(skill => skill.Category!)
+            .Distinct()
+            .OrderBy(category => category)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return ServiceResult<IReadOnlyList<string>>.Ok(categories);
     }
 
     public async Task<ServiceResult<AdminSkillDto>> CreateSkillAsync(

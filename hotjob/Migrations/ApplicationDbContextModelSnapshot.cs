@@ -377,6 +377,9 @@ namespace hotjob.Migrations
                     b.Property<int>("Purpose")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("RefundedAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<int>("Status")
                         .IsConcurrencyToken()
                         .HasColumnType("int");
@@ -388,6 +391,10 @@ namespace hotjob.Migrations
                     b.Property<string>("VnpPayDate")
                         .HasMaxLength(14)
                         .HasColumnType("varchar(14)");
+
+                    b.Property<string>("VnpRefundTransactionNo")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<string>("VnpResponseCode")
                         .HasMaxLength(10)
@@ -541,6 +548,17 @@ namespace hotjob.Migrations
                     b.Property<int>("JobType")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("ModeratedAt")
+                        .HasColumnType("datetime(6)");
+
+                    b.Property<string>("ModeratedByAdminId")
+                        .HasMaxLength(255)
+                        .HasColumnType("varchar(255)");
+
+                    b.Property<string>("ModerationReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("varchar(500)");
+
                     b.Property<string>("RejectionReason")
                         .HasMaxLength(1000)
                         .HasColumnType("varchar(1000)");
@@ -578,6 +596,8 @@ namespace hotjob.Migrations
                     b.HasIndex("CreatedByEmployerId");
 
                     b.HasIndex("FeaturedUntil");
+
+                    b.HasIndex("ModeratedByAdminId");
 
                     b.HasIndex("ReviewedByAdminId");
 
@@ -1573,6 +1593,11 @@ namespace hotjob.Migrations
                         .HasForeignKey("CreatedByEmployerId")
                         .OnDelete(DeleteBehavior.SetNull);
 
+                    b.HasOne("hotjob.Models.Users.ApplicationUser", "ModeratedBy")
+                        .WithMany()
+                        .HasForeignKey("ModeratedByAdminId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("hotjob.Models.Users.ApplicationUser", "ReviewedBy")
                         .WithMany()
                         .HasForeignKey("ReviewedByAdminId")
@@ -1581,6 +1606,8 @@ namespace hotjob.Migrations
                     b.Navigation("Company");
 
                     b.Navigation("CreatedBy");
+
+                    b.Navigation("ModeratedBy");
 
                     b.Navigation("ReviewedBy");
                 });

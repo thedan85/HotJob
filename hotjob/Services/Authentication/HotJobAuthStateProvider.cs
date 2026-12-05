@@ -1,3 +1,4 @@
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Components.Authorization;
 
@@ -57,17 +58,55 @@ public sealed class AuthSession
     }
 }
 
-public sealed class HotJobAuthStateProvider(AuthSession session) : AuthenticationStateProvider
+public sealed class HotJobAuthStateProvider(AuthSession session, ITokenService tokenService) : AuthenticationStateProvider
 {
     private static readonly ClaimsPrincipal Anonymous = new(new ClaimsIdentity());
 
     public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
         Task.FromResult(new AuthenticationState(CreatePrincipal(session.Tokens)));
 
-    public void SignIn(AuthTokens tokens)
+    /// <summary>
+    /// Signs the circuit in with tokens the browser relayed from the auth API. The browser is not
+    /// trusted: the access token must be one this server issued and still valid, and the user id,
+    /// email, roles and stamp fingerprint are read from it, never from the relayed fields (only
+    /// the display name is taken as given). Returns <c>false</c> and leaves the circuit as it was
+    /// for anything else.
+    /// </summary>
+    public bool SignIn(AuthTokens tokens)
     {
-        session.SetTokens(tokens);
+        ArgumentNullException.ThrowIfNull(tokens);
+        var principal = tokenService.ValidateAccessToken(tokens.AccessToken);
+        if (principal is null)
+            return false;
+
+        var userId = principal.FindFirstValue(ClaimTypes.NameIdentifier) ?? principal.FindFirstValue(JwtRegisteredClaimNames.Sub);
+        var email = principal.FindFirstValue(ClaimTypes.Email) ?? principal.FindFirstValue(JwtRegisteredClaimNames.Email);
+        var stamp = principal.FindFirstValue(SessionStamp.ClaimType);
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(email) || string.IsNullOrWhiteSpace(stamp))
+            return false;
+
+        var roles = principal.FindAll(ClaimTypes.Role)
+            .Select(claim => claim.Value)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var expiresAtUtc = long.TryParse(principal.FindFirstValue(JwtRegisteredClaimNames.Exp), out var exp)
+            ? DateTimeOffset.FromUnixTimeSeconds(exp).UtcDateTime
+            : tokens.AccessTokenExpiresAtUtc;
+
+        session.SetTokens(new AuthTokens(
+            tokens.AccessToken,
+            expiresAtUtc,
+            string.Empty,
+            tokens.RefreshTokenExpiresAtUtc,
+            userId,
+            email,
+            roles)
+        {
+            DisplayName = tokens.DisplayName,
+            StampFingerprint = stamp
+        });
         NotifyAuthenticationStateChanged(GetAuthenticationStateAsync());
+        return true;
     }
 
     public void SignOut()
@@ -90,6 +129,7 @@ public sealed class HotJobAuthStateProvider(AuthSession session) : Authenticatio
         return true;
     }
 
+    /// <summary>Updates the display name and email after a server-side profile change. Not for browser data.</summary>
     public void RefreshIdentity(string? displayName, string email)
     {
         var current = session.Tokens;

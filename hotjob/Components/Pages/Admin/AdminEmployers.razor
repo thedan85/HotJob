@@ -108,8 +108,9 @@
                                                 {
                                                     <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginReason(employer.Id, ReasonMode.Deactivate)">Deactivate</button>
                                                 }
-                                                else
+                                                else if (employer.MembershipStatus != nameof(MembershipStatus.Rejected))
                                                 {
+                                                    @* A rejected request is final; reactivating it would erase the rejection reason. *@
                                                     <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="() => ReactivateAsync(employer.Id)">Reactivate</button>
                                                 }
                                             </div>
@@ -264,6 +265,10 @@
     /// <summary>Runs an admin write as the signed-in admin, then reloads. Returns the error, if any.</summary>
     private async Task<string?> RunAsync(Func<string, Task<ServiceResult>> write, string successMessage)
     {
+        // A second click can arrive before the disabled buttons reach the browser.
+        if (busy)
+            return "Another action is still running.";
+
         busy = true;
         actionMessage = null;
         actionSucceeded = false;

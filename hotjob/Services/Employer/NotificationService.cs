@@ -44,11 +44,14 @@ public sealed class NotificationService(
         var notification = new Notification
         {
             UserId = app.Candidate.UserId,
+            // Free-form messages: Kind stays null (the model convention for them), so the
+            // (UserId, Kind, job) unique index never blocks a second message; the job id
+            // link is what lets the admin dispute view find the message again.
+            RelatedJobPostingId = app.JobPostingId,
             Title = title,
             Content = content,
             IsRead = false,
-            CreatedAt = timeProvider.GetUtcNow().UtcDateTime,
-            Kind = NotificationKinds.EmployerMessage
+            CreatedAt = timeProvider.GetUtcNow().UtcDateTime
         };
         repo.AddNotification(notification);
         await repo.SaveChangesAsync(cancellationToken);

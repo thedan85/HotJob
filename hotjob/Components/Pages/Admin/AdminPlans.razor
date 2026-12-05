@@ -1,0 +1,215 @@
+@page "/admin/plans"
+@rendermode InteractiveServer
+@using System.Globalization
+@using hotjob.DTOs.Admin
+@using hotjob.Models.Billing
+@using hotjob.Services.Admin
+@inject IAdminBillingService BillingService
+
+<PageTitle>Admin plans | HotJob</PageTitle>
+
+<AuthorizeView Roles="Admin">
+    <Authorized>
+        <div class="workspace admin-page">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Administration</p>
+                    <h1>Plans</h1>
+                    <p class="workspace-lede">Edit the price, job quota and length of each plan. New checkouts use the new values; payments already started keep the price they were created with. Codes never change, and the Free plan stays free and on sale.</p>
+                </div>
+            </section>
+
+            @if (actionMessage is not null)
+            {
+                <div class="@(actionSucceeded ? "workspace-notice" : "workspace-alert")" role="@(actionSucceeded ? "status" : "alert")">@actionMessage</div>
+            }
+
+            @if (isLoading)
+            {
+                <section class="workspace-card" aria-busy="true" aria-label="Loading plans">
+                    <p class="workspace-sub">Loading plans…</p>
+                </section>
+            }
+            else if (errorMessage is not null)
+            {
+                <div class="workspace-alert" role="alert">@errorMessage</div>
+            }
+            else
+            {
+                <section class="workspace-card" aria-labelledby="admin-plans-heading">
+                    <div class="workspace-section-head">
+                        <h2 id="admin-plans-heading">Catalogue</h2>
+                    </div>
+                    <div style="overflow-x:auto">
+                        <table class="admin-table">
+                            <thead>
+                                <tr>
+                                    <th>Code</th>
+                                    <th>For</th>
+                                    <th>Name</th>
+                                    <th>Price</th>
+                                    <th>Job quota</th>
+                                    <th>Length</th>
+                                    <th>Order</th>
+                                    <th>On sale</th>
+                                    <th>Paid</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var plan in plans)
+                                {
+                                    @if (editingId == plan.Id && form is not null)
+                                    {
+                                        <tr>
+                                            <td><code>@plan.Code</code></td>
+                                            <td>@plan.Audience</td>
+                                            <td><input class="admin-input" @bind="form.Name" maxlength="100" aria-label="Name" /></td>
+                                            <td><input class="admin-input" type="number" min="0" step="1000" @bind="form.Price" aria-label="Price in VND" disabled="@(plan.Code == Plan.FreeCode)" /></td>
+                                            <td>
+                                                @if (plan.Audience == nameof(PlanAudience.Employer))
+                                                {
+                                                    <input class="admin-input" type="number" min="0" max="1000" @bind="form.JobQuota" aria-label="Job quota" />
+                                                }
+                                                else
+                                                {
+                                                    <span>-</span>
+                                                }
+                                            </td>
+                                            <td><input class="admin-input" type="number" min="0" max="3650" @bind="form.DurationDays" aria-label="Length in days" /></td>
+                                            <td><input class="admin-input" type="number" min="0" max="1000" @bind="form.SortOrder" aria-label="Sort order" /></td>
+                                            <td><input type="checkbox" @bind="form.IsActive" aria-label="On sale" disabled="@(plan.Code == Plan.FreeCode)" /></td>
+                                            <td>@plan.PaidPaymentCount</td>
+                                            <td>
+                                                <div class="workspace-toolbar-actions">
+                                                    <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="SaveAsync">@(busy ? "Saving…" : "Save")</button>
+                                                    <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@busy" @onclick="CancelEdit">Cancel</button>
+                                                </div>
+                                            </td>
+                                        </tr>
+                                    }
+                                    else
+                                    {
+                                        <tr>
+                                            <td><code>@plan.Code</code></td>
+                                            <td>@plan.Audience</td>
+                                            <td>@plan.Name</td>
+                                            <td>@Vnd(plan.Price)</td>
+                                            <td>@(plan.Audience == nameof(PlanAudience.Employer) ? plan.JobQuota.ToString(CultureInfo.InvariantCulture) : "-")</td>
+                                            <td>@(plan.DurationDays == 0 ? "Perpetual" : $"{plan.DurationDays} days")</td>
+                                            <td>@plan.SortOrder</td>
+                                            <td><span class="workspace-badge @(plan.IsActive ? "is-success" : "is-muted")">@(plan.IsActive ? "On sale" : "Off sale")</span></td>
+                                            <td>@plan.PaidPaymentCount</td>
+                                            <td><button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginEdit(plan)">Edit</button></td>
+                                        </tr>
+                                    }
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <p class="workspace-sub">"Paid" counts confirmed payments for the plan, including zero-amount manual grants. Plans are never deleted; take one off sale instead.</p>
+                </section>
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private IReadOnlyList<AdminPlanDto> plans = [];
+    private bool isLoading = true;
+    private bool busy;
+    private string? errorMessage;
+    private string? actionMessage;
+    private bool actionSucceeded;
+    private int? editingId;
+    private UpdatePlanRequest? form;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var result = await BillingService.ListPlansAsync();
+            if (!result.Success || result.Data is null)
+            {
+                errorMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            errorMessage = null;
+            plans = result.Data;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private void BeginEdit(AdminPlanDto plan)
+    {
+        actionMessage = null;
+        editingId = plan.Id;
+        form = new UpdatePlanRequest
+        {
+            Name = plan.Name,
+            Price = plan.Price,
+            JobQuota = plan.JobQuota,
+            DurationDays = plan.DurationDays,
+            IsActive = plan.IsActive,
+            SortOrder = plan.SortOrder
+        };
+    }
+
+    private void CancelEdit()
+    {
+        editingId = null;
+        form = null;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (editingId is not { } planId || form is null)
+        {
+            return;
+        }
+
+        busy = true;
+        actionMessage = null;
+        actionSucceeded = false;
+        try
+        {
+            var result = await BillingService.UpdatePlanAsync(planId, form);
+            if (!result.Success)
+            {
+                actionMessage = string.Join(" ", result.Errors);
+                return;
+            }
+
+            actionSucceeded = true;
+            actionMessage = $"Plan {result.Data!.Code} saved.";
+            CancelEdit();
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            actionMessage = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private static string Vnd(decimal amount) => $"{amount.ToString("N0", CultureInfo.InvariantCulture)} VND";
+}

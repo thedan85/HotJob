@@ -96,7 +96,7 @@ public sealed class CompanyService(
         MembershipStatus target,
         CancellationToken cancellationToken)
     {
-        var owner = await RequireOwnerAsync(userId, cancellationToken);
+        var owner = await RequireOwnerAsync(userId, cancellationToken, addingMember: target == MembershipStatus.Active);
         if (!owner.Success)
             return ServiceResult<CompanyMemberDto>.Fail(owner.ErrorType!.Value, owner.Errors);
 
@@ -208,15 +208,36 @@ public sealed class CompanyService(
         return ServiceResult<global::hotjob.Models.Users.Employer>.Ok(employer);
     }
 
+    /// <summary>
+    /// The owner, for a change to the company or its team. Admin decisions bind the owner too: a
+    /// deactivated owner or a suspended company changes nothing, and a rejected company takes no new
+    /// members (it can still fix its profile to be reviewed again).
+    /// </summary>
     private async Task<ServiceResult<global::hotjob.Models.Users.Employer>> RequireOwnerAsync(
         string? userId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool addingMember = false)
     {
         var active = await RequireActiveAsync(userId, cancellationToken);
         if (!active.Success)
             return active;
-        if (!active.Data!.IsOwner)
+        var owner = active.Data!;
+        if (!owner.IsOwner)
             return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Unauthorized, "Only the company owner can do this.");
+
+        var company = await db.CompanyProfiles
+            .AsNoTracking()
+            .Where(c => c.Id == owner.CompanyProfileId)
+            .Select(c => new { c.IsActive, c.Status })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (!owner.IsActive || company is not { IsActive: true })
+        {
+            return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(
+                ServiceErrorType.Unauthorized, "This employer account or its company has been deactivated by an administrator.");
+        }
+
+        if (addingMember && company.Status == CompanyStatus.Rejected)
+            return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Conflict, "A rejected company cannot add members.");
 
         return active;
     }

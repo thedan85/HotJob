@@ -15,15 +15,27 @@ public static class AuditActions
     public const string EmployerReactivate = "Employer.Reactivate";
     public const string JobApprove = "Job.Approve";
     public const string JobReject = "Job.Reject";
+    public const string JobRemove = "Job.Remove";
     public const string ReviewHide = "Review.Hide";
     public const string ReviewReportsDismiss = "Review.ReportsDismiss";
     public const string UserLock = "User.Lock";
     public const string UserUnlock = "User.Unlock";
+    public const string UserResetPassword = "User.ResetPassword";
     public const string JobDelete = "Job.Delete";
     public const string SkillCreate = "Skill.Create";
     public const string SkillUpdate = "Skill.Update";
     public const string SkillDelete = "Skill.Delete";
     public const string NotificationBroadcast = "Notification.Broadcast";
+    public const string PlanUpdate = "Plan.Update";
+    public const string BillingGrantPlan = "Billing.GrantPlan";
+    public const string BillingGrantFeatured = "Billing.GrantFeatured";
+    public const string BillingRevokeFeatured = "Billing.RevokeFeatured";
+    public const string BillingGrantPremium = "Billing.GrantPremium";
+    public const string BillingRefund = "Billing.Refund";
+    public const string CategoryCreate = "Category.Create";
+    public const string CategoryUpdate = "Category.Update";
+    public const string CategoryDelete = "Category.Delete";
+    public const string UserAnonymize = "User.Anonymize";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -38,15 +50,28 @@ public static class AuditActions
         EmployerReactivate,
         JobApprove,
         JobReject,
+        JobRemove,
         ReviewHide,
         ReviewReportsDismiss,
         UserLock,
         UserUnlock,
+        UserResetPassword,
         JobDelete,
         SkillCreate,
         SkillUpdate,
         SkillDelete,
-        NotificationBroadcast
+        NotificationBroadcast,
+        PlanUpdate,
+        BillingGrantPlan,
+        BillingGrantFeatured,
+        BillingRevokeFeatured,
+        BillingGrantPremium,
+        BillingRefund,
+        CategoryCreate,
+        CategoryUpdate,
+        CategoryDelete,
+        NotificationBroadcast,
+        UserAnonymize
     ];
 }
 
@@ -60,6 +85,10 @@ public static class AuditTargetTypes
     public const string Employer = "Employer";
     public const string Review = "Review";
     public const string NotificationBroadcast = "NotificationBroadcast";
+    public const string Plan = "Plan";
+    public const string Category = "Category";
+    public const string Broadcast = "Broadcast";
+    public const string Payment = "Payment";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -70,7 +99,11 @@ public static class AuditTargetTypes
         Skill,
         Employer,
         Review,
-        NotificationBroadcast
+        NotificationBroadcast,
+        Plan,
+        Category,
+        Broadcast,
+        Payment
     ];
 }
 

@@ -61,6 +61,7 @@ public sealed class SessionIssuanceRaceTests
             return inner.CreateAccessToken(user, roles, out expiresAtUtc);
         }
         public string GenerateRefreshToken() => inner.GenerateRefreshToken();
+        public System.Security.Claims.ClaimsPrincipal? ValidateAccessToken(string? accessToken) => inner.ValidateAccessToken(accessToken);
         public string HashToken(string token) => inner.HashToken(token);
         public void Dispose() { Entered.Dispose(); Release.Dispose(); }
     }

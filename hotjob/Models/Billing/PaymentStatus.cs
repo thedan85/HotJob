@@ -13,5 +13,8 @@ public enum PaymentStatus
     Failed,
 
     /// <summary>Never completed within the payment window.</summary>
-    Expired
+    Expired,
+
+    /// <summary>Paid, then fully refunded through VNPay by an admin; the purchased time was taken back.</summary>
+    Refunded
 }

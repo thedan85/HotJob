@@ -205,6 +205,7 @@ internal sealed class UiHarness(
         collection.AddSingleton<NavigationManager>(navigation);
         collection.AddSingleton<IJSRuntime>(js);
         collection.AddSingleton(session);
+        collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(new hotjob.Services.Authentication.TokenService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient", AccessTokenMinutes = 60 })));
         collection.AddSingleton<HotJobAuthStateProvider>();
         collection.AddSingleton(gate);
         collection.AddSingleton<IComponentActivator>(activator);

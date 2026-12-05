@@ -74,7 +74,7 @@ else if (resolution == Resolution.Failed)
             }
 
             var result = await JS.InvokeAsync<AuthApiResult>("hotjobAuth.me");
-            if (result.Ok && result.Data is not null)
+            if (result.Ok && result.Data is not null && AuthStateProvider.SignIn(result.ToTokens()))
             {
                 AuthStateProvider.SignIn(result.ToTokens());
                 // Restoration can complete after AuthorizeView already chose the

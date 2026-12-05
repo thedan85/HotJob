@@ -535,6 +535,7 @@ public sealed class NotificationCircuitTests
         services.AddSingleton<INotificationRealtime, NotificationRealtime>();
         services.AddSingleton<INotificationBroadcaster, NotificationBroadcaster>();
         services.AddScoped<AuthSession>();
+        services.AddSingleton<hotjob.Services.Authentication.ITokenService>(new hotjob.Services.Authentication.TokenService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient", AccessTokenMinutes = 60 })));
         services.AddScoped<HotJobAuthStateProvider>();
         services.AddScoped<AuthenticationStateProvider>(provider =>
             provider.GetRequiredService<HotJobAuthStateProvider>());
@@ -706,16 +707,28 @@ public sealed class NotificationCircuitTests
             clock ?? new ManualTimeProvider(Start));
     }
 
+    private static readonly TokenService TestTokenService = new(Microsoft.Extensions.Options.Options.Create(new JwtOptions
+    {
+        SecretKey = "test-secret-key-at-least-32-chars-long",
+        Issuer = "HotJobTest",
+        Audience = "HotJobTestClient",
+        AccessTokenMinutes = 60
+    }));
+
     private static HotJobAuthStateProvider SignInAs(string userId)
     {
-        var provider = new HotJobAuthStateProvider(new AuthSession());
-        provider.SignIn(Tokens(userId));
+        var provider = new HotJobAuthStateProvider(new AuthSession(), TestTokenService);
+        Assert.True(provider.SignIn(Tokens(userId)));
         return provider;
     }
 
-    private static AuthTokens Tokens(string userId) => new(
-        "access", DateTime.UtcNow.AddHours(1), "refresh", DateTime.UtcNow.AddDays(1),
-        userId, "user@example.com", [AppRoles.Candidate]);
+    private static AuthTokens Tokens(string userId)
+    {
+        var user = new ApplicationUser { Id = userId, Email = "user@example.com", UserName = "user@example.com", SecurityStamp = "stamp-1" };
+        var accessToken = TestTokenService.CreateAccessToken(user, [AppRoles.Candidate], out var expiresAtUtc);
+        return new AuthTokens(accessToken, expiresAtUtc, "refresh", DateTime.UtcNow.AddDays(1),
+            userId, "user@example.com", [AppRoles.Candidate]);
+    }
 
     private static ClaimsPrincipal PrincipalFor(string userId) => new(
         new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId)], "HotJobToken"));

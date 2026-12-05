@@ -13,7 +13,21 @@ public sealed record VnPayCallbackResult(
     string? PayDate,
     long AmountInCents);
 
-/// <summary>Builds VNPay payment URLs and verifies callback signatures.</summary>
+/// <summary>
+/// VNPay's answer to a refund request. <see cref="IsSuccess"/> requires response code 00 and a valid
+/// response signature; anything else leaves the payment as it was.
+/// </summary>
+public sealed record VnPayRefundResult(
+    bool IsValidSignature,
+    string? ResponseCode,
+    string? Message,
+    string? TransactionNo,
+    string? TransactionStatus)
+{
+    public bool IsSuccess => IsValidSignature && ResponseCode == "00";
+}
+
+/// <summary>Builds VNPay payment URLs, verifies callback signatures and requests refunds.</summary>
 public interface IVnPayService
 {
     /// <summary>Whether a merchant code and hash secret are configured.</summary>
@@ -24,4 +38,14 @@ public interface IVnPayService
 
     /// <summary>Verifies the HMAC-SHA512 signature and parses the callback parameters.</summary>
     VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query);
+
+    /// <summary>
+    /// Asks VNPay to refund the whole amount of a paid payment (transaction type 02).
+    /// Throws <see cref="HttpRequestException"/> when VNPay cannot be reached.
+    /// </summary>
+    Task<VnPayRefundResult> RefundAsync(
+        Payment payment,
+        string createdBy,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default);
 }
