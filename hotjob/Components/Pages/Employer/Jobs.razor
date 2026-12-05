@@ -27,7 +27,7 @@
                     <p class="workspace-lede">Create roles, publish them, and keep every applicant moving. Drafts delete permanently; closing a published role rejects open applications and records it on each one.</p>
                 </div>
                 <div class="workspace-actions">
-                    <button class="workspace-btn workspace-btn-primary" type="button" @onclick="OpenCreateForm">
+                    <button class="workspace-btn workspace-btn-primary" type="button" disabled="@(isLoading || loadError is not null)" title="@(loadError is not null ? "Posting is unavailable until the employer workspace loads." : null)" @onclick="OpenCreateForm">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
                         Post a job
                     </button>

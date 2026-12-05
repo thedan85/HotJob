@@ -1,4 +1,5 @@
 @page "/become-employer"
+@implements IDisposable
 @rendermode InteractiveServer
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Authorization
@@ -9,6 +10,7 @@
 @using hotjob.Services.Account
 @using hotjob.Services.Authentication
 @using hotjob.Services.Company
+@inject AuthSession AuthSession
 @inject IAccountService AccountService
 @inject ICompanyService CompanyService
 @inject AuthenticationStateProvider AuthenticationStateProvider
@@ -126,9 +128,42 @@
     private bool alreadyEmployer;
     private string? message;
     private string? userId;
+    private bool hasLoaded;
 
     protected override async Task OnInitializedAsync()
     {
+        // The session may only resolve after first render (direct load/refresh):
+        // reload when authentication arrives instead of stranding the form.
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        if (AuthSession.IsAuthenticated)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
+    {
+        var state = await task;
+        if (state.User.Identity?.IsAuthenticated == true)
+        {
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+    }
+
+    public void Dispose() =>
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
+    private async Task LoadAsync()
+    {
+        if (hasLoaded)
+        {
+            return;
+        }
+
         var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
         userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
         alreadyEmployer = state.User.IsInRole("Employer");
@@ -137,6 +172,8 @@
             isLoadingCompanies = false;
             return;
         }
+
+        hasLoaded = true;
 
         var profile = await AccountService.GetProfileAsync(userId);
         if (profile.Success)
