@@ -482,6 +482,42 @@ public sealed class ApplicationServiceTests
         Assert.Equal(Start.UtcDateTime, history.ChangedAt);
     }
 
+    [Fact]
+    public async Task WithdrawAsync_ScheduledInterview_IsCancelledButCompletedInterviewUnchanged()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var scheduled = new Interview
+        {
+            ApplicationId = applicationId,
+            InterviewDate = Start.UtcDateTime.AddDays(2),
+            Status = InterviewStatus.Scheduled
+        };
+        var completed = new Interview
+        {
+            ApplicationId = applicationId,
+            InterviewDate = Start.UtcDateTime.AddDays(-1),
+            Status = InterviewStatus.Completed
+        };
+        fx.Db.Interviews.AddRange(scheduled, completed);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await NewService(fx, clock).WithdrawAsync(userId, applicationId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var statuses = await fx.Db.Interviews.AsNoTracking()
+            .Where(row => row.ApplicationId == applicationId)
+            .OrderBy(row => row.Id)
+            .Select(row => row.Status)
+            .ToListAsync();
+        Assert.Equal([InterviewStatus.Cancelled, InterviewStatus.Completed], statuses);
+    }
+
     [Theory]
     [InlineData(ApplicationStatus.Offered)]
     [InlineData(ApplicationStatus.Rejected)]

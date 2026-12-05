@@ -296,6 +296,11 @@ public sealed class ApplicationService(
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         application.CurrentStatus = ApplicationStatus.Withdrawn;
+        var scheduledInterviews = await dbContext.Interviews
+            .Where(row => row.ApplicationId == application.Id && row.Status == InterviewStatus.Scheduled)
+            .ToListAsync(cancellationToken);
+        foreach (var interview in scheduledInterviews)
+            interview.Status = InterviewStatus.Cancelled;
         dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
         {
             ApplicationId = application.Id,

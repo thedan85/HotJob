@@ -119,6 +119,10 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         if (options.AdminBroadcastService is not null)
             collection.AddSingleton(options.AdminBroadcastService);
         collection.AddSingleton(TimeProvider.System);
+        collection.AddSingleton<hotjob.Services.Account.IAccountService>(fixture.Service);
+        collection.AddSingleton<hotjob.Services.Company.ICompanyService>(new hotjob.Services.Company.CompanyService(
+            new hotjob.Repositories.Company.CompanyRepository(fixture.Db), fixture.Db, TimeProvider.System,
+            NullLogger<hotjob.Services.Company.CompanyService>.Instance));
         collection.AddScoped<NotificationCircuitState>();
         collection.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
         collection.AddOptions();

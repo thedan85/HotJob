@@ -302,6 +302,16 @@ if (!app.Environment.IsDevelopment())
 app.UseWhen(
     context => !context.Request.Path.StartsWithSegments("/api"),
     branch => branch.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
+// The re-execute branch above does not fire for unmatched Razor routes (empty 404s
+// reach the browser untouched), so route those to the NotFound page explicitly.
+app.UseStatusCodePages(async context =>
+{
+    if (context.HttpContext.Response.StatusCode == StatusCodes.Status404NotFound
+        && !context.HttpContext.Request.Path.StartsWithSegments("/api"))
+    {
+        context.HttpContext.Response.Redirect("/not-found");
+    }
+});
 app.UseHttpsRedirection();
 // ponytail: MapStaticAssets only serves build-time assets; runtime CV uploads need classic static files.
 app.UseStaticFiles();
@@ -314,6 +324,12 @@ app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapControllers();
+// The job board lives at /it-jobs; keep the intuitive URL working.
+app.MapGet("/jobs", context =>
+{
+    context.Response.Redirect($"/it-jobs{context.Request.QueryString.Value}");
+    return Task.CompletedTask;
+});
 if (app.Environment.IsDevelopment())
 {
     app.UseSwagger();

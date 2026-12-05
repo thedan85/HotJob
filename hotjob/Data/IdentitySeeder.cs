@@ -84,11 +84,15 @@ public static class IdentitySeeder
                 }
             }
 
-            var admins = seed.Admins.Count > 0
-                ? seed.Admins
-                : string.IsNullOrWhiteSpace(seed.AdminEmail) || string.IsNullOrWhiteSpace(seed.AdminPassword)
-                    ? []
-                    : [new SeedAdminAccount { Email = seed.AdminEmail, Password = seed.AdminPassword }];
+            // The legacy single-admin settings are honoured alongside the Admins list
+            // (they were previously shadowed whenever the list was non-empty).
+            var admins = seed.Admins.ToList();
+            if (!string.IsNullOrWhiteSpace(seed.AdminEmail) && !string.IsNullOrWhiteSpace(seed.AdminPassword)
+                && !admins.Any(admin => string.Equals(
+                    admin.Email?.Trim(), seed.AdminEmail.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                admins.Add(new SeedAdminAccount { Email = seed.AdminEmail, Password = seed.AdminPassword });
+            }
 
             if (admins.Count == 0)
             {

@@ -61,6 +61,24 @@ public sealed class IdentitySeederTests
     }
 
     [Fact]
+    public async Task SeedAsync_LegacyAdminAlongsideConfiguredAdmins_SeedsBoth()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = ThreeAdmins();
+        seed.AdminEmail = "legacy@example.com";
+        seed.AdminPassword = "Admin123!";
+
+        await IdentitySeeder.SeedAsync(fx.RoleManager, fx.UserManager, fx.Db, seed, NullLogger.Instance);
+
+        var legacy = await fx.UserManager.FindByEmailAsync("legacy@example.com");
+        Assert.NotNull(legacy);
+        Assert.True(await fx.UserManager.IsInRoleAsync(legacy, AppRoles.Admin));
+        var configured = await fx.UserManager.FindByEmailAsync("admin1@example.com");
+        Assert.NotNull(configured);
+        Assert.True(await fx.UserManager.IsInRoleAsync(configured, AppRoles.Admin));
+    }
+
+    [Fact]
     public async Task SeedAsync_EmptyConfig_SeedsRolesButNoUsers()
     {
         await using var fx = await TestFixture.CreateAsync();
