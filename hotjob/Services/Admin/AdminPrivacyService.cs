@@ -172,7 +172,11 @@ public sealed class AdminPrivacyService(
             applicationsWithdrawn = openApplications.Count;
             interviewsCancelled = await dbContext.Interviews
                 .Where(interview => interview.Application.CandidateId == candidateId && interview.Status == InterviewStatus.Scheduled)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(interview => interview.Status, InterviewStatus.Cancelled), cancellationToken);
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(interview => interview.Status, InterviewStatus.Cancelled)
+                    // Same automatic-cancellation rule as every other path: advance
+                    // the revision so a stale employer edit cannot reschedule it.
+                    .SetProperty(interview => interview.Revision, interview => interview.Revision + 1), cancellationToken);
 
             // Employers were told "<name> applied for ..."; keep the notice, drop the name and resume title.
             foreach (var job in appliedJobs.DistinctBy(job => job.JobPostingId))

@@ -2,6 +2,7 @@ using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Application;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace hotjob.Repositories.Employer;
@@ -125,16 +126,120 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
                 a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
                 cancellationToken);
 
-    public Task<Application?> GetOwnedForUpdateAsync(
+    public async Task<Application?> GetOwnedForUpdateAsync(
         int companyProfileId,
         int applicationId,
-        CancellationToken cancellationToken = default) =>
-        db.Applications
+        CancellationToken cancellationToken = default)
+    {
+        // Always read the persisted row, never a stale same-circuit
+        // identity-map copy: a candidate may have withdrawn (or an employer
+        // rejected) here between calls on this scoped context, and callers
+        // guard on CurrentStatus. Only an Unchanged tracked row is detached
+        // (and refreshed). A tracked row with pending changes
+        // (Added/Modified/Deleted) is left exactly as-is — the query below
+        // identity-resolves to it, preserving the caller's pending work
+        // instead of silently discarding it. Pending dependents (Added,
+        // Modified or Deleted histories/interviews on this context) are
+        // snapshotted first and restored if detaching the application
+        // cascade-detaches them, so unrelated pending changes survive.
+        var tracked = db.ChangeTracker.Entries<Application>()
+            .FirstOrDefault(entry => entry.Entity.Id == applicationId);
+        if (tracked is not null && tracked.State == EntityState.Unchanged)
+            DetachPreservingPendingChanges(tracked);
+
+        return await db.Applications
             .Include(a => a.JobPosting)
             .Include(a => a.Candidate)
             .FirstOrDefaultAsync(
                 a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
                 cancellationToken);
+    }
+
+    // Detaching an entity can cascade-detach other tracked entities on this
+    // context (dependents of the detached row). Snapshot every pending
+    // change (Added/Modified/Deleted) except the entity being detached and
+    // restore any that the detach cascade-detached, so unrelated pending
+    // work on a shared scoped context is never silently discarded. The
+    // detached entity itself is excluded: its tracked copy is superseded by
+    // the database-side CAS/lock this repository just executed.
+    private List<(object Entity, EntityState State)> SnapshotPendingChanges(object excludedEntity) =>
+        db.ChangeTracker.Entries()
+            .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && !ReferenceEquals(entry.Entity, excludedEntity))
+            .Select(entry => (entry.Entity, entry.State))
+            .ToList();
+
+    private void RestorePendingChanges(List<(object Entity, EntityState State)> pending)
+    {
+        foreach (var (entity, state) in pending)
+            if (db.Entry(entity).State == EntityState.Detached)
+                db.Entry(entity).State = state;
+    }
+
+    private void DetachPreservingPendingChanges(EntityEntry entry)
+    {
+        var pending = SnapshotPendingChanges(entry.Entity);
+        entry.State = EntityState.Detached;
+        RestorePendingChanges(pending);
+    }
+
+    public async Task<bool> TryLockOwnedApplicationAsync(
+        int companyProfileId,
+        int applicationId,
+        ApplicationStatus expectedStatus,
+        CancellationToken cancellationToken = default)
+    {
+        // The caller must already be inside its transaction: on both providers
+        // the lock taken here is held until that transaction ends, which is
+        // what serializes this call against a concurrent withdrawal/rejection
+        // (both of those CAS the application row before touching interviews,
+        // so whichever side locks first wins and the loser's conditional
+        // write/locking read then evaluates the winner's committed status).
+        if ((db.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            // MySQL: SELECT ... FOR UPDATE is a current read — it waits for an
+            // in-flight status writer to commit, then reads the latest
+            // committed status and holds the row lock to commit. A same-value
+            // conditional UPDATE cannot verify the match here: MySQL reports
+            // rows *changed* (unless CLIENT_FOUND_ROWS), so a matched but
+            // unchanged update can report 0 affected rows.
+            var statuses = await db.Database.SqlQueryRaw<ApplicationStatus>(
+                    "SELECT CurrentStatus FROM Applications WHERE Id = @p0 AND EXISTS (SELECT 1 FROM JobPostings AS j WHERE j.Id = Applications.JobPostingId AND j.CompanyProfileId = @p1) FOR UPDATE",
+                    applicationId, companyProfileId)
+                .ToListAsync(cancellationToken);
+            return statuses.Count == 1 && statuses[0] == expectedStatus;
+        }
+
+        // SQLite: this conditional update is the transaction's first write, so
+        // it takes the database write lock until commit, serializing competing
+        // status writers (they wait on the busy timeout, then evaluate the
+        // winner's committed row). SQLite counts rows matched by an UPDATE
+        // even when the assigned value is unchanged, so the affected count is
+        // authoritative here — unlike MySQL above.
+        var affected = await db.Applications
+            .Where(application => application.Id == applicationId
+                && application.JobPosting.CompanyProfileId == companyProfileId
+                && application.CurrentStatus == expectedStatus)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(application => application.CurrentStatus, expectedStatus),
+                cancellationToken);
+
+        // Detach the tracked copy (as in TryUpdateApplicationStatusAsync) so a
+        // later SaveChanges on this context cannot replay a stale row — but
+        // only when it is Unchanged. A Modified tracked application carries
+        // the caller's pending edits (preserved deliberately by
+        // GetOwnedForUpdateAsync): this lock writes the same status value it
+        // matched, so there is nothing to supersede; detaching would silently
+        // discard those edits. Leaving it tracked lets the caller's save
+        // persist them (the status property itself is unchanged, so nothing
+        // stale can replay).
+        var tracked = db.ChangeTracker.Entries<Application>()
+            .FirstOrDefault(entry => entry.Entity.Id == applicationId);
+        if (tracked is not null && tracked.State == EntityState.Unchanged)
+            DetachPreservingPendingChanges(tracked);
+
+        return affected == 1;
+    }
 
     public Task<bool> IsApplicationOwnedAsync(
         int companyProfileId,
@@ -149,7 +254,7 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             user => user.Id == userId && user.IsActive,
             cancellationToken);
 
-    public async Task<int> TryUpdateApplicationStatusAsync(
+    public async Task<ApplicationStatusCasResult> TryUpdateApplicationStatusAsync(
         int companyProfileId,
         int applicationId,
         ApplicationStatus expectedStatus,
@@ -166,12 +271,62 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
 
         // Detach on a lost CAS too: the next call on this scoped context must
         // read the winning status instead of replaying the stale expected value.
+        ApplicationStatusSync? sync = null;
         var tracked = db.ChangeTracker.Entries<Application>()
             .FirstOrDefault(entry => entry.Entity.Id == applicationId);
-        if (tracked is not null)
-            tracked.State = EntityState.Detached;
+        if (tracked is not null && tracked.State == EntityState.Unchanged)
+        {
+            DetachPreservingPendingChanges(tracked);
+        }
+        else if (tracked is not null && tracked.State == EntityState.Modified)
+        {
+            // The tracked row carries pending edits the CAS did not supersede
+            // (only CurrentStatus was written, by this CAS or the winner).
+            // Keep the row tracked so those edits survive, but sync the status
+            // property to the database value (current + original) so a later
+            // SaveChanges cannot replay the stale expected status over the
+            // CAS result. Capture the pre-sync values first so a caller whose
+            // transaction rolls back can restore this exact tracking state via
+            // RestoreApplicationStatusSyncAsync. If the row no longer exists,
+            // detach as before.
+            var statusProperty = tracked.Property(application => application.CurrentStatus);
+            sync = new ApplicationStatusSync(
+                tracked.Entity,
+                (ApplicationStatus)statusProperty.OriginalValue!,
+                (ApplicationStatus)statusProperty.CurrentValue!);
+            var databaseStatus = await db.Applications.AsNoTracking()
+                .Where(application => application.Id == applicationId)
+                .Select(application => (ApplicationStatus?)application.CurrentStatus)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (databaseStatus is null)
+            {
+                DetachPreservingPendingChanges(tracked);
+                sync = null;
+            }
+            else
+            {
+                statusProperty.OriginalValue = databaseStatus.Value;
+                statusProperty.CurrentValue = databaseStatus.Value;
+            }
+        }
+        // Added/Deleted tracked rows are left exactly as-is (pending
+        // insert/delete preserved); the CAS above only touched persisted rows.
 
-        return affected;
+        return new ApplicationStatusCasResult(affected, sync);
+    }
+
+    public Task RestoreApplicationStatusSyncAsync(
+        ApplicationStatusSync sync,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var entry = db.Entry(sync.TrackedApplication);
+        if (entry.State == EntityState.Detached)
+            return Task.CompletedTask;
+        var statusProperty = entry.Property(application => application.CurrentStatus);
+        statusProperty.OriginalValue = sync.OriginalValue;
+        statusProperty.CurrentValue = sync.CurrentValue;
+        return Task.CompletedTask;
     }
 
     public async Task<IReadOnlyList<Interview>> ListInterviewsAsync(
@@ -199,12 +354,26 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         int interviewId,
         long expectedRevision,
         Interview replacement,
+        bool requireOpenApplication = false,
         CancellationToken cancellationToken = default)
     {
-        var affected = await db.Interviews
+        var query = db.Interviews
             .Where(interview => interview.Id == interviewId
                 && interview.Application.JobPosting.CompanyProfileId == companyProfileId
-                && interview.Revision == expectedRevision)
+                && interview.Revision == expectedRevision);
+        // Write-time application guard for reschedule/complete: evaluated by
+        // the database against the current application row, so a withdrawal or
+        // rejection landing after the caller's read still loses this update
+        // even if the interview revision is unchanged. Plain cancellation
+        // passes requireOpenApplication: false — cancelling is cleanup.
+        if (requireOpenApplication)
+        {
+            query = query.Where(interview => interview.Application.CurrentStatus != ApplicationStatus.Offered
+                && interview.Application.CurrentStatus != ApplicationStatus.Rejected
+                && interview.Application.CurrentStatus != ApplicationStatus.Withdrawn);
+        }
+
+        var affected = await query
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(interview => interview.Round, replacement.Round)
                 .SetProperty(interview => interview.InterviewDate, replacement.InterviewDate)
@@ -220,9 +389,79 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         var tracked = db.ChangeTracker.Entries<Interview>()
             .FirstOrDefault(entry => entry.Entity.Id == interviewId);
         if (tracked is not null)
-            tracked.State = EntityState.Detached;
+            DetachPreservingPendingChanges(tracked);
 
         return affected;
+    }
+
+    public async Task<IReadOnlyList<InterviewCancellationSync>> CancelScheduledInterviewsAsync(
+        int applicationId,
+        CancellationToken cancellationToken = default)
+    {
+        await db.Interviews
+            .Where(interview => interview.ApplicationId == applicationId
+                && interview.Status == InterviewStatus.Scheduled)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(interview => interview.Status, InterviewStatus.Cancelled)
+                .SetProperty(interview => interview.Revision, interview => interview.Revision + 1),
+                cancellationToken);
+
+        // The bulk update bypasses the tracker. For tracked rows whose
+        // database status was Scheduled (original value), sync Status and
+        // Revision to the values the bulk update just wrote (current +
+        // original) so a later SaveChanges cannot replay stale values —
+        // while preserving any other pending edits on those rows. Rows the
+        // bulk update did not touch stay exactly as tracked: Completed/
+        // Cancelled rows, rows whose pending edit moved them to Scheduled
+        // (original status was not Scheduled), and Added rows (not yet in
+        // the database at all). Pre-sync values are captured for caller
+        // rollback restoration (RestoreInterviewCancellationSyncsAsync).
+        var tracked = db.ChangeTracker.Entries<Interview>()
+            .Where(entry => entry.Entity.ApplicationId == applicationId
+                && entry.State is EntityState.Unchanged or EntityState.Modified
+                && Equals(entry.Property(interview => interview.Status).OriginalValue, InterviewStatus.Scheduled))
+            .ToArray();
+        var syncs = new List<InterviewCancellationSync>();
+        foreach (var entry in tracked)
+        {
+            var statusProperty = entry.Property(interview => interview.Status);
+            var revisionProperty = entry.Property(interview => interview.Revision);
+            // Capture pre-sync values for caller rollback restoration.
+            syncs.Add(new InterviewCancellationSync(
+                entry.Entity,
+                (InterviewStatus)statusProperty.OriginalValue!,
+                (InterviewStatus)statusProperty.CurrentValue!,
+                (long)revisionProperty.OriginalValue!,
+                (long)revisionProperty.CurrentValue!));
+            var cancelledRevision = (long)revisionProperty.OriginalValue! + 1;
+            statusProperty.OriginalValue = InterviewStatus.Cancelled;
+            statusProperty.CurrentValue = InterviewStatus.Cancelled;
+            revisionProperty.OriginalValue = cancelledRevision;
+            revisionProperty.CurrentValue = cancelledRevision;
+        }
+
+        return syncs;
+    }
+
+    public Task RestoreInterviewCancellationSyncsAsync(
+        IReadOnlyList<InterviewCancellationSync> syncs,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var sync in syncs)
+        {
+            var entry = db.Entry(sync.TrackedInterview);
+            if (entry.State == EntityState.Detached)
+                continue;
+            var statusProperty = entry.Property(interview => interview.Status);
+            var revisionProperty = entry.Property(interview => interview.Revision);
+            statusProperty.OriginalValue = sync.OriginalStatus;
+            statusProperty.CurrentValue = sync.CurrentStatus;
+            revisionProperty.OriginalValue = sync.OriginalRevision;
+            revisionProperty.CurrentValue = sync.CurrentRevision;
+        }
+
+        return Task.CompletedTask;
     }
 
     public void AddHistory(ApplicationStatusHistory history) => db.ApplicationStatusHistories.Add(history);

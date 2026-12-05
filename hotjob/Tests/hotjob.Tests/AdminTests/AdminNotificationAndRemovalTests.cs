@@ -326,11 +326,12 @@ public sealed class AdminNotificationAndRemovalTests
 
         Assert.True((await fx.CreateJobAdminService().RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.")).Success);
 
-        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(i => i.Id, i => i.Status);
-        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduled.Id]);
-        Assert.Equal(InterviewStatus.Completed, interviews[completed.Id]);
+        var interviews = await fx.Db.Interviews.AsNoTracking()
+            .ToDictionaryAsync(i => i.Id, i => (i.Status, i.Revision));
+        Assert.Equal((InterviewStatus.Cancelled, 1L), interviews[scheduled.Id]);
+        Assert.Equal((InterviewStatus.Completed, 0L), interviews[completed.Id]);
         // An offer stands, and so does its interview.
-        Assert.Equal(InterviewStatus.Scheduled, interviews[offeredInterview.Id]);
+        Assert.Equal((InterviewStatus.Scheduled, 0L), interviews[offeredInterview.Id]);
 
         var interviewingUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Interviewing.CandidateId).Select(c => c.UserId).SingleAsync();
         var notice = await fx.Db.Notifications.AsNoTracking().SingleAsync(n => n.UserId == interviewingUserId);
@@ -346,7 +347,9 @@ public sealed class AdminNotificationAndRemovalTests
 
         Assert.True((await CreateJobService(fx).DeleteOrCloseAsync(seed.Owner.UserId, seed.Job.Id)).Success);
 
-        Assert.Equal(InterviewStatus.Cancelled, (await fx.Db.Interviews.AsNoTracking().SingleAsync(i => i.Id == scheduled.Id)).Status);
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync(i => i.Id == scheduled.Id);
+        Assert.Equal(InterviewStatus.Cancelled, stored.Status);
+        Assert.Equal(1L, stored.Revision);
     }
 
     [Fact]

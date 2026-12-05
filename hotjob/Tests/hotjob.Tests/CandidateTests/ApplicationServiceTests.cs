@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using hotjob.Data;
 using hotjob.Models.Application;
@@ -9,6 +10,8 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
@@ -179,6 +182,33 @@ public sealed class ApplicationServiceTests
         fx.Db.Applications.Add(application);
         await fx.Db.SaveChangesAsync();
         return application.Id;
+    }
+
+    private static async Task<int> SeedInterviewAsync(
+        TestFixture fx,
+        int applicationId,
+        InterviewStatus status,
+        long revision = 0,
+        int round = 1)
+    {
+        var interview = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = round,
+            InterviewDate = Start.UtcDateTime.AddDays(1),
+            InterviewType = InterviewType.Online,
+            Status = status,
+            Revision = revision
+        };
+        fx.Db.Interviews.Add(interview);
+        await fx.Db.SaveChangesAsync();
+        return interview.Id;
+    }
+
+    private static void DetachAll(TestFixture fx)
+    {
+        foreach (var entry in fx.Db.ChangeTracker.Entries().ToArray())
+            entry.State = EntityState.Detached;
     }
 
     [Fact]
@@ -482,6 +512,135 @@ public sealed class ApplicationServiceTests
         Assert.Equal(Start.UtcDateTime, history.ChangedAt);
     }
 
+    [Fact]
+    public async Task WithdrawAsync_CancelsOnlyScheduledInterviewsAndBumpsTheirRevisions()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled, revision: 0);
+        var scheduledLaterId = await SeedInterviewAsync(
+            fx, applicationId, InterviewStatus.Scheduled, revision: 5, round: 2);
+        var completedId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Completed, revision: 3);
+        var cancelledId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Cancelled, revision: 2);
+
+        var otherJob = await SeedJobAsync(fx);
+        var otherApplicationId = await SeedApplicationAsync(
+            fx, otherJob.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var otherScheduledId = await SeedInterviewAsync(
+            fx, otherApplicationId, InterviewStatus.Scheduled, revision: 0);
+
+        var result = await NewService(fx, clock).WithdrawAsync(userId, applicationId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId);
+        Assert.Equal(ApplicationStatus.Withdrawn, stored.CurrentStatus);
+        var history = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .SingleAsync(entry => entry.ApplicationId == applicationId);
+        Assert.Equal(ApplicationStatus.Withdrawn, history.Status);
+
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledId].Status);
+        Assert.Equal(1L, interviews[scheduledId].Revision);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledLaterId].Status);
+        Assert.Equal(6L, interviews[scheduledLaterId].Revision);
+        Assert.Equal(InterviewStatus.Completed, interviews[completedId].Status);
+        Assert.Equal(3L, interviews[completedId].Revision);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[cancelledId].Status);
+        Assert.Equal(2L, interviews[cancelledId].Revision);
+        Assert.Equal(InterviewStatus.Scheduled, interviews[otherScheduledId].Status);
+        Assert.Equal(0L, interviews[otherScheduledId].Revision);
+    }
+
+    [Fact]
+    public async Task WithdrawAsync_FailedSave_RollsBackStatusHistoryAndInterviewCancellation()
+    {
+        var connectionString =
+            $"Data Source=withdraw-atomic-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var fail = new FailFirstWithdrawSaveInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var interviewId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled, revision: 0);
+        DetachAll(fx);
+        var service = NewService(fx, clock);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.WithdrawAsync(userId, applicationId));
+
+        var stored = await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId);
+        Assert.Equal(ApplicationStatus.Interviewing, stored.CurrentStatus);
+        var interview = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId);
+        Assert.Equal(InterviewStatus.Scheduled, interview.Status);
+        Assert.Equal(0L, interview.Revision);
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+
+        var retry = await service.WithdrawAsync(userId, applicationId);
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        interview = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId);
+        Assert.Equal(InterviewStatus.Cancelled, interview.Status);
+        Assert.Equal(1L, interview.Revision);
+        Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task WithdrawAsync_ExternalRejectionLandingFirst_ConflictsAndWritesNothing()
+    {
+        var connectionString =
+            $"Data Source=withdraw-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var interviewId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled, revision: 0);
+        DetachAll(fx);
+
+        // An employer rejection lands after the withdrawal's selection but
+        // before its compare-and-swap write.
+        var race = new RejectApplicationInterceptor(connectionString) { ApplicationId = applicationId };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var service = NewService(racingFx, clock);
+        race.Arm();
+
+        var result = await service.WithdrawAsync(userId, applicationId);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("changed from Interviewing", string.Join(" ", result.Errors));
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Equal(ApplicationStatus.Rejected,
+            (await racingFx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        var interview = await racingFx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId);
+        Assert.Equal(InterviewStatus.Scheduled, interview.Status);
+        Assert.Equal(0L, interview.Revision);
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+
+        // Same-context retry reads the winning status and conflicts up front.
+        var retry = await service.WithdrawAsync(userId, applicationId);
+        Assert.False(retry.Success);
+        Assert.Equal(ServiceErrorType.Conflict, retry.ErrorType);
+        Assert.Contains("can no longer be withdrawn", string.Join(" ", retry.Errors));
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+    }
+
     [Theory]
     [InlineData(ApplicationStatus.Offered)]
     [InlineData(ApplicationStatus.Rejected)]
@@ -541,5 +700,63 @@ public sealed class ApplicationServiceTests
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    /// <summary>Rejects the application (status only) once, at transaction start.</summary>
+    private sealed class RejectApplicationInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int ApplicationId { get; init; }
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Applications
+                    .Where(application => application.Id == ApplicationId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(application => application.CurrentStatus, ApplicationStatus.Rejected),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Fails once, on the first armed save that carries a Withdrawn history row.</summary>
+    private sealed class FailFirstWithdrawSaveInterceptor : SaveChangesInterceptor
+    {
+        private int armed;
+
+        public void Arm() => Volatile.Write(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) == 1
+                && eventData.Context!.ChangeTracker.Entries<ApplicationStatusHistory>()
+                    .Any(entry => entry.State == EntityState.Added
+                        && entry.Entity.Status == ApplicationStatus.Withdrawn))
+            {
+                Interlocked.Exchange(ref armed, 0);
+                throw new DbUpdateException("Withdraw save failed.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 }

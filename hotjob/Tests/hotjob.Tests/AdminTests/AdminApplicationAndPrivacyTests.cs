@@ -196,7 +196,9 @@ public sealed class AdminApplicationAndPrivacyTests
             .FirstAsync();
         Assert.Equal((ApplicationStatus.Withdrawn, ApplicationHistoryNotes.CandidateDataErased, adminId), (latest.Status, latest.Notes, latest.ChangedByUserId));
         Assert.Equal(2, await fx.Db.ApplicationStatusHistories.CountAsync(h => h.ApplicationId == application.Id));
-        Assert.Equal(InterviewStatus.Cancelled, (await fx.Db.Interviews.AsNoTracking().SingleAsync()).Status);
+        var erasedInterview = await fx.Db.Interviews.AsNoTracking().SingleAsync();
+        Assert.Equal(InterviewStatus.Cancelled, erasedInterview.Status);
+        Assert.Equal(1L, erasedInterview.Revision);
 
         Assert.False(await fx.Db.SavedJobs.AnyAsync());
         Assert.False(await fx.Db.Notifications.AnyAsync(n => n.UserId == seed.Candidate.UserId));

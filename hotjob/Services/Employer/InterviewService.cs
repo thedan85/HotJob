@@ -38,20 +38,40 @@ public sealed class InterviewService(
         string? recipient = null;
         string? notificationTitle = null;
         var committed = false;
+        ApplicationStatusSync? statusSync = null;
+
+        // Read before the transaction (as in ApplicantService), then lock the
+        // application row as the transaction's first statement: a withdrawal
+        // or rejection committing between this read and the lock makes the
+        // lock fail below, and a withdrawal/rejection starting after the lock
+        // waits for this transaction, then runs after the interview exists
+        // (both of those paths CAS the application row before touching
+        // interviews, so they then see and cancel the new row). The status
+        // itself is never changed by the lock step.
+        var app = await repo.GetOwnedForUpdateAsync(
+            employerResult.Data!.CompanyProfileId, applicationId, cancellationToken);
+        if (app is null)
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.NotFound, "Application not found.");
+        if (app.CurrentStatus is ApplicationStatus.Offered or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
+            return ServiceResult<InterviewResponse>.Fail(
+                ServiceErrorType.Conflict, $"Cannot schedule an interview for an application with status {app.CurrentStatus}.");
+
+        var candidateUserId = app.Candidate.UserId;
+        var jobTitle = app.JobPosting.Title;
+        var expectedStatus = app.CurrentStatus;
 
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
         {
-            var app = await repo.GetOwnedForUpdateAsync(
-                employerResult.Data!.CompanyProfileId, applicationId, cancellationToken);
-            if (app is null)
-                return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.NotFound, "Application not found.");
-            if (app.CurrentStatus is ApplicationStatus.Offered or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
+            var locked = await repo.TryLockOwnedApplicationAsync(
+                employerResult.Data!.CompanyProfileId, applicationId, expectedStatus, cancellationToken);
+            if (!locked)
+            {
+                await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<InterviewResponse>.Fail(
-                    ServiceErrorType.Conflict, $"Cannot schedule an interview for an application with status {app.CurrentStatus}.");
-
-            var candidateUserId = app.Candidate.UserId;
-            var jobTitle = app.JobPosting.Title;
+                    ServiceErrorType.Conflict,
+                    $"Application changed from {expectedStatus} before the interview was scheduled.");
+            }
 
             // ponytail: auto-advance only Shortlisted→Interviewing; other states schedule without status change.
             if (app.CurrentStatus == ApplicationStatus.Shortlisted)
@@ -59,13 +79,19 @@ public sealed class InterviewService(
                 var advanced = await repo.TryUpdateApplicationStatusAsync(
                     employerResult.Data!.CompanyProfileId, applicationId,
                     ApplicationStatus.Shortlisted, ApplicationStatus.Interviewing, cancellationToken);
-                if (advanced == 0)
+                if (advanced.Affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return ServiceResult<InterviewResponse>.Fail(
                         ServiceErrorType.Conflict,
                         $"Application changed from {ApplicationStatus.Shortlisted} before the interview was scheduled.");
                 }
+
+                // CAS succeeded: keep its tracked-status sync for rollback
+                // restoration in the finally below (a later failure must not
+                // leave the tracked application looking Interviewing while
+                // the database rolled back to Shortlisted).
+                statusSync = advanced.Sync;
 
                 addedHistory = new ApplicationStatusHistory
                 {
@@ -123,6 +149,9 @@ public sealed class InterviewService(
         {
             // Conflict, save/commit failure and cancellation all land here.
             // Only this call's instances are detached; unrelated tracked work is untouched.
+            // A successful Shortlisted CAS sync is also rolled back in the
+            // tracker so a same-context retry does not see a phantom
+            // Interviewing status while the database is still Shortlisted.
             if (!committed)
             {
                 if (addedInterview is not null)
@@ -131,6 +160,8 @@ public sealed class InterviewService(
                     repo.DetachHistory(addedHistory);
                 if (addedNotification is not null)
                     repo.DetachNotification(addedNotification);
+                if (statusSync is not null)
+                    await repo.RestoreApplicationStatusSyncAsync(statusSync, CancellationToken.None);
             }
         }
 
@@ -183,6 +214,16 @@ public sealed class InterviewService(
         if (interview is null)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.NotFound, "Interview not found.");
 
+        // Same terminal guard as CreateAsync: a withdrawn/rejected (or offered)
+        // application must not have its interviews rescheduled or completed,
+        // even when an orphaned Scheduled row predates the status change.
+        // CancelAsync stays available: cancelling is cleanup, not a reschedule.
+        if (interview.Application.CurrentStatus is ApplicationStatus.Offered
+            or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
+            return ServiceResult<InterviewResponse>.Fail(
+                ServiceErrorType.Conflict,
+                $"Cannot update an interview for an application with status {interview.Application.CurrentStatus}.");
+
         var replacement = Snapshot(interview);
         if (request.Round.HasValue)
             replacement.Round = request.Round.Value;
@@ -200,7 +241,9 @@ public sealed class InterviewService(
         if (SameVisibleValues(interview, replacement))
             return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
-        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, cancellationToken);
+        // Reschedule/complete/edit: the guarded write also requires the
+        // application to still be open in the database at write time.
+        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, requireOpenApplication: true, cancellationToken);
     }
 
     public async Task<ServiceResult<InterviewResponse>> CancelAsync(
@@ -222,7 +265,9 @@ public sealed class InterviewService(
         if (SameVisibleValues(interview, replacement))
             return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
-        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, cancellationToken);
+        // Cancellation is cleanup, not a reschedule: it stays available even
+        // for a Scheduled row orphaned on a terminal application.
+        return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, requireOpenApplication: false, cancellationToken);
     }
 
     /// <summary>One guarded write, history-free notification and post-commit push.</summary>
@@ -230,6 +275,7 @@ public sealed class InterviewService(
         int companyProfileId,
         Interview current,
         Interview replacement,
+        bool requireOpenApplication,
         CancellationToken cancellationToken)
     {
         var candidateUserId = current.Application.Candidate.UserId;
@@ -248,7 +294,7 @@ public sealed class InterviewService(
         try
         {
             var affected = await repo.TryUpdateInterviewAsync(
-                companyProfileId, current.Id, current.Revision, replacement, cancellationToken);
+                companyProfileId, current.Id, current.Revision, replacement, requireOpenApplication, cancellationToken);
             if (affected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);

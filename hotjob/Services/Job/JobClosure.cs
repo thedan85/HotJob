@@ -44,6 +44,9 @@ internal static class JobClosure
         foreach (var interview in scheduled)
         {
             interview.Status = InterviewStatus.Cancelled;
+            // Automatic cancellation advances the revision so an employer edit
+            // begun at the pre-removal revision loses its guarded update.
+            interview.Revision++;
         }
 
         var withCancelledInterview = scheduled.Select(interview => interview.ApplicationId).ToHashSet();

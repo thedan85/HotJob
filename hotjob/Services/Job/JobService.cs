@@ -11,6 +11,7 @@ using hotjob.Services.Common;
 using hotjob.Services.JobAlerts;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Logging;
 
 namespace hotjob.Services.Job;
@@ -287,6 +288,15 @@ public sealed class JobService(
         var notifiedUserIds = new List<string>();
         var addedHistories = new List<ApplicationStatusHistory>();
         var addedNotifications = new List<Notification>();
+        var cancelledInterviews = new List<Interview>();
+        // Rollback restorations for Modified tracked rows whose status
+        // property was synced to a successful CAS result: if this close
+        // later rolls back, the database returns to the pre-CAS value, so the
+        // tracked entries must be restored to their exact pre-sync state
+        // (other pending edits preserved). Lost-CAS syncs (to a winner's
+        // committed value) are never captured — a rollback here cannot undo
+        // the winner, so those tracked values are already correct.
+        var statusRestores = new List<Action>();
         var committed = false;
 
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -300,16 +310,58 @@ public sealed class JobService(
                     setters => setters.SetProperty(posting => posting.Status, JobStatus.Closed),
                     cancellationToken);
             // Detach on a lost CAS too: a retry must re-read the winning status.
-            // Snapshot unrelated Added rows first: detaching the job (loaded with its
-            // applications) cascade-detaches Added dependents of those applications.
-            var addedBeforeJobDetach = dbContext.ChangeTracker.Entries()
-                .Where(entry => entry.State == EntityState.Added)
-                .Select(entry => entry.Entity)
-                .ToList();
-            dbContext.Entry(job).State = EntityState.Detached;
-            foreach (var addedEntity in addedBeforeJobDetach)
-                if (dbContext.Entry(addedEntity).State == EntityState.Detached)
-                    dbContext.Entry(addedEntity).State = EntityState.Added;
+            // Snapshot unrelated pending rows first: detaching the job (loaded
+            // with its applications) can cascade-detach pending dependents of
+            // those applications, which must survive untouched. A Modified
+            // tracked job keeps its pending edits instead: only its Status
+            // property is synced to the database value (the CAS result or a
+            // re-read winner value), so nothing stale can replay.
+            var jobEntry = dbContext.Entry(job);
+            if (jobEntry.State == EntityState.Unchanged)
+            {
+                var pendingBeforeJobDetach = dbContext.ChangeTracker.Entries()
+                    .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                        && !ReferenceEquals(entry.Entity, job))
+                    .Select(entry => (entry.Entity, entry.State))
+                    .ToList();
+                jobEntry.State = EntityState.Detached;
+                foreach (var (entity, state) in pendingBeforeJobDetach)
+                    if (dbContext.Entry(entity).State == EntityState.Detached)
+                        dbContext.Entry(entity).State = state;
+            }
+            else if (jobEntry.State == EntityState.Modified)
+            {
+                var databaseJobStatus = jobAffected == 1
+                    ? JobStatus.Closed
+                    : await dbContext.JobPostings.AsNoTracking()
+                        .Where(posting => posting.Id == id)
+                        .Select(posting => (JobStatus?)posting.Status)
+                        .FirstOrDefaultAsync(cancellationToken);
+                if (databaseJobStatus is null)
+                {
+                    jobEntry.State = EntityState.Detached;
+                }
+                else
+                {
+                    var statusProperty = jobEntry.Property(posting => posting.Status);
+                    if (jobAffected == 1)
+                    {
+                        var capturedOriginal = (JobStatus)statusProperty.OriginalValue!;
+                        var capturedCurrent = (JobStatus)statusProperty.CurrentValue!;
+                        statusRestores.Add(() =>
+                        {
+                            if (jobEntry.State == EntityState.Detached)
+                                return;
+                            var capturedProperty = jobEntry.Property(posting => posting.Status);
+                            capturedProperty.OriginalValue = capturedOriginal;
+                            capturedProperty.CurrentValue = capturedCurrent;
+                        });
+                    }
+
+                    statusProperty.OriginalValue = databaseJobStatus.Value;
+                    statusProperty.CurrentValue = databaseJobStatus.Value;
+                }
+            }
             if (jobAffected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -325,7 +377,7 @@ public sealed class JobService(
                     .ExecuteUpdateAsync(
                         setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Rejected),
                         cancellationToken);
-                DetachTrackedApplication(application.Id);
+                await DetachTrackedApplication(application.Id, affected == 1);
                 if (affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
@@ -337,7 +389,13 @@ public sealed class JobService(
                         && interview.Status == InterviewStatus.Scheduled)
                     .ToListAsync(cancellationToken);
                 foreach (var interview in scheduledInterviews)
+                {
                     interview.Status = InterviewStatus.Cancelled;
+                    // Automatic cancellation advances the revision so an employer
+                    // edit begun at the pre-close revision loses its guarded update.
+                    interview.Revision++;
+                    cancelledInterviews.Add(interview);
+                }
 
                 var history = new ApplicationStatusHistory
                 {
@@ -401,42 +459,96 @@ public sealed class JobService(
         static ServiceResult<JobDeleteResponse> ConflictClose(string what) =>
             ServiceResult<JobDeleteResponse>.Fail(ServiceErrorType.Conflict, $"{what} changed during close.");
 
-        void DetachTrackedApplication(int applicationId)
+        async Task DetachTrackedApplication(int applicationId, bool casSucceeded)
         {
-            var addedHistoryEntities = dbContext.ChangeTracker.Entries<ApplicationStatusHistory>()
-                .Where(entry => entry.State == EntityState.Added)
-                .Select(entry => entry.Entity)
-                .ToList();
-            var addedNotificationEntities = dbContext.ChangeTracker.Entries<Notification>()
-                .Where(entry => entry.State == EntityState.Added)
-                .Select(entry => entry.Entity)
-                .ToList();
-
             var tracked = dbContext.ChangeTracker.Entries<Application>()
                 .FirstOrDefault(entry => entry.Entity.Id == applicationId);
             if (tracked is null)
                 return;
 
+            if (tracked.State == EntityState.Modified)
+            {
+                // Keep the tracked row (and its pending non-status edits);
+                // sync only CurrentStatus to the database value (this CAS's
+                // Rejected, or a winner's status re-read here) so a later
+                // SaveChanges cannot replay the stale expected status.
+                var databaseStatus = await dbContext.Applications.AsNoTracking()
+                    .Where(row => row.Id == applicationId)
+                    .Select(row => (ApplicationStatus?)row.CurrentStatus)
+                    .FirstOrDefaultAsync(cancellationToken);
+                if (databaseStatus is null)
+                {
+                    tracked.State = EntityState.Detached;
+                    return;
+                }
+
+                var statusProperty = tracked.Property(application => application.CurrentStatus);
+                if (casSucceeded)
+                {
+                    var capturedOriginal = (ApplicationStatus)statusProperty.OriginalValue!;
+                    var capturedCurrent = (ApplicationStatus)statusProperty.CurrentValue!;
+                    statusRestores.Add(() =>
+                    {
+                        if (tracked.State == EntityState.Detached)
+                            return;
+                        var capturedProperty = tracked.Property(application => application.CurrentStatus);
+                        capturedProperty.OriginalValue = capturedOriginal;
+                        capturedProperty.CurrentValue = capturedCurrent;
+                    });
+                }
+
+                statusProperty.OriginalValue = databaseStatus.Value;
+                statusProperty.CurrentValue = databaseStatus.Value;
+                return;
+            }
+
+            if (tracked.State != EntityState.Unchanged)
+                return;
+
+            // Detaching a principal can cascade-detach pending dependents in
+            // this shared context. Snapshot them first (excluding the
+            // application itself) and put back any that the detach drops;
+            // never silently discard unrelated pending work.
+            var pendingBeforeDetach = dbContext.ChangeTracker.Entries()
+                .Where(entry => entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                    && !ReferenceEquals(entry.Entity, tracked.Entity))
+                .Select(entry => (entry.Entity, entry.State))
+                .ToList();
+
             tracked.State = EntityState.Detached;
 
-            // Detaching a principal can cascade-detach Added dependents in this
-            // shared context. Put those exact instances back; never drop them.
-            foreach (var history in addedHistoryEntities)
-                if (dbContext.Entry(history).State == EntityState.Detached)
-                    dbContext.ApplicationStatusHistories.Add(history);
-            foreach (var notification in addedNotificationEntities)
-                if (dbContext.Entry(notification).State == EntityState.Detached)
-                    dbContext.Notifications.Add(notification);
+            foreach (var (entity, state) in pendingBeforeDetach)
+                if (dbContext.Entry(entity).State == EntityState.Detached)
+                    dbContext.Entry(entity).State = state;
         }
 
-        // Detach only this call's instances; unrelated Added rows in the shared
-        // scoped context must survive a failed close.
+        // Detach only this call's Added instances; unrelated pending rows in
+        // the shared scoped context must survive a failed close. For the
+        // interviews this call cancelled, revert only this call's
+        // Status/Revision edits (their in-memory Cancelled/Revision++ was
+        // rolled back, so a retry re-reads the persisted Scheduled rows via
+        // the identity map) while preserving any other pending edits on them.
         void DetachPendingWrites()
         {
+            // Roll back the tracked status syncs of successful CASs (the
+            // database rolled back to the pre-CAS values); pending edits on
+            // those rows beyond the status property are preserved.
+            foreach (var restore in statusRestores)
+                restore();
             foreach (var history in addedHistories)
                 dbContext.Entry(history).State = EntityState.Detached;
             foreach (var notification in addedNotifications)
                 dbContext.Entry(notification).State = EntityState.Detached;
+            foreach (var interview in cancelledInterviews)
+            {
+                var interviewEntry = dbContext.Entry(interview);
+                if (interviewEntry.State == EntityState.Detached)
+                    continue;
+                interviewEntry.Property(row => row.Status).CurrentValue =
+                    interviewEntry.Property(row => row.Status).OriginalValue;
+                interviewEntry.Property(row => row.Revision).CurrentValue =
+                    interviewEntry.Property(row => row.Revision).OriginalValue;
+            }
         }
     }
 

@@ -601,6 +601,59 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
+    public async Task UpdateAfterExternalWithdrawalStatusOnly_ConflictsWithoutChanges_ButCancelStillCleansUp()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) =
+            await SeedAsync(connectionString: connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
+        await fx.Db.SaveChangesAsync();
+        push.UserIds.Clear();
+        Detach(fx);
+
+        // A withdrawal lands after this caller's read but before its guarded
+        // write, changing only the application status (interview revision
+        // deliberately untouched, as a raw external writer would leave it).
+        var race = new WithdrawApplicationInterceptor(connectionString) { ApplicationId = applicationId };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var service = Interviews(racingFx, clock, push);
+        race.Arm();
+
+        var rescheduled = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Round = 9 });
+        var completed = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Status = InterviewStatus.Completed });
+
+        Assert.Equal(ServiceErrorType.Conflict, rescheduled.ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, completed.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        var stored = await racingFx.Db.Interviews.AsNoTracking().SingleAsync();
+        Assert.Equal(InterviewStatus.Scheduled, stored.Status);
+        Assert.Equal(0L, stored.Revision);
+        Assert.Equal(4, stored.Round);
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // Plain cancellation is cleanup, not a reschedule: still available.
+        var cancelled = await service.CancelAsync(owner, interviewId);
+
+        Assert.True(cancelled.Success, string.Join("; ", cancelled.Errors));
+        Assert.Equal(InterviewStatus.Cancelled, cancelled.Data!.Status);
+        Assert.Equal(1L, await RevisionOf(racingFx, interviewId));
+        var note = Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(NotificationKinds.InterviewCancelled, note.Kind);
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Single(push.UserIds);
+        await fx.DisposeAsync();
+        await racingFx.DisposeAsync();
+    }
+
+    [Fact]
     public async Task FailedInterviewSave_DetachesOnlyItsOwnAddedEntities()
     {
         var connectionString = NamedConnection();
@@ -772,6 +825,39 @@ public sealed class InterviewNotificationTests
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(interview => interview.Round, Round)
                         .SetProperty(interview => interview.Revision, interview => interview.Revision + 1),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Withdraws the application (status only) once, at transaction start.</summary>
+    private sealed class WithdrawApplicationInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int ApplicationId { get; init; }
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Applications
+                    .Where(application => application.Id == ApplicationId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(application => application.CurrentStatus, ApplicationStatus.Withdrawn),
                         cancellationToken);
             }
 

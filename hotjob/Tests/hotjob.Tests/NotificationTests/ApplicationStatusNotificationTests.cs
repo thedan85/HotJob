@@ -135,6 +135,26 @@ public sealed class ApplicationStatusNotificationTests
             entry.State = EntityState.Detached;
     }
 
+    private static async Task<int> SeedInterviewAsync(
+        TestFixture fx,
+        int applicationId,
+        InterviewStatus status,
+        long revision)
+    {
+        var interview = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 1,
+            InterviewDate = Clock.UtcDateTime.AddDays(1),
+            InterviewType = InterviewType.Online,
+            Status = status,
+            Revision = revision
+        };
+        fx.Db.Interviews.Add(interview);
+        await fx.Db.SaveChangesAsync();
+        return interview.Id;
+    }
+
     [Theory]
     [InlineData(ApplicationStatus.Pending, ApplicationStatus.Viewed)]
     [InlineData(ApplicationStatus.Viewed, ApplicationStatus.Shortlisted)]
@@ -234,10 +254,10 @@ public sealed class ApplicationStatusNotificationTests
 
         // The losing predicate never matches: another writer already moved the row.
         var repo = new ApplicantRepository(fx.Db);
-        Assert.Equal(0, await repo.TryUpdateApplicationStatusAsync(
-            company.Id, staleId, ApplicationStatus.Interviewing, ApplicationStatus.Viewed));
-        Assert.Equal(0, await repo.TryUpdateApplicationStatusAsync(
-            company.Id + 1, staleId, ApplicationStatus.Pending, ApplicationStatus.Viewed));
+        Assert.Equal(0, (await repo.TryUpdateApplicationStatusAsync(
+            company.Id, staleId, ApplicationStatus.Interviewing, ApplicationStatus.Viewed)).Affected);
+        Assert.Equal(0, (await repo.TryUpdateApplicationStatusAsync(
+            company.Id + 1, staleId, ApplicationStatus.Pending, ApplicationStatus.Viewed)).Affected);
         Assert.Equal(ApplicationStatus.Pending,
             await fx.Db.Applications.AsNoTracking()
                 .Where(application => application.Id == staleId)
@@ -349,6 +369,31 @@ public sealed class ApplicationStatusNotificationTests
         Assert.DoesNotContain(offeredUser, push.UserIds);
         Assert.DoesNotContain(rejectedUser, push.UserIds);
         Assert.DoesNotContain(withdrawnUser, push.UserIds);
+    }
+
+    [Fact]
+    public async Task CloseJob_CancelsScheduledInterviewsOfRejectedApplicationsAndPreservesCompleted()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx, "Interviewing");
+        var appId = await SeedApplicationAsync(fx, job.Id,
+            await SeedResumeAsync(fx, candidateId), candidateId, ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled, revision: 4);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 2);
+        Detach(fx);
+
+        var closed = await Jobs(fx, new FakeTimeProvider(Clock)).DeleteOrCloseAsync(owner, job.Id);
+
+        Assert.True(closed.Success, string.Join("; ", closed.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(fx, appId));
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledId].Status);
+        Assert.Equal(5L, interviews[scheduledId].Revision);
+        Assert.Equal(InterviewStatus.Completed, interviews[completedId].Status);
+        Assert.Equal(2L, interviews[completedId].Revision);
     }
 
     private static async Task<ApplicationStatus> StatusOf(TestFixture fx, int applicationId) =>
@@ -578,6 +623,144 @@ public sealed class ApplicationStatusNotificationTests
         Assert.True(retry.Success, string.Join("; ", retry.Errors));
         Assert.Equal(ApplicationStatus.Viewed, retry.Data!.CurrentStatus);
         Assert.Single(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        var note = Assert.Single(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
+        Assert.Single(push.UserIds);
+    }
+
+    [Fact]
+    public async Task RejectApplication_FailedSave_RollsBackStatusHistoryAndInterviewCancellation()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id,
+            await SeedResumeAsync(fx, candidateId), candidateId, ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled, revision: 4);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 2);
+        Detach(fx);
+
+        var fail = new FailFirstStatusInsertInterceptor();
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        var service = Applicants(failingFx, new FakeTimeProvider(Clock), push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Rejected, Notes = "Not a fit" }));
+
+        // The whole rejection rolled back: status, interview, history, notification.
+        Assert.Equal(ApplicationStatus.Interviewing, await StatusOf(failingFx, appId));
+        var rolledBack = await failingFx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal((InterviewStatus.Scheduled, 4L), (rolledBack[scheduledId].Status, rolledBack[scheduledId].Revision));
+        Assert.Equal((InterviewStatus.Completed, 2L), (rolledBack[completedId].Status, rolledBack[completedId].Revision));
+        Assert.Empty(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // Same-context retry re-reads the persisted rows and applies all of it once.
+        var retry = await service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Rejected, Notes = "Not a fit" });
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, await StatusOf(failingFx, appId));
+        var applied = await failingFx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal((InterviewStatus.Cancelled, 5L), (applied[scheduledId].Status, applied[scheduledId].Revision));
+        Assert.Equal((InterviewStatus.Completed, 2L), (applied[completedId].Status, applied[completedId].Revision));
+        var history = Assert.Single(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Rejected, history.Status);
+        var note = Assert.Single(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
+        Assert.Single(push.UserIds);
+    }
+
+    [Fact]
+    public async Task RejectApplication_FailedSave_RestoresTrackedModifiedApplicationAndInterview()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id,
+            await SeedResumeAsync(fx, candidateId), candidateId, ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled, revision: 4);
+        Detach(fx);
+
+        var fail = new FailFirstStatusInsertInterceptor();
+        await using var failingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(fail)),
+            connectionString);
+
+        // Pending (unsaved) edits on this same context/kernel: the rejection's
+        // CAS + interview-cancellation syncs must roll the tracker back to
+        // exactly these values when the save fails, pending edits preserved.
+        var trackedApp = await failingFx.Db.Applications.SingleAsync(application => application.Id == appId);
+        trackedApp.CoverLetter = "pending cover letter";
+        Assert.Equal(EntityState.Modified, failingFx.Db.Entry(trackedApp).State);
+        var trackedInterview = await failingFx.Db.Interviews.SingleAsync(interview => interview.Id == scheduledId);
+        trackedInterview.Notes = "pending note";
+        Assert.Equal(EntityState.Modified, failingFx.Db.Entry(trackedInterview).State);
+
+        var push = new RecordingBroadcaster();
+        var service = Applicants(failingFx, new FakeTimeProvider(Clock), push);
+        fail.Arm();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Rejected, Notes = "Not a fit" }));
+
+        // Database rolled back completely (including the pending edits' writes).
+        Assert.Equal(ApplicationStatus.Interviewing, await StatusOf(failingFx, appId));
+        var rolledBackApp = await failingFx.Db.Applications.AsNoTracking().SingleAsync(application => application.Id == appId);
+        Assert.Null(rolledBackApp.CoverLetter);
+        var rolledBackInterview = await failingFx.Db.Interviews.AsNoTracking().SingleAsync(interview => interview.Id == scheduledId);
+        Assert.Equal((InterviewStatus.Scheduled, 4L, (string?)null),
+            (rolledBackInterview.Status, rolledBackInterview.Revision, rolledBackInterview.Notes));
+        Assert.Empty(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(failingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+
+        // Tracker restored to the pre-CAS state: pending edits intact, synced
+        // properties back to their database values (not stuck at Rejected/
+        // Cancelled as if the rolled-back transaction had committed).
+        Assert.Equal(ApplicationStatus.Interviewing, trackedApp.CurrentStatus);
+        Assert.Equal(ApplicationStatus.Interviewing,
+            (ApplicationStatus)failingFx.Db.Entry(trackedApp).Property(application => application.CurrentStatus).OriginalValue!);
+        Assert.Equal(EntityState.Modified, failingFx.Db.Entry(trackedApp).State);
+        Assert.Equal("pending cover letter", trackedApp.CoverLetter);
+        Assert.Equal(InterviewStatus.Scheduled, trackedInterview.Status);
+        Assert.Equal(4L, trackedInterview.Revision);
+        Assert.Equal(InterviewStatus.Scheduled,
+            (InterviewStatus)failingFx.Db.Entry(trackedInterview).Property(interview => interview.Status).OriginalValue!);
+        Assert.Equal(4L,
+            (long)failingFx.Db.Entry(trackedInterview).Property(interview => interview.Revision).OriginalValue!);
+        Assert.Equal(EntityState.Modified, failingFx.Db.Entry(trackedInterview).State);
+        Assert.Equal("pending note", trackedInterview.Notes);
+
+        // Same-context retry applies the rejection for real (not a silent
+        // same-status no-op against the still-open database row) and flushes
+        // the preserved pending edits.
+        var retry = await service.UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Rejected, Notes = "Not a fit" });
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, retry.Data!.CurrentStatus);
+        var appliedApp = await failingFx.Db.Applications.AsNoTracking().SingleAsync(application => application.Id == appId);
+        Assert.Equal(ApplicationStatus.Rejected, appliedApp.CurrentStatus);
+        Assert.Equal("pending cover letter", appliedApp.CoverLetter);
+        var appliedInterview = await failingFx.Db.Interviews.AsNoTracking().SingleAsync(interview => interview.Id == scheduledId);
+        Assert.Equal((InterviewStatus.Cancelled, 5L, "pending note"),
+            (appliedInterview.Status, appliedInterview.Revision, appliedInterview.Notes));
+        var history = Assert.Single(failingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Rejected, history.Status);
         var note = Assert.Single(failingFx.Db.Notifications.AsNoTracking());
         Assert.Equal(candidateUserId, note.UserId);
         Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);

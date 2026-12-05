@@ -295,16 +295,145 @@ public sealed class ApplicationService(
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        application.CurrentStatus = ApplicationStatus.Withdrawn;
-        dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+        var scheduledInterviews = new List<Interview>();
+        ApplicationStatusHistory? history = null;
+        var committed = false;
+        var casSucceeded = false;
+        var expectedStatus = application.CurrentStatus;
+
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
         {
-            ApplicationId = application.Id,
-            Status = ApplicationStatus.Withdrawn,
-            ChangedByUserId = candidate.Data.UserId,
-            Notes = "Withdrawn by candidate",
-            ChangedAt = now
-        });
-        await dbContext.SaveChangesAsync(cancellationToken);
+            // Compare-and-swap on the status read above: a concurrent employer
+            // rejection (or a second withdrawal) that lands first wins, and this
+            // attempt conflicts instead of overwriting the winning status or
+            // writing a second Withdrawn history row. An Unchanged tracked
+            // application is detached so a later SaveChanges cannot replay it;
+            // a Modified one keeps its other pending edits, with only the
+            // status property synced to the database value below.
+            var affected = await dbContext.Applications
+                .Where(row => row.Id == application.Id
+                    && row.CandidateId == candidate.Data.Id
+                    && row.CurrentStatus == expectedStatus)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Withdrawn),
+                    cancellationToken);
+            var applicationEntry = dbContext.Entry(application);
+            if (affected == 0)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                if (applicationEntry.State == EntityState.Modified)
+                {
+                    var databaseStatus = await dbContext.Applications.AsNoTracking()
+                        .Where(row => row.Id == application.Id)
+                        .Select(row => (ApplicationStatus?)row.CurrentStatus)
+                        .FirstOrDefaultAsync(cancellationToken);
+                    if (databaseStatus is null)
+                        applicationEntry.State = EntityState.Detached;
+                    else
+                    {
+                        var statusProperty = applicationEntry.Property(row => row.CurrentStatus);
+                        statusProperty.OriginalValue = databaseStatus.Value;
+                        statusProperty.CurrentValue = databaseStatus.Value;
+                    }
+                }
+                else if (applicationEntry.State == EntityState.Unchanged)
+                {
+                    applicationEntry.State = EntityState.Detached;
+                }
+
+                return ServiceResult.Fail(
+                    ServiceErrorType.Conflict,
+                    $"Application changed from {expectedStatus} before the withdrawal.");
+            }
+
+            casSucceeded = true;
+            if (applicationEntry.State == EntityState.Unchanged)
+            {
+                applicationEntry.State = EntityState.Detached;
+            }
+            else if (applicationEntry.State == EntityState.Modified)
+            {
+                var statusProperty = applicationEntry.Property(row => row.CurrentStatus);
+                statusProperty.OriginalValue = ApplicationStatus.Withdrawn;
+                statusProperty.CurrentValue = ApplicationStatus.Withdrawn;
+            }
+
+            // Tracked rows: this one transaction persists the withdrawal, its
+            // history and the interview cancellations together. Completed and
+            // already-Cancelled interviews are left untouched. Revision++ makes
+            // an employer edit begun from the pre-withdrawal revision lose its
+            // guarded update instead of rescheduling a cancelled interview.
+            scheduledInterviews = await dbContext.Interviews
+                .Where(row => row.ApplicationId == application.Id
+                    && row.Status == InterviewStatus.Scheduled)
+                .ToListAsync(cancellationToken);
+            foreach (var interview in scheduledInterviews)
+            {
+                interview.Status = InterviewStatus.Cancelled;
+                interview.Revision++;
+            }
+
+            history = new ApplicationStatusHistory
+            {
+                ApplicationId = application.Id,
+                Status = ApplicationStatus.Withdrawn,
+                ChangedByUserId = candidate.Data.UserId,
+                Notes = "Withdrawn by candidate",
+                ChangedAt = now
+            };
+            dbContext.ApplicationStatusHistories.Add(history);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            logger.LogError(exception,
+                "Withdraw application {ApplicationId} for candidate {CandidateId} failed.",
+                applicationId, candidate.Data.Id);
+            throw;
+        }
+        finally
+        {
+            // Failure/cancellation rolls the transaction back (explicitly above
+            // or by disposal). An Unchanged tracked application is detached so
+            // a retry on the same scoped context re-reads the persisted state;
+            // a Modified one keeps its pending edits, with the status property
+            // reset to the pre-CAS value the rollback restored. Interviews
+            // loaded by this call get only this call's Status/Revision edits
+            // reverted (other pending edits on them survive); the history row
+            // this call added is detached.
+            if (!committed)
+            {
+                var applicationEntry = dbContext.Entry(application);
+                if (applicationEntry.State == EntityState.Unchanged)
+                {
+                    applicationEntry.State = EntityState.Detached;
+                }
+                else if (applicationEntry.State == EntityState.Modified && casSucceeded)
+                {
+                    var statusProperty = applicationEntry.Property(row => row.CurrentStatus);
+                    statusProperty.OriginalValue = expectedStatus;
+                    statusProperty.CurrentValue = expectedStatus;
+                }
+
+                foreach (var interview in scheduledInterviews)
+                {
+                    var interviewEntry = dbContext.Entry(interview);
+                    if (interviewEntry.State == EntityState.Detached)
+                        continue;
+                    interviewEntry.Property(row => row.Status).CurrentValue =
+                        interviewEntry.Property(row => row.Status).OriginalValue;
+                    interviewEntry.Property(row => row.Revision).CurrentValue =
+                        interviewEntry.Property(row => row.Revision).OriginalValue;
+                }
+
+                if (history is not null)
+                    dbContext.Entry(history).State = EntityState.Detached;
+            }
+        }
 
         logger.LogInformation("Candidate {CandidateId} withdrew application {ApplicationId}.",
             candidate.Data.Id, applicationId);

@@ -117,19 +117,36 @@ public sealed class ApplicantService(
         ApplicationStatusHistory? addedHistory = null;
         Notification? addedNotification = null;
         var committed = false;
+        ApplicationStatusSync? statusSync = null;
+        IReadOnlyList<InterviewCancellationSync> interviewSyncs = [];
 
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
         {
-            var affected = await repo.TryUpdateApplicationStatusAsync(
+            var casResult = await repo.TryUpdateApplicationStatusAsync(
                 employerResult.Data!.CompanyProfileId, applicationId, expectedStatus, target, cancellationToken);
-            if (affected == 0)
+            if (casResult.Affected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<ApplicantDetailResponse>.Fail(
                     ServiceErrorType.Conflict,
                     $"Application changed from {expectedStatus} before the status update.");
             }
+
+            // The CAS succeeded: remember the tracked status sync so a later
+            // rollback below can restore the exact pre-CAS tracking state
+            // (a lost CAS syncs to the winner's committed value, which a
+            // rollback here must not undo, so it is never restored).
+            statusSync = casResult.Sync;
+
+            // Individual rejection cancels this application's Scheduled interviews
+            // (Revision++ each, Completed/Cancelled untouched) in this same
+            // transaction, so status, history, notification and cancellations
+            // commit — or roll back — together. The revision bump makes an
+            // employer edit started from the pre-rejection revision lose its
+            // guarded interview update.
+            if (target == ApplicationStatus.Rejected)
+                interviewSyncs = await repo.CancelScheduledInterviewsAsync(applicationId, cancellationToken);
 
             addedHistory = new ApplicationStatusHistory
             {
@@ -172,12 +189,21 @@ public sealed class ApplicantService(
         {
             // Covers Conflict, save/commit failures and cancellation. Only this
             // call's instances are detached; unrelated tracked work is untouched.
+            // The CAS/bulk-cancel property syncs are also rolled back in the
+            // tracker (other pending edits on those rows preserved), so the
+            // same-context state matches the rolled-back database — otherwise
+            // a retry would see the application as already at the target
+            // status and silently no-op while the database is still open.
             if (!committed)
             {
                 if (addedHistory is not null)
                     repo.DetachHistory(addedHistory);
                 if (addedNotification is not null)
                     repo.DetachNotification(addedNotification);
+                if (statusSync is not null)
+                    await repo.RestoreApplicationStatusSyncAsync(statusSync, CancellationToken.None);
+                if (interviewSyncs.Count > 0)
+                    await repo.RestoreInterviewCancellationSyncsAsync(interviewSyncs, CancellationToken.None);
             }
         }
 
