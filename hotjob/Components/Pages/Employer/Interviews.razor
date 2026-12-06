@@ -91,7 +91,7 @@
                         <span>Sort</span>
                         <InputSelect @bind-Value="query.Sort">
                             <option value="">Newest first</option>
-                            <option value="match">Best match</option>
+                            <option value="match">Highest skill coverage</option>
                         </InputSelect>
                     </label>
                     <label class="workspace-field">
@@ -149,7 +149,7 @@
                                             Applied @a.AppliedAt.ToString("dd MMM yyyy") · @(a.CandidateEmail ?? "no email")
                                             @if (a.MatchPercentage is not null)
                                             {
-                                                <span class="ei-match" title="Match against this job">@a.MatchPercentage.Value.ToString("0")% match</span>
+                                                <span class="ei-match" title="Skill coverage of this applicant's CV against the job">@a.MatchPercentage.Value.ToString("0")% skill coverage</span>
                                             }
                                         </span>
                                     </span>

@@ -42,7 +42,12 @@ public sealed record AdvancedMatchScoreDto(
     IReadOnlyList<MatchSkillDetailDto> MissingSkills,
     double ExperienceGap,
     bool HasAllRequired,
-    IReadOnlyList<string> ImprovementHints);
+    IReadOnlyList<string> ImprovementHints,
+    // Raw, uncalibrated output of the active model on a 0-100 scale. Not an estimated
+    // offer probability or a guarantee; null when no model is usable.
+    double? ModelPredictionScore = null,
+    // Version of the active model that produced ModelPredictionScore.
+    string? ModelVersion = null);
 
 /// <summary>Seed counts plus the training run produced by the dev-only synthetic demo.</summary>
 public sealed record SyntheticMatchTrainingResultDto(

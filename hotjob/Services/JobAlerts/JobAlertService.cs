@@ -262,5 +262,5 @@ public sealed class JobAlertService(
     }
 
     private static string BuildContent(string companyName, double score) =>
-        $"{companyName} · {score.ToString("0", CultureInfo.InvariantCulture)}% match with your best CV";
+        $"{companyName} · {score.ToString("0", CultureInfo.InvariantCulture)}% skill coverage with your best CV";
 }

@@ -83,7 +83,8 @@ public sealed class JobSkillMatchTests
             {
                 JobPostingId = job.Id,
                 ResumeId = resumeId.Value,
-                MatchPercentage = score.Value
+                MatchPercentage = score.Value,
+                AlgorithmUsed = MatchScore.CoverageAlgorithm
             });
         }
 

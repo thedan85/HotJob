@@ -100,7 +100,7 @@ public sealed class SyntheticMatchTrainingTests
         var score = await matchService.GetAsync(probeCandidate.UserId, jobs[0].Id, probeResume.Id);
 
         Assert.True(score.Success, string.Join("; ", score.Errors));
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor(modelStore.ModelVersion!), score.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, score.Data!.AlgorithmUsed);
     }
 
     [Fact]

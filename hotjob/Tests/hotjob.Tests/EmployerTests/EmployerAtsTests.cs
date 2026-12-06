@@ -204,8 +204,20 @@ public sealed class EmployerAtsTests
             .Where(application => application.Id == strongApp || application.Id == weakApp)
             .ToDictionaryAsync(application => application.Id, application => application.ResumeId);
         fx.Db.MatchScores.AddRange(
-            new MatchScore { JobPostingId = strongJob, ResumeId = resumes[strongApp], MatchPercentage = 82 },
-            new MatchScore { JobPostingId = weakJob, ResumeId = resumes[weakApp], MatchPercentage = 24 });
+            new MatchScore
+            {
+                JobPostingId = strongJob,
+                ResumeId = resumes[strongApp],
+                MatchPercentage = 82,
+                AlgorithmUsed = MatchScore.CoverageAlgorithm
+            },
+            new MatchScore
+            {
+                JobPostingId = weakJob,
+                ResumeId = resumes[weakApp],
+                MatchPercentage = 24,
+                AlgorithmUsed = MatchScore.CoverageAlgorithm
+            });
         await fx.Db.SaveChangesAsync();
         Detach(fx);
 

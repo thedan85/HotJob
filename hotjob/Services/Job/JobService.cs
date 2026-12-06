@@ -4,6 +4,7 @@ using hotjob.DTOs.Job;
 using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
+using hotjob.Models.ML;
 using hotjob.Models.Users;
 using hotjob.Repositories.Job;
 using hotjob.Services.Billing;
@@ -1264,8 +1265,11 @@ public sealed class JobService(
                 job.ExpiryDate,
                 MatchedSkillCount = job.JobSkills.Count(
                     jobSkill => resumeSkillIds.Contains(jobSkill.SkillId)),
+                // Legacy model-based/old-rule rows are not skill coverage: never rank
+                // or display them here until the candidate score path refreshes them.
                 MatchPercentage = job.MatchScores
-                    .Where(score => score.ResumeId == resumeId)
+                    .Where(score => score.ResumeId == resumeId
+                        && score.AlgorithmUsed == MatchScore.CoverageAlgorithm)
                     .Select(score => (double?)score.MatchPercentage)
                     .FirstOrDefault(),
                 job.CreatedAt,
