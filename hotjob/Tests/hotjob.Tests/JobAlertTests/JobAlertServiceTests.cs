@@ -513,4 +513,83 @@ public sealed class JobAlertServiceTests
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
     }
+
+    [Fact]
+    public async Task DisabledCandidate_GetsNoAlert_EnabledCandidateStillDoes()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+
+        var enabled = await MatchTestData.CreateCandidateAsync(fx, "on@example.com", ("C#", 3), ("SQL", 3));
+        var disabled = await MatchTestData.CreateCandidateAsync(fx, "off@example.com", ("C#", 3), ("SQL", 3));
+        disabled.Candidate.JobAlertsEnabled = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10), (sql.Id, 10)], title: "Backend engineer");
+        fx.Db.ChangeTracker.Clear();
+
+        var created = await CreateService(fx, temp, clock).NotifyForPublishedJobAsync(job.Id);
+
+        Assert.Equal(1, created);
+        var alert = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(enabled.Candidate.UserId, alert.UserId);
+    }
+
+    [Fact]
+    public async Task NewCandidate_ExplicitFalse_IsPersistedDespiteDatabaseDefault()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("explicit-off@example.com");
+        var candidate = new Candidate { UserId = user.Id, FullName = "Off", JobAlertsEnabled = false };
+        fx.Db.Candidates.Add(candidate);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var stored = await fx.Db.Candidates.AsNoTracking().SingleAsync(row => row.Id == candidate.Id);
+        Assert.False(stored.JobAlertsEnabled);
+    }
+
+    [Fact]
+    public async Task SetJobAlertsEnabled_Persists_AndReEnabledCandidateGetsAlerts()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "toggle@example.com", ("C#", 3), ("SQL", 3));
+        var service = CreateService(fx, temp, clock);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, (await service.SetJobAlertsEnabledAsync(null, false)).ErrorType);
+        Assert.Equal(ServiceErrorType.NotFound, (await service.SetJobAlertsEnabledAsync("no-such-user", false)).ErrorType);
+
+        var off = await service.SetJobAlertsEnabledAsync(candidate.UserId, false);
+        Assert.True(off.Success, string.Join("; ", off.Errors));
+        Assert.False(off.Data);
+        Assert.False((await service.GetJobAlertsEnabledAsync(candidate.UserId)).Data);
+        Assert.False((await fx.Db.Candidates.AsNoTracking().SingleAsync(row => row.Id == candidate.Id)).JobAlertsEnabled);
+        fx.Db.ChangeTracker.Clear();
+
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");
+        var firstJob = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10), (sql.Id, 10)], title: "First role");
+        Assert.Equal(0, await service.NotifyForPublishedJobAsync(firstJob.Id));
+
+        var on = await service.SetJobAlertsEnabledAsync(candidate.UserId, true);
+        Assert.True(on.Success, string.Join("; ", on.Errors));
+        Assert.True((await service.GetJobAlertsEnabledAsync(candidate.UserId)).Data);
+        fx.Db.ChangeTracker.Clear();
+
+        var secondJob = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10), (sql.Id, 10)], title: "Second role");
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(1, await service.NotifyForPublishedJobAsync(secondJob.Id));
+    }
 }

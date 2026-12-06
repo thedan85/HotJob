@@ -1179,6 +1179,11 @@ namespace hotjob.Migrations
                     b.Property<bool>("IsDiscoverable")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<bool>("JobAlertsEnabled")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("tinyint(1)")
+                        .HasDefaultValue(true);
+
                     b.Property<string>("JobSeekingStatus")
                         .HasMaxLength(50)
                         .HasColumnType("varchar(50)");

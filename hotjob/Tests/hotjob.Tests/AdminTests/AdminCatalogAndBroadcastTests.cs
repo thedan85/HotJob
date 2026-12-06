@@ -132,6 +132,24 @@ public sealed class AdminCatalogAndBroadcastTests
         Assert.True(await fx.Db.JobCategories.AnyAsync());
     }
 
+    [Fact]
+    public async Task Category_Search_TreatsWildcardsLiterally()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        fx.Db.JobCategories.AddRange(
+            new JobCategory { Name = "100% Remote" },
+            new JobCategory { Name = "100X Remote" },
+            new JobCategory { Name = "Under_score" },
+            new JobCategory { Name = "UnderXscore" });
+        await fx.Db.SaveChangesAsync();
+
+        var percent = await CategoryService(fx).ListAsync("100%");
+        var underscore = await CategoryService(fx).ListAsync("Under_");
+
+        Assert.Equal(["100% Remote"], percent.Data!.Select(category => category.Name).ToArray());
+        Assert.Equal(["Under_score"], underscore.Data!.Select(category => category.Name).ToArray());
+    }
+
     // ------------------------------------------------------------------ catalog seeding
 
     [Fact]

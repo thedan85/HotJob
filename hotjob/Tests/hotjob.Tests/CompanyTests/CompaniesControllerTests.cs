@@ -72,6 +72,16 @@ public sealed class CompaniesControllerTests
             string? userId, int companyId, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<ServiceResult<CompanyReviewDto>> UpdateMyReviewAsync(
+            string? userId, int reviewId, CreateReviewRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<ServiceResult> DeleteMyReviewAsync(
+            string? userId, int reviewId,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<ServiceResult<IReadOnlyList<MyReviewDto>>> GetMyReviewsAsync(
             string? userId, int? companyId = null, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

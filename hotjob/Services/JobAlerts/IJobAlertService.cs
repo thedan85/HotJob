@@ -22,6 +22,17 @@ public interface IJobAlertService
         int pageSize,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Whether job alerts are enabled for the caller.</summary>
+    Task<ServiceResult<bool>> GetJobAlertsEnabledAsync(
+        string? userId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Turns job alerts on or off for the signed-in candidate.</summary>
+    Task<ServiceResult<bool>> SetJobAlertsEnabledAsync(
+        string? userId,
+        bool enabled,
+        CancellationToken cancellationToken = default);
+
     /// <summary>Marks only the caller's own job-alert notifications read.</summary>
     Task<ServiceResult<int>> MarkAllReadAsync(
         string? userId,

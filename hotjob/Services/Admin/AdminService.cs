@@ -154,11 +154,11 @@ public sealed class AdminService(
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = LikePattern(query.Search);
+            var pattern = SqlLike.Contains(query.Search);
             users = users.Where(user =>
-                EF.Functions.Like(user.Email!, pattern, LikeEscape)
-                || (user.Candidate != null && EF.Functions.Like(user.Candidate.FullName, pattern, LikeEscape))
-                || (user.Employer != null && EF.Functions.Like(user.Employer.FullName, pattern, LikeEscape)));
+                EF.Functions.Like(user.Email!, pattern, SqlLike.EscapeCharacter)
+                || (user.Candidate != null && EF.Functions.Like(user.Candidate.FullName, pattern, SqlLike.EscapeCharacter))
+                || (user.Employer != null && EF.Functions.Like(user.Employer.FullName, pattern, SqlLike.EscapeCharacter)));
         }
 
         var ordered = users
@@ -198,18 +198,6 @@ public sealed class AdminService(
             Page = page,
             PageSize = pageSize
         });
-    }
-
-    private const string LikeEscape = "\\";
-
-    /// <summary>Substring LIKE pattern with the user's %, _ and \ taken literally.</summary>
-    private static string LikePattern(string term)
-    {
-        var escaped = term.Trim()
-            .Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
-        return $"%{escaped}%";
     }
 
     public async Task<ServiceResult<bool>> SetUserActiveAsync(string userId, bool active, CancellationToken cancellationToken = default)
@@ -401,7 +389,7 @@ public sealed class AdminService(
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
-            query = query.Where(skill => EF.Functions.Like(skill.Name, $"%{term}%"));
+            query = query.Where(skill => EF.Functions.Like(skill.Name, SqlLike.Contains(term), SqlLike.EscapeCharacter));
         }
 
         if (!string.IsNullOrWhiteSpace(category))

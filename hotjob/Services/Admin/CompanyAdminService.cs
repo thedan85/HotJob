@@ -47,11 +47,11 @@ public sealed class CompanyAdminService(
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = $"%{search.Trim()}%";
+            var term = SqlLike.Contains(search);
             query = query.Where(c =>
-                EF.Functions.Like(c.CompanyName, term) ||
-                (c.Industry != null && EF.Functions.Like(c.Industry, term)) ||
-                (c.Location != null && EF.Functions.Like(c.Location, term)));
+                EF.Functions.Like(c.CompanyName, term, SqlLike.EscapeCharacter) ||
+                (c.Industry != null && EF.Functions.Like(c.Industry, term, SqlLike.EscapeCharacter)) ||
+                (c.Location != null && EF.Functions.Like(c.Location, term, SqlLike.EscapeCharacter)));
         }
 
         var total = await query.CountAsync(cancellationToken);

@@ -1240,9 +1240,8 @@ public sealed class JobService(
 
         if (!string.IsNullOrWhiteSpace(city))
         {
-            var term = city.Trim();
             query = query.Where(job => job.Company.Location != null
-                && EF.Functions.Like(job.Company.Location, $"%{term}%"));
+                && EF.Functions.Like(job.Company.Location, SqlLike.Contains(city), SqlLike.EscapeCharacter));
         }
 
         if (jobType.HasValue)

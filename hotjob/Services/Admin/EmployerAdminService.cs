@@ -39,11 +39,11 @@ public sealed class EmployerAdminService(
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = $"%{search.Trim()}%";
+            var term = SqlLike.Contains(search);
             query = query.Where(e =>
-                EF.Functions.Like(e.FullName, term) ||
-                (e.User.Email != null && EF.Functions.Like(e.User.Email, term)) ||
-                EF.Functions.Like(e.Company.CompanyName, term));
+                EF.Functions.Like(e.FullName, term, SqlLike.EscapeCharacter) ||
+                (e.User.Email != null && EF.Functions.Like(e.User.Email, term, SqlLike.EscapeCharacter)) ||
+                EF.Functions.Like(e.Company.CompanyName, term, SqlLike.EscapeCharacter));
         }
 
         var total = await query.CountAsync(cancellationToken);

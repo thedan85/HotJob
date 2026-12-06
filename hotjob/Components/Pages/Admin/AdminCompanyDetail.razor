@@ -144,6 +144,14 @@
                                     }
                                 </select>
                             </label>
+                            @if (overview.Plan is { } currentPlan
+                                && !string.IsNullOrWhiteSpace(grantPlanCode)
+                                && grantPlanCode != currentPlan.PlanCode
+                                && currentPlan.PlanExpiresAt is { } currentExpiry
+                                && currentExpiry > DateTime.UtcNow)
+                            {
+                                <p class="workspace-alert" role="alert">Switching plans starts the new plan now and remaining time on the current plan is not carried over.</p>
+                            }
                             <label class="workspace-field">
                                 <span>Reason (required)</span>
                                 <textarea @bind="grantReason" maxlength="300" rows="2" placeholder="e.g. partner promotion, compensation for downtime"></textarea>

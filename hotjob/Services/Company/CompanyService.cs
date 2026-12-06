@@ -1,3 +1,4 @@
+using System.Data;
 using hotjob.Data;
 using hotjob.DTOs.Company;
 using hotjob.DTOs.Job;
@@ -131,16 +132,8 @@ public sealed class CompanyService(
         if (string.IsNullOrWhiteSpace(userId))
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
 
-        if (request is null)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "Review data is required.");
-
-        if (request.RatingScore is < 1 or > 5)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "Rating must be between 1 and 5.");
-
-        var reviewText = string.IsNullOrWhiteSpace(request.ReviewText) ? null : request.ReviewText.Trim();
-        if (reviewText is { Length: > 2000 })
-            return ServiceResult<CompanyReviewDto>.Fail(
-                ServiceErrorType.Validation, "Review text must be 2000 characters or fewer.");
+        if (ValidateReview(request, out var reviewText) is { } validationError)
+            return validationError;
 
         var candidate = await dbContext.Candidates
             .AsNoTracking()
@@ -271,6 +264,109 @@ public sealed class CompanyService(
         return ServiceResult.Ok();
     }
 
+    /// <summary>Same rating/text rules for creating and editing a review; null means valid.</summary>
+    private static ServiceResult<CompanyReviewDto>? ValidateReview(CreateReviewRequest? request, out string? reviewText)
+    {
+        reviewText = null;
+        if (request is null)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "Review data is required.");
+        if (request.RatingScore is < 1 or > 5)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "Rating must be between 1 and 5.");
+        reviewText = string.IsNullOrWhiteSpace(request.ReviewText) ? null : request.ReviewText.Trim();
+        if (reviewText is { Length: > 2000 })
+            return ServiceResult<CompanyReviewDto>.Fail(
+                ServiceErrorType.Validation, "Review text must be 2000 characters or fewer.");
+        return null;
+    }
+
+    private const string HiddenReviewMessage = "A moderator hid this review, so it cannot be changed.";
+
+    public async Task<ServiceResult<CompanyReviewDto>> UpdateMyReviewAsync(
+        string? userId,
+        int reviewId,
+        CreateReviewRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
+
+        if (ValidateReview(request, out var reviewText) is { } validationError)
+            return validationError;
+
+        var candidate = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(row => row.UserId == userId)
+            .Select(row => new { row.Id, row.FullName })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (candidate is null)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+
+        var review = await dbContext.Reviews
+            .FirstOrDefaultAsync(row => row.Id == reviewId && row.CandidateId == candidate.Id, cancellationToken)
+            .ConfigureAwait(false);
+        if (review is null)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Review not found.");
+        if (review.IsDeleted)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, HiddenReviewMessage);
+
+        review.RatingScore = request.RatingScore;
+        review.ReviewText = reviewText;
+        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, review.Id);
+        return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
+            review.Id, review.RatingScore, review.ReviewText, candidate.FullName, review.CreatedAt));
+    }
+
+    public async Task<ServiceResult> DeleteMyReviewAsync(
+        string? userId,
+        int reviewId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return ServiceResult.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
+
+        var candidateId = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(row => row.UserId == userId)
+            .Select(row => (int?)row.Id)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (candidateId is null)
+            return ServiceResult.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+
+        // Serializable keeps a report or a moderator hide from landing between the checks and the delete,
+        // where the cascade would erase reports without a moderation record.
+        await using var transaction = await dbContext.Database
+            .BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            .ConfigureAwait(false);
+
+        var review = await dbContext.Reviews
+            .FirstOrDefaultAsync(row => row.Id == reviewId && row.CandidateId == candidateId.Value, cancellationToken)
+            .ConfigureAwait(false);
+        if (review is null)
+            return ServiceResult.Fail(ServiceErrorType.NotFound, "Review not found.");
+        if (review.IsDeleted)
+            return ServiceResult.Fail(ServiceErrorType.Conflict, HiddenReviewMessage);
+
+        var hasReports = await dbContext.ReviewReports
+            .AsNoTracking()
+            .AnyAsync(report => report.ReviewId == review.Id, cancellationToken)
+            .ConfigureAwait(false);
+        if (hasReports)
+            return ServiceResult.Fail(
+                ServiceErrorType.Conflict,
+                "This review has moderation reports and cannot be deleted. You can still edit it.");
+
+        dbContext.Reviews.Remove(review);
+        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        logger.LogInformation("Candidate {CandidateId} deleted review {ReviewId}.", candidateId.Value, review.Id);
+        return ServiceResult.Ok();
+    }
+
     private const string NeverAppliedMessage =
         "You can review a company only after applying to one of its jobs.";
 
@@ -297,8 +393,13 @@ public sealed class CompanyService(
 
         var existing = mine.Data!.FirstOrDefault();
         if (existing is not null)
+        {
+            var reason = existing.IsHidden
+                ? "Your review was hidden by a moderator and cannot be changed."
+                : "You already reviewed this company.";
             return ServiceResult<ReviewEligibilityDto>.Ok(
-                new ReviewEligibilityDto(false, "You already reviewed this company.", existing));
+                new ReviewEligibilityDto(false, reason, existing));
+        }
 
         var companyIsPublic = await dbContext.CompanyProfiles
             .AsNoTracking()

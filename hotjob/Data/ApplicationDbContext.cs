@@ -53,6 +53,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Candidate>().HasOne(x => x.User).WithOne(x => x.Candidate).HasForeignKey<Candidate>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Candidate>().HasIndex(x => x.UserId).IsUnique();
+        // Sentinel true: an explicit false on a new candidate is still written; true defers to the DB default.
+        modelBuilder.Entity<Candidate>().Property(x => x.JobAlertsEnabled).HasDefaultValue(true).HasSentinel(true);
 
         modelBuilder.Entity<Employer>().HasOne(x => x.User).WithOne(x => x.Employer).HasForeignKey<Employer>(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Employer>().HasIndex(x => x.UserId).IsUnique();

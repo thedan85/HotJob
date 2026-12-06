@@ -36,6 +36,19 @@ public interface ICompanyService
     /// Reports a visible review for moderation. Any signed-in user may report, except its author,
     /// once per review.
     /// </summary>
+    /// <summary>Updates the caller's own visible review. Hidden reviews are refused.</summary>
+    Task<ServiceResult<CompanyReviewDto>> UpdateMyReviewAsync(
+        string? userId,
+        int reviewId,
+        CreateReviewRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Hard-deletes the caller's own visible review when it has no moderation reports. Hidden or reported reviews are refused.</summary>
+    Task<ServiceResult> DeleteMyReviewAsync(
+        string? userId,
+        int reviewId,
+        CancellationToken cancellationToken = default);
+
     Task<ServiceResult> ReportReviewAsync(
         string? userId,
         int reviewId,

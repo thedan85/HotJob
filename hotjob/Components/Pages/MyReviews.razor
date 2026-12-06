@@ -52,6 +52,10 @@
                             <p class="workspace-sub">@reviews.Count written</p>
                         </div>
                     </div>
+                    @if (!string.IsNullOrWhiteSpace(deleteError))
+                    {
+                        <div class="workspace-alert" role="alert">@deleteError</div>
+                    }
                     <ul class="review-list">
                         @foreach (var review in reviews)
                         {
@@ -72,6 +76,22 @@
                                 {
                                     <p class="review-text">@review.ReviewText</p>
                                 }
+                                @if (!review.IsHidden)
+                                {
+                                    <div class="review-actions">
+                                        <a class="workspace-btn workspace-btn-secondary workspace-btn-small" href="/companies/@review.CompanyId/review">Edit</a>
+                                        @if (pendingDeleteId == review.Id)
+                                        {
+                                            <span class="workspace-sub">Delete this review?</span>
+                                            <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@isDeleting" @onclick="() => DeleteAsync(review.Id)">Confirm delete</button>
+                                            <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@isDeleting" @onclick="() => pendingDeleteId = null">Cancel</button>
+                                        }
+                                        else
+                                        {
+                                            <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@isDeleting" @onclick="() => pendingDeleteId = review.Id">Delete</button>
+                                        }
+                                    </div>
+                                }
                             </li>
                         }
                     </ul>
@@ -86,6 +106,9 @@
 
 @code {
     private IReadOnlyList<MyReviewDto>? reviews;
+    private int? pendingDeleteId;
+    private string? deleteError;
+    private bool isDeleting;
     private bool isLoading = true;
     private string? loadError;
 
@@ -116,6 +139,39 @@
 
     public void Dispose() =>
         AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
+    private async Task DeleteAsync(int reviewId)
+    {
+        if (isDeleting)
+        {
+            return;
+        }
+
+        isDeleting = true;
+        deleteError = null;
+        try
+        {
+            var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+            var userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
+            var result = await CircuitDbGate.RunAsync(() => CompanyService.DeleteMyReviewAsync(userId, reviewId));
+            if (!result.Success)
+            {
+                deleteError = result.Errors.FirstOrDefault() ?? "Could not delete your review.";
+                return;
+            }
+
+            pendingDeleteId = null;
+            reviews = reviews?.Where(review => review.Id != reviewId).ToArray();
+        }
+        catch (Exception exception)
+        {
+            deleteError = exception.Message;
+        }
+        finally
+        {
+            isDeleting = false;
+        }
+    }
 
     private async Task LoadAsync()
     {

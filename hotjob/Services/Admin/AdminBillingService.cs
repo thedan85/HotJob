@@ -6,6 +6,7 @@ using hotjob.DTOs.Common;
 using hotjob.Models.Admin;
 using hotjob.Models.Billing;
 using hotjob.Models.Job;
+using hotjob.Models.Users;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
@@ -63,7 +64,6 @@ public sealed class AdminBillingService(
     private const string ManualTxnRefPrefix = "MANUAL-";
     private const int MaxReasonLength = 300;
     private const int MaxFeaturedDays = 365;
-    private const string LikeEscape = "\\";
 
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
 
@@ -88,10 +88,10 @@ public sealed class AdminBillingService(
             payments = payments.Where(payment => payment.CreatedAt < to);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = LikePattern(query.Search);
+            var pattern = SqlLike.Contains(query.Search);
             payments = payments.Where(payment =>
-                EF.Functions.Like(payment.VnpTxnRef, pattern, LikeEscape)
-                || EF.Functions.Like(payment.PayerUser.Email!, pattern, LikeEscape));
+                EF.Functions.Like(payment.VnpTxnRef, pattern, SqlLike.EscapeCharacter)
+                || EF.Functions.Like(payment.PayerUser.Email!, pattern, SqlLike.EscapeCharacter));
         }
 
         var total = await payments.CountAsync(cancellationToken);
@@ -265,11 +265,16 @@ public sealed class AdminBillingService(
         var job = await dbContext.JobPostings.Include(row => row.Company).FirstOrDefaultAsync(row => row.Id == jobId, cancellationToken);
         if (job is null)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.NotFound, "Job not found.");
-        if (job.ModeratedAt is not null
-            || job.Status is not (JobStatus.Draft or JobStatus.PendingApproval or JobStatus.Approved or JobStatus.Published))
-        {
+        if (job.ModeratedAt is not null)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job has been moderated and cannot be featured.");
+        if (job.Status != JobStatus.Published)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "Only published jobs can be featured.");
+        if (job.ExpiryDate is { } expiry && expiry <= clock.GetUtcNow().UtcDateTime)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "Only active jobs can be featured.");
-        }
+        if (job.Company.Status != CompanyStatus.Approved)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "Only jobs from approved companies can be featured.");
+        if (!job.Company.IsActive)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job's company is suspended and cannot be featured.");
 
         var trimmed = reason.Trim();
         Payment? payment = null;
@@ -576,13 +581,4 @@ public sealed class AdminBillingService(
 
     private static string Format(DateTime? value) =>
         value?.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture) ?? "no expiry";
-
-    private static string LikePattern(string term)
-    {
-        var escaped = term.Trim()
-            .Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
-        return $"%{escaped}%";
-    }
 }

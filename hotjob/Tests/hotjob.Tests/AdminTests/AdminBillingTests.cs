@@ -345,6 +345,33 @@ public sealed class AdminBillingTests
     }
 
     [Fact]
+    public async Task Featured_RefusesDraftModeratedExpiredPendingAndSuspendedCompanyJobs()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+        var draft = await MatchTestData.CreateJobAsync(h.Fx, company.Id, [], status: JobStatus.Draft);
+        var moderated = await MatchTestData.CreateJobAsync(h.Fx, company.Id, []);
+        moderated.ModeratedAt = NowUtc;
+        var expired = await MatchTestData.CreateJobAsync(h.Fx, company.Id, []);
+        expired.ExpiryDate = NowUtc.AddDays(-1);
+        var pendingCompany = await MatchTestData.CreateCompanyAsync(h.Fx);
+        pendingCompany.Status = CompanyStatus.Pending;
+        var pendingJob = await MatchTestData.CreateJobAsync(h.Fx, pendingCompany.Id, []);
+        var suspendedCompany = await MatchTestData.CreateCompanyAsync(h.Fx);
+        suspendedCompany.IsActive = false;
+        var suspendedJob = await MatchTestData.CreateJobAsync(h.Fx, suspendedCompany.Id, []);
+        await h.Fx.Db.SaveChangesAsync();
+        h.Fx.Db.ChangeTracker.Clear();
+
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(draft.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(moderated.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(expired.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(pendingJob.Id, 7, "x")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.GrantFeaturedAsync(suspendedJob.Id, 7, "x")).ErrorType);
+        Assert.Empty(await h.Fx.Db.Payments.ToListAsync());
+    }
+
+    [Fact]
     public async Task GrantPremium_StacksAndTargetsTheUser()
     {
         await using var h = await CreateAsync();

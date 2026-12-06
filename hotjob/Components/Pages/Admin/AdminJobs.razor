@@ -383,7 +383,9 @@
 
     private static bool CanFeature(JobListItemDto job) =>
         job.ModeratedAt is null
-        && job.Status is nameof(JobStatus.Draft) or nameof(JobStatus.PendingApproval) or nameof(JobStatus.Approved) or nameof(JobStatus.Published);
+        && job.Status == nameof(JobStatus.Published)
+        && (job.ExpiresAt is null || job.ExpiresAt > DateTime.UtcNow)
+        && job.CompanyCanBeFeatured;
 
     private void BeginFeature(int jobId, bool grant)
     {

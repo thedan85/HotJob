@@ -16,7 +16,8 @@ public record JobListItemDto(
     DateTime? ModeratedAt = null,
     string? ModerationReason = null,
     int CompanyProfileId = 0,
-    DateTime? FeaturedUntil = null);
+    DateTime? FeaturedUntil = null,
+    bool CompanyCanBeFeatured = true);
 
 /// <summary>Filters for the admin job list. Every field is optional.</summary>
 public sealed class AdminJobQuery

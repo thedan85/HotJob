@@ -9,7 +9,7 @@
 
 <PageTitle>Admin dashboard | HotJob</PageTitle>
 
-<AuthorizeView Roles="Admin">
+<AuthorizeView Roles="Admin" Context="auth">
     <Authorized>
         <div class="workspace admin-page">
             <section class="workspace-header">
@@ -130,12 +130,39 @@
         <div class="state-page state-page-compact">
             <p class="state-kicker">Access denied</p>
             <h1>Admin access required</h1>
-            <p class="state-lede">Sign in with an administrator account to use the dashboard.</p>
+            @if (auth.User.Identity?.IsAuthenticated == true)
+            {
+                <p class="state-lede">
+                    You are signed in as a @SignedInRoleLabel(auth.User). This page is for administrator accounts.
+                    @if (auth.User.IsInRole("Employer"))
+                    {
+                        <a href="/employer/jobs">Go to your employer jobs</a>
+                    }
+                    else if (auth.User.IsInRole("Candidate"))
+                    {
+                        <a href="/my-applications">See your applications</a>
+                    }
+                    else
+                    {
+                        <a href="/">Go to the home page</a>
+                    }
+                </p>
+            }
+            else
+            {
+                <p class="state-lede">Sign in with an administrator account to use the dashboard.</p>
+            }
         </div>
     </NotAuthorized>
 </AuthorizeView>
 
 @code {
+    private static string SignedInRoleLabel(System.Security.Claims.ClaimsPrincipal user) =>
+        user.IsInRole("Employer") ? "employer"
+        : user.IsInRole("Admin") ? "administrator"
+        : user.IsInRole("Candidate") ? "candidate"
+        : "user";
+
     private bool isLoading = true;
     private string? errorMessage;
     private AdminDashboardDto? dashboard;

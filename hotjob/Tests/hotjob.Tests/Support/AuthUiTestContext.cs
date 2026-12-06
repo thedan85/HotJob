@@ -120,6 +120,24 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
             collection.AddSingleton(options.AdminBroadcastService);
         collection.AddSingleton(TimeProvider.System);
         collection.AddSingleton<hotjob.Services.Account.IAccountService>(fixture.Service);
+        collection.AddSingleton<hotjob.Services.Billing.ICandidatePremiumService>(
+            new hotjob.Services.Billing.CandidatePremiumService(fixture.Db, TimeProvider.System));
+        collection.AddSingleton<hotjob.Services.Billing.IEntitlementService>(
+            new hotjob.Services.Billing.EntitlementService(fixture.Db, TimeProvider.System));
+        collection.AddSingleton<hotjob.Services.Billing.IBillingService>(new hotjob.Services.Billing.BillingService(
+            fixture.Db,
+            new hotjob.Services.Billing.VnPayService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.VnPayOptions())),
+            Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.BillingOptions()),
+            TimeProvider.System,
+            NullLogger<hotjob.Services.Billing.BillingService>.Instance));
+        collection.AddSingleton<hotjob.Services.Admin.IAdminService>(fixture.CreateAdminService());
+        collection.AddSingleton<hotjob.Services.Admin.ICompanyAdminService>(fixture.CreateCompanyAdminService());
+        collection.AddSingleton<hotjob.Services.Admin.IAdminBillingService>(new hotjob.Services.Admin.AdminBillingService(
+            fixture.Db,
+            fixture.CreateAuditService(),
+            Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.BillingOptions()),
+            new hotjob.Services.Billing.VnPayService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.VnPayOptions())),
+            NullLogger<hotjob.Services.Admin.AdminBillingService>.Instance));
         collection.AddSingleton<hotjob.Services.Company.ICompanyService>(new hotjob.Services.Company.CompanyService(
             new hotjob.Repositories.Company.CompanyRepository(fixture.Db), fixture.Db, TimeProvider.System,
             NullLogger<hotjob.Services.Company.CompanyService>.Instance));

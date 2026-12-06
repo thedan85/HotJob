@@ -60,7 +60,7 @@ public sealed class JobAlertService(
 
         var candidateUserIds = await dbContext.Candidates
             .AsNoTracking()
-            .Where(candidate => candidate.User.IsActive)
+            .Where(candidate => candidate.User.IsActive && candidate.JobAlertsEnabled)
             .Select(candidate => candidate.UserId)
             .ToListAsync(cancellationToken);
 
@@ -204,6 +204,41 @@ public sealed class JobAlertService(
 
         return ServiceResult<JobAlertsPageDto>.Ok(
             new JobAlertsPageDto(alerts, unread, total, page, pageSize));
+    }
+
+    public async Task<ServiceResult<bool>> GetJobAlertsEnabledAsync(
+        string? userId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return ServiceResult<bool>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
+
+        var enabled = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(candidate => candidate.UserId == userId)
+            .Select(candidate => (bool?)candidate.JobAlertsEnabled)
+            .FirstOrDefaultAsync(cancellationToken);
+        return enabled is null
+            ? ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.")
+            : ServiceResult<bool>.Ok(enabled.Value);
+    }
+
+    public async Task<ServiceResult<bool>> SetJobAlertsEnabledAsync(
+        string? userId,
+        bool enabled,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return ServiceResult<bool>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
+
+        var candidate = await dbContext.Candidates
+            .FirstOrDefaultAsync(candidate => candidate.UserId == userId, cancellationToken);
+        if (candidate is null)
+            return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+
+        candidate.JobAlertsEnabled = enabled;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return ServiceResult<bool>.Ok(enabled);
     }
 
     public async Task<ServiceResult<int>> MarkAllReadAsync(

@@ -48,12 +48,12 @@ public sealed class CandidateSearchService(
 
         if (!string.IsNullOrWhiteSpace(query.Keyword))
         {
-            var pattern = $"%{query.Keyword.Trim()}%";
+            var pattern = SqlLike.Contains(query.Keyword);
             candidates = candidates.Where(candidate =>
-                (candidate.Position != null && EF.Functions.Like(candidate.Position, pattern))
-                || (candidate.Summary != null && EF.Functions.Like(candidate.Summary, pattern))
+                (candidate.Position != null && EF.Functions.Like(candidate.Position, pattern, SqlLike.EscapeCharacter))
+                || (candidate.Summary != null && EF.Functions.Like(candidate.Summary, pattern, SqlLike.EscapeCharacter))
                 || candidate.Resumes.Any(resume => resume.ResumeSkills
-                    .Any(skill => EF.Functions.Like(skill.Skill.Name, pattern))));
+                    .Any(skill => EF.Functions.Like(skill.Skill.Name, pattern, SqlLike.EscapeCharacter))));
         }
 
         var rows = await candidates

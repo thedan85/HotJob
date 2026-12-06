@@ -2,9 +2,11 @@ using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
+using hotjob.Models.Admin;
 using hotjob.Models.Application;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace hotjob.Services.Admin;
 
@@ -19,9 +21,11 @@ public interface IAdminApplicationService
         int applicationId, CancellationToken cancellationToken = default);
 }
 
-public sealed class AdminApplicationService(ApplicationDbContext dbContext) : IAdminApplicationService
+public sealed class AdminApplicationService(
+    ApplicationDbContext dbContext,
+    IAdminAuditService? auditService = null,
+    ILogger<AdminApplicationService>? logger = null) : IAdminApplicationService
 {
-    private const string LikeEscape = "\\";
 
     public async Task<ServiceResult<PagedResponse<AdminApplicationListItemDto>>> ListAsync(
         AdminApplicationQuery query,
@@ -40,12 +44,12 @@ public sealed class AdminApplicationService(ApplicationDbContext dbContext) : IA
             applications = applications.Where(application => application.JobPostingId == jobId);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = LikePattern(query.Search);
+            var pattern = SqlLike.Contains(query.Search);
             applications = applications.Where(application =>
-                EF.Functions.Like(application.Candidate.FullName, pattern, LikeEscape)
-                || EF.Functions.Like(application.Candidate.User.Email!, pattern, LikeEscape)
-                || EF.Functions.Like(application.JobPosting.Title, pattern, LikeEscape)
-                || EF.Functions.Like(application.JobPosting.Company.CompanyName, pattern, LikeEscape));
+                EF.Functions.Like(application.Candidate.FullName, pattern, SqlLike.EscapeCharacter)
+                || EF.Functions.Like(application.Candidate.User.Email!, pattern, SqlLike.EscapeCharacter)
+                || EF.Functions.Like(application.JobPosting.Title, pattern, SqlLike.EscapeCharacter)
+                || EF.Functions.Like(application.JobPosting.Company.CompanyName, pattern, SqlLike.EscapeCharacter));
         }
 
         var total = await applications.CountAsync(cancellationToken);
@@ -107,6 +111,34 @@ public sealed class AdminApplicationService(ApplicationDbContext dbContext) : IA
                 notification.CreatedAt, notification.Title, notification.Content, notification.IsRead))
             .ToListAsync(cancellationToken);
 
+        // Audit is best effort: a missing admin identity must never block the dispute read.
+        if (auditService is not null)
+        {
+            try
+            {
+                await auditService.LogAsync(
+                    AuditActions.ApplicationView,
+                    AuditTargetTypes.Application,
+                    application.Id.ToString(),
+                    $"Viewed application for '{job.Title}' at '{job.Company.CompanyName}'.");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // A failed save leaves the audit row tracked as Added on this long-lived circuit scope.
+                foreach (var entry in dbContext.ChangeTracker.Entries<AdminAuditLog>()
+                             .Where(entry => entry.State == EntityState.Added)
+                             .ToList())
+                {
+                    entry.State = EntityState.Detached;
+                }
+
+                logger?.LogWarning(
+                    exception,
+                    "Could not write the application-view audit entry for application {ApplicationId}.",
+                    application.Id);
+            }
+        }
+
         var email = application.Candidate.User?.Email ?? string.Empty;
         return ServiceResult<AdminApplicationDetailDto>.Ok(new AdminApplicationDetailDto(
             application.Id,
@@ -159,14 +191,5 @@ public sealed class AdminApplicationService(ApplicationDbContext dbContext) : IA
         {
             return null;
         }
-    }
-
-    private static string LikePattern(string term)
-    {
-        var escaped = term.Trim()
-            .Replace("\\", "\\\\", StringComparison.Ordinal)
-            .Replace("%", "\\%", StringComparison.Ordinal)
-            .Replace("_", "\\_", StringComparison.Ordinal);
-        return $"%{escaped}%";
     }
 }

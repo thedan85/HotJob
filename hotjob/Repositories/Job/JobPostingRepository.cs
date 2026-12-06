@@ -1,6 +1,7 @@
 using hotjob.Data;
 using hotjob.DTOs.Job;
 using hotjob.Models.Job;
+using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Repositories.Job;
@@ -57,12 +58,13 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
+            var pattern = SqlLike.Contains(term);
             // The employer UI promises "Title, skill or category".
             query = query.Where(job =>
-                EF.Functions.Like(job.Title, $"%{term}%") ||
-                EF.Functions.Like(job.Description, $"%{term}%") ||
-                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, $"%{term}%")) ||
-                job.CategoryMappings.Any(mapping => EF.Functions.Like(mapping.Category.Name, $"%{term}%")));
+                EF.Functions.Like(job.Title, pattern, SqlLike.EscapeCharacter) ||
+                EF.Functions.Like(job.Description, pattern, SqlLike.EscapeCharacter) ||
+                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, pattern, SqlLike.EscapeCharacter)) ||
+                job.CategoryMappings.Any(mapping => EF.Functions.Like(mapping.Category.Name, pattern, SqlLike.EscapeCharacter)));
         }
 
         var total = await query.CountAsync(cancellationToken);
@@ -119,25 +121,28 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var term = keyword.Trim();
+            var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
-                EF.Functions.Like(job.Title, $"%{term}%") ||
-                EF.Functions.Like(job.Description, $"%{term}%") ||
-                EF.Functions.Like(job.Company.CompanyName, $"%{term}%") ||
-                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, $"%{term}%")));
+                EF.Functions.Like(job.Title, pattern, SqlLike.EscapeCharacter) ||
+                EF.Functions.Like(job.Description, pattern, SqlLike.EscapeCharacter) ||
+                EF.Functions.Like(job.Company.CompanyName, pattern, SqlLike.EscapeCharacter) ||
+                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, pattern, SqlLike.EscapeCharacter)));
         }
 
         if (!string.IsNullOrWhiteSpace(city))
         {
             var term = city.Trim();
+            var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
-                job.Company.Location != null && EF.Functions.Like(job.Company.Location, $"%{term}%"));
+                job.Company.Location != null && EF.Functions.Like(job.Company.Location, pattern, SqlLike.EscapeCharacter));
         }
 
         if (!string.IsNullOrWhiteSpace(skill))
         {
             var term = skill.Trim();
+            var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
-                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, $"%{term}%")));
+                job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, pattern, SqlLike.EscapeCharacter)));
         }
 
         if (companyId is > 0)

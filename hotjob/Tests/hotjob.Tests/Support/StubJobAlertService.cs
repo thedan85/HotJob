@@ -32,6 +32,17 @@ public sealed class StubJobAlertService : IJobAlertService
         Task.FromResult(ServiceResult<JobAlertsPageDto>.Ok(
             new JobAlertsPageDto(Array.Empty<JobAlertDto>(), 0, 0, page, pageSize)));
 
+    public Task<ServiceResult<bool>> GetJobAlertsEnabledAsync(
+        string? userId,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(ServiceResult<bool>.Ok(true));
+
+    public Task<ServiceResult<bool>> SetJobAlertsEnabledAsync(
+        string? userId,
+        bool enabled,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(ServiceResult<bool>.Ok(enabled));
+
     public Task<ServiceResult<int>> MarkAllReadAsync(
         string? userId,
         CancellationToken cancellationToken = default) =>

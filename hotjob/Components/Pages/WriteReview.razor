@@ -41,10 +41,10 @@
                     <a class="workspace-btn workspace-btn-secondary" href="/it-jobs?companyId=@Id">See this company's jobs</a>
                 </section>
             }
-            else if (existingReview is not null)
+            else if (existingReview is { IsHidden: true })
             {
                 <section class="workspace-card" aria-label="Your existing review">
-                    <h2>You already reviewed this company</h2>
+                    <h2>A moderator hid your review</h2>
                     <p class="workspace-sub">
                         Each candidate can review a company once. You rated it @existingReview.RatingScore / 5
                         on @existingReview.CreatedAt.ToString("dd MMM yyyy").
@@ -87,7 +87,7 @@
                         </label>
                         <ValidationSummary />
                         <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isSubmitting">
-                            @(isSubmitting ? "Submitting…" : "Submit review")
+                            @(isSubmitting ? "Submitting..." : existingReview is null ? "Submit review" : "Save changes")
                         </button>
                     </EditForm>
                 </section>
@@ -133,6 +133,14 @@
                 var check = await CompanyService.GetReviewEligibilityAsync(userId, Id);
                 eligibility = check.Success ? check.Data : null;
                 existingReview = eligibility?.ExistingReview;
+                if (existingReview is { IsHidden: false })
+                {
+                    form = new CreateReviewRequest
+                    {
+                        RatingScore = existingReview.RatingScore,
+                        ReviewText = existingReview.ReviewText
+                    };
+                }
             }
         }
         else
@@ -156,7 +164,9 @@
                 return;
             }
 
-            var result = await CompanyService.CreateReviewAsync(userId, Id, form);
+            var result = existingReview is { IsHidden: false } existing
+                ? await CompanyService.UpdateMyReviewAsync(userId, existing.Id, form)
+                : await CompanyService.CreateReviewAsync(userId, Id, form);
             if (!result.Success)
             {
                 submitError = string.Join(" ", result.Errors);

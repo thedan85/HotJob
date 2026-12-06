@@ -1,6 +1,7 @@
 using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Users;
+using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Repositories.Company;
@@ -27,7 +28,8 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
             .Where(CompanyVisibility.IsPublic);
 
         if (term is not null)
-            query = query.Where(company => company.CompanyName.ToLower().Contains(term));
+            query = query.Where(company =>
+                EF.Functions.Like(company.CompanyName.ToLower(), SqlLike.Contains(term), SqlLike.EscapeCharacter));
 
         if (industrySet.Count > 0)
             query = query.Where(company => company.Industry != null && industrySet.Contains(company.Industry.ToLower()));

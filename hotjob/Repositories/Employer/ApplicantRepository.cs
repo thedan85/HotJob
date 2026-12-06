@@ -1,6 +1,7 @@
 using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Application;
+using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -48,10 +49,10 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         }
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = $"%{search.Trim()}%";
+            var term = SqlLike.Contains(search);
             query = query.Where(a =>
-                EF.Functions.Like(a.Candidate.FullName, term) ||
-                (a.Candidate.User.Email != null && EF.Functions.Like(a.Candidate.User.Email, term)));
+                EF.Functions.Like(a.Candidate.FullName, term, SqlLike.EscapeCharacter) ||
+                (a.Candidate.User.Email != null && EF.Functions.Like(a.Candidate.User.Email, term, SqlLike.EscapeCharacter)));
         }
 
         var total = await query.CountAsync(cancellationToken);

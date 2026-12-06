@@ -152,6 +152,91 @@ public sealed class AdminApplicationAndPrivacyTests
         Assert.Equal(ServiceErrorType.NotFound, (await new AdminApplicationService(fx.Db).GetDetailAsync(9999)).ErrorType);
     }
 
+    [Fact]
+    public async Task ApplicationDetail_SuccessWritesOneAuditRow_FailureWritesNone()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedAsync(fx);
+        await SignInAdminAsync(fx);
+        var service = new AdminApplicationService(fx.Db, fx.CreateAuditService());
+
+        var result = await service.GetDetailAsync(seed.Application.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var logs = await fx.Db.AdminAuditLogs.AsNoTracking()
+            .Where(log => log.Action == AuditActions.ApplicationView)
+            .ToListAsync();
+        var log = Assert.Single(logs);
+        Assert.Equal(AuditTargetTypes.Application, log.TargetType);
+        Assert.Equal(seed.Application.Id.ToString(), log.TargetId);
+        Assert.Contains(seed.Job.Title, log.Detail);
+        Assert.Contains(seed.Company.CompanyName, log.Detail);
+
+        var failed = await service.GetDetailAsync(9999);
+
+        Assert.Equal(ServiceErrorType.NotFound, failed.ErrorType);
+        Assert.Equal(1, await fx.Db.AdminAuditLogs.AsNoTracking()
+            .CountAsync(log => log.Action == AuditActions.ApplicationView));
+    }
+
+    [Fact]
+    public async Task ApplicationDetail_AuditFailure_DoesNotFailRead()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedAsync(fx);
+        // No admin is signed in, so the real audit service cannot attribute the read and throws.
+        var service = new AdminApplicationService(fx.Db, fx.CreateAuditService());
+
+        var result = await service.GetDetailAsync(seed.Application.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(seed.Application.Id, result.Data!.Id);
+        Assert.Empty(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task ApplicationDetail_AuditSaveFailure_DetachesPendingAuditRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedAsync(fx);
+        var service = new AdminApplicationService(fx.Db, new FailingAuditService(fx.Db));
+
+        var result = await service.GetDetailAsync(seed.Application.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.DoesNotContain(fx.Db.ChangeTracker.Entries<AdminAuditLog>(), entry => entry.State == EntityState.Added);
+    }
+
+    private sealed class FailingAuditService(ApplicationDbContext db) : IAdminAuditService
+    {
+        public Task<string> GetRequiredAdminIdAsync() => Task.FromResult("admin-1");
+
+        public Task LogAsync(string action, string targetType, string targetId, string? detail = null)
+        {
+            db.AdminAuditLogs.Add(new AdminAuditLog
+            {
+                AdminUserId = "admin-1",
+                AdminEmail = "admin@example.com",
+                Action = action,
+                TargetType = targetType,
+                TargetId = targetId,
+                Detail = detail
+            });
+            throw new InvalidOperationException("Audit storage is unavailable.");
+        }
+
+        public Task<ServiceResult<hotjob.DTOs.Job.PagedResponse<AdminAuditLogDto>>> GetLogsAsync(
+            int page,
+            int pageSize,
+            string? action = null,
+            string? targetType = null,
+            string? adminEmail = null,
+            DateTime? from = null,
+            DateTime? to = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
     // ------------------------------------------------------------------ erasure
 
     [Fact]

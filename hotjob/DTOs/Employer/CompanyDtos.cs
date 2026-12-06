@@ -35,10 +35,23 @@ public sealed class CompanyPageResponse
     public bool IsOwner { get; set; }
 }
 
+/// <summary>Accepts null/empty/whitespace (clear the field); otherwise delegates to <see cref="UrlAttribute"/>.</summary>
+public sealed class UrlOrEmptyAttribute : ValidationAttribute
+{
+    private readonly UrlAttribute inner = new();
+
+    public UrlOrEmptyAttribute() => ErrorMessage = "The {0} field is not a valid URL.";
+
+    public override bool IsValid(object? value) =>
+        value is null
+        || (value is string text && string.IsNullOrWhiteSpace(text))
+        || inner.IsValid(value);
+}
+
 /// <summary>Owner-editable company fields; null means no change. Name/status are admin-only.</summary>
 public sealed class UpdateCompanyRequest
 {
-    [Url, MaxLength(2048)]
+    [UrlOrEmpty, MaxLength(2048)]
     public string? Website { get; set; }
 
     [MaxLength(100)]

@@ -42,8 +42,9 @@ public sealed class CategoryAdminService(
         var query = dbContext.JobCategories.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim().ToLower();
-            query = query.Where(category => category.Name.ToLower().Contains(term));
+            var pattern = SqlLike.Contains(search.ToLower());
+            query = query.Where(category =>
+                EF.Functions.Like(category.Name.ToLower(), pattern, SqlLike.EscapeCharacter));
         }
 
         var items = await query

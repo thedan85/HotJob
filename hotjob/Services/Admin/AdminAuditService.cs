@@ -78,7 +78,7 @@ public sealed class AdminAuditService(
         if (!string.IsNullOrWhiteSpace(adminEmail))
         {
             var term = adminEmail.Trim();
-            query = query.Where(log => EF.Functions.Like(log.AdminEmail, $"%{term}%"));
+            query = query.Where(log => EF.Functions.Like(log.AdminEmail, SqlLike.Contains(term), SqlLike.EscapeCharacter));
         }
 
         if (from is not null)

@@ -36,6 +36,7 @@ public static class AuditActions
     public const string CategoryUpdate = "Category.Update";
     public const string CategoryDelete = "Category.Delete";
     public const string UserAnonymize = "User.Anonymize";
+    public const string ApplicationView = "Application.View";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -70,8 +71,8 @@ public static class AuditActions
         CategoryCreate,
         CategoryUpdate,
         CategoryDelete,
-        NotificationBroadcast,
-        UserAnonymize
+        UserAnonymize,
+        ApplicationView
     ];
 }
 
@@ -89,6 +90,7 @@ public static class AuditTargetTypes
     public const string Category = "Category";
     public const string Broadcast = "Broadcast";
     public const string Payment = "Payment";
+    public const string Application = "Application";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -103,7 +105,8 @@ public static class AuditTargetTypes
         Plan,
         Category,
         Broadcast,
-        Payment
+        Payment,
+        Application
     ];
 }
 

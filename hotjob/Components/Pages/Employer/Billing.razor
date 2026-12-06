@@ -15,7 +15,7 @@
 
 <PageTitle>Billing &amp; plan | HotJob</PageTitle>
 
-<AuthorizeView Roles="Employer">
+<AuthorizeView Roles="Employer" Context="auth">
     <Authorized Context="auth">
         <div class="workspace-page workspace">
             <section class="workspace-header">
@@ -143,12 +143,39 @@
                 </Authorized>
                 <NotAuthorized>
                     <div class="workspace-page workspace">
-                        <div class="workspace-alert" role="alert">Sign in with an employer account to manage billing.</div>
+                        @if (auth.User.Identity?.IsAuthenticated == true)
+                        {
+                            <div class="workspace-alert" role="alert">
+                                You are signed in as a @SignedInRoleLabel(auth.User). This page is for employer accounts.
+                                @if (auth.User.IsInRole("Candidate"))
+                                {
+                                    <a href="/my-applications">See your applications</a>
+                                }
+                                else if (auth.User.IsInRole("Admin"))
+                                {
+                                    <a href="/admin">Go to the admin dashboard</a>
+                                }
+                                else
+                                {
+                                    <a href="/">Go to the home page</a>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="workspace-alert" role="alert">Sign in with an employer account to manage billing.</div>
+                        }
                     </div>
                 </NotAuthorized>
             </AuthorizeView>
 
 @code {
+    private static string SignedInRoleLabel(System.Security.Claims.ClaimsPrincipal user) =>
+        user.IsInRole("Employer") ? "employer"
+        : user.IsInRole("Admin") ? "administrator"
+        : user.IsInRole("Candidate") ? "candidate"
+        : "user";
+
     private EmployerEntitlement? entitlement;
     private IReadOnlyList<Plan> plans = [];
     private bool isLoading = true;

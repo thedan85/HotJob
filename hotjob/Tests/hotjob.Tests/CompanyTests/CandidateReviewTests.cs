@@ -188,4 +188,163 @@ public sealed class CandidateReviewTests
 
         Assert.Equal(ServiceErrorType.Conflict, again.ErrorType);
     }
+
+    private static async Task<(string OwnerUserId, string OtherUserId, Review Review)> SeedReviewAsync(TestFixture fx, bool hidden = false)
+    {
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
+        var (other, _) = await MatchTestData.CreateCandidateAsync(fx, "minh@example.com");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var review = new Review
+        {
+            CompanyProfileId = company.Id,
+            CandidateId = candidate.Id,
+            RatingScore = 3,
+            ReviewText = "Okay",
+            IsDeleted = hidden
+        };
+        fx.Db.Reviews.Add(review);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        return (candidate.UserId, other.UserId, review);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_OwnVisibleReview_ChangesRatingAndText()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+
+        var result = await CreateService(fx).UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "  Great now  " });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(5, result.Data!.RatingScore);
+        Assert.Equal("Great now", result.Data.ReviewText);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal((5, "Great now"), (stored.RatingScore, stored.ReviewText));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_RejectsInvalidRatingAndLongText()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+        var service = CreateService(fx);
+
+        var badRating = await service.UpdateMyReviewAsync(ownerId, review.Id, new CreateReviewRequest { RatingScore = 0 });
+        var longText = await service.UpdateMyReviewAsync(ownerId, review.Id,
+            new CreateReviewRequest { RatingScore = 4, ReviewText = new string('a', 2001) });
+
+        Assert.Equal(ServiceErrorType.Validation, badRating.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, longText.ErrorType);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal((3, "Okay"), (stored.RatingScore, stored.ReviewText));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_OtherUsersReview_NotFound()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (_, otherId, review) = await SeedReviewAsync(fx);
+
+        var result = await CreateService(fx).UpdateMyReviewAsync(
+            otherId, review.Id, new CreateReviewRequest { RatingScore = 1, ReviewText = "Hijack" });
+
+        Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal((3, "Okay"), (stored.RatingScore, stored.ReviewText));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_HiddenReview_Conflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+
+        var result = await CreateService(fx).UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("hid this review", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task UpdateAndDeleteMyReview_Anonymous_Unauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (_, _, review) = await SeedReviewAsync(fx);
+        var service = CreateService(fx);
+
+        Assert.Equal(ServiceErrorType.Unauthorized,
+            (await service.UpdateMyReviewAsync(null, review.Id, new CreateReviewRequest { RatingScore = 4 })).ErrorType);
+        Assert.Equal(ServiceErrorType.Unauthorized,
+            (await service.DeleteMyReviewAsync(null, review.Id)).ErrorType);
+    }
+
+    [Fact]
+    public async Task DeleteMyReview_OwnVisibleReview_RemovesIt()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+
+        var result = await CreateService(fx).DeleteMyReviewAsync(ownerId, review.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(await fx.Db.Reviews.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task DeleteMyReview_ReportedReview_Conflict_KeepsReviewAndReports()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx);
+        fx.Db.ReviewReports.Add(new ReviewReport
+        {
+            ReviewId = review.Id,
+            ReporterUserId = otherId,
+            Reason = ReviewReportReason.Other,
+            Details = "Spam"
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await CreateService(fx).DeleteMyReviewAsync(ownerId, review.Id);
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("moderation reports", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.Single(await fx.Db.Reviews.AsNoTracking().ToListAsync());
+        Assert.Single(await fx.Db.ReviewReports.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task DeleteMyReview_OtherUsersReview_NotFound_AndHiddenReview_Conflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx);
+        var service = CreateService(fx);
+
+        Assert.Equal(ServiceErrorType.NotFound, (await service.DeleteMyReviewAsync(otherId, review.Id)).ErrorType);
+        Assert.Single(await fx.Db.Reviews.AsNoTracking().ToListAsync());
+
+        var tracked = await fx.Db.Reviews.SingleAsync(row => row.Id == review.Id);
+        tracked.IsDeleted = true;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ServiceErrorType.Conflict, (await service.DeleteMyReviewAsync(ownerId, review.Id)).ErrorType);
+        Assert.Contains(await fx.Db.Reviews.AsNoTracking().ToListAsync(), row => row.Id == review.Id);
+    }
+
+    [Fact]
+    public async Task Eligibility_HiddenExistingReview_ReasonSaysHiddenByModerator()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+
+        var eligibility = await CreateService(fx).GetReviewEligibilityAsync(ownerId, review.CompanyProfileId);
+
+        Assert.True(eligibility.Success, string.Join("; ", eligibility.Errors));
+        Assert.False(eligibility.Data!.CanReview);
+        Assert.Contains("hidden by a moderator", eligibility.Data.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.NotNull(eligibility.Data.ExistingReview);
+    }
 }

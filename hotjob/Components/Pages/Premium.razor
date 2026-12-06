@@ -16,7 +16,7 @@
 
 <PageTitle>Candidate Premium | HotJob</PageTitle>
 
-<AuthorizeView Roles="Candidate">
+<AuthorizeView Roles="Candidate" Context="auth">
     <Authorized>
         <div class="premium-page">
             <section class="premium-hero" aria-labelledby="premium-title">
@@ -141,15 +141,38 @@
                     Premium
                 </p>
                 <h1 id="premium-title">Candidate <span class="premium-title-accent">Premium</span> plan</h1>
-                <p class="premium-lede">
-                    Please <a href="/login">sign in</a> with a candidate account to view the Premium plan.
-                </p>
+                @if (auth.User.Identity?.IsAuthenticated == true)
+                {
+                    <p class="premium-lede">
+                        You are signed in as an @SignedInRoleLabel(auth.User). This page is for candidate accounts.
+                        @if (auth.User.IsInRole("Employer"))
+                        {
+                            <a href="/employer/jobs">Go to your employer jobs</a>
+                        }
+                        else
+                        {
+                            <a href="/">Go to the home page</a>
+                        }
+                    </p>
+                }
+                else
+                {
+                    <p class="premium-lede">
+                        Please <a href="/login">sign in</a> with a candidate account to view the Premium plan.
+                    </p>
+                }
             </section>
         </div>
     </NotAuthorized>
 </AuthorizeView>
 
 @code {
+    private static string SignedInRoleLabel(System.Security.Claims.ClaimsPrincipal user) =>
+        user.IsInRole("Employer") ? "employer"
+        : user.IsInRole("Admin") ? "administrator"
+        : user.IsInRole("Candidate") ? "candidate"
+        : "user";
+
     private Plan? plan;
     private CandidatePremiumStatus? status;
     private bool isLoading = true;

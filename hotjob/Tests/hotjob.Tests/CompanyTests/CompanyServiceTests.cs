@@ -111,6 +111,22 @@ public sealed class CompanyServiceTests
     }
 
     [Fact]
+    public async Task List_Search_TreatsWildcardsLiterally()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await SeedCompanyAsync(fx, "100% Remote Co");
+        await SeedCompanyAsync(fx, "100X Remote Co");
+        await SeedCompanyAsync(fx, "Under_score Co");
+        await SeedCompanyAsync(fx, "UnderXscore Co");
+
+        var percent = await CreateService(fx).ListAsync(new CompanyListQuery { Search = "100%" });
+        var underscore = await CreateService(fx).ListAsync(new CompanyListQuery { Search = "Under_" });
+
+        Assert.Equal(["100% Remote Co"], percent.Data!.Items.Select(company => company.CompanyName).ToArray());
+        Assert.Equal(["Under_score Co"], underscore.Data!.Items.Select(company => company.CompanyName).ToArray());
+    }
+
+    [Fact]
     public async Task List_IndustryFilter_MultiSelect()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -442,6 +458,46 @@ public sealed class EmployerCompanyServiceTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal("https://co.example.com", result.Data!.Website);
         Assert.Equal(CompanyScale.From10To49, result.Data.Scale);
+    }
+
+    [Fact]
+    public async Task Update_EmptyWebsite_ClearsExistingWebsite()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var set = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "https://co.example.com" });
+        Assert.True(set.Success, string.Join("; ", set.Errors));
+        Assert.Equal("https://co.example.com", set.Data!.Website);
+
+        var cleared = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "" });
+        Assert.True(cleared.Success, string.Join("; ", cleared.Errors));
+        Assert.Null(cleared.Data!.Website);
+        Assert.Null(fx.Db.CompanyProfiles.First().Website);
+
+        var whitespace = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "https://again.example.com" });
+        Assert.True(whitespace.Success, string.Join("; ", whitespace.Errors));
+        var clearedAgain = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "   " });
+        Assert.True(clearedAgain.Success, string.Join("; ", clearedAgain.Errors));
+        Assert.Null(clearedAgain.Data!.Website);
+    }
+
+    [Fact]
+    public async Task Update_InvalidWebsite_Rejected_ValidWebsiteAccepted()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var invalid = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "not a url" });
+        Assert.False(invalid.Success);
+        Assert.Equal(ServiceErrorType.Validation, invalid.ErrorType);
+        Assert.Null(fx.Db.CompanyProfiles.First().Website);
+
+        var valid = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Website = "https://co.example.com/path?q=1" });
+        Assert.True(valid.Success, string.Join("; ", valid.Errors));
+        Assert.Equal("https://co.example.com/path?q=1", valid.Data!.Website);
     }
 
     [Fact]

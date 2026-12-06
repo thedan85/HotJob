@@ -150,10 +150,10 @@ public sealed class CandidateService(
     {
         if (!string.IsNullOrWhiteSpace(filter.Search))
         {
-            var pattern = $"%{filter.Search.Trim()}%";
+            var pattern = SqlLike.Contains(filter.Search);
             query = query.Where(application =>
-                EF.Functions.Like(application.JobPosting.Title, pattern)
-                || EF.Functions.Like(application.JobPosting.Company.CompanyName, pattern));
+                EF.Functions.Like(application.JobPosting.Title, pattern, SqlLike.EscapeCharacter)
+                || EF.Functions.Like(application.JobPosting.Company.CompanyName, pattern, SqlLike.EscapeCharacter));
         }
 
         return filter.StatusGroup?.Trim().ToLowerInvariant() switch

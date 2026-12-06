@@ -124,4 +124,88 @@ public sealed class EmployerGuardTests
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
     }
+
+    private static ApplicantService ApplicantSvc(TestFixture fx) =>
+        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
+
+    private static async Task<(string UserId, int AppId)> SeedGuardScenarioAsync(
+        TestFixture fx, string email, MembershipStatus membership, CompanyStatus companyStatus, bool employerActive = true)
+    {
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var company = new CompanyProfile { CompanyName = $"Co {email}", Status = companyStatus };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = company.Id,
+            FullName = "HR",
+            MembershipStatus = membership,
+            IsActive = employerActive
+        });
+        await fx.Db.SaveChangesAsync();
+        var appId = await SeedApplicationAsync(fx, company.Id);
+        foreach (var e in fx.Db.ChangeTracker.Entries().ToArray()) e.State = EntityState.Detached;
+        return (user.Id, appId);
+    }
+
+    [Fact]
+    public async Task PendingMembership_AwaitingApprovalMessage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, appId) = await SeedGuardScenarioAsync(fx, "pending@example.com", MembershipStatus.Pending, CompanyStatus.Approved);
+
+        var result = await ApplicantSvc(fx).GetDetailAsync(userId, appId);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Contains("awaiting approval", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RejectedMembership_RejectedMessage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, appId) = await SeedGuardScenarioAsync(fx, "rejected@example.com", MembershipStatus.Rejected, CompanyStatus.Approved);
+
+        var result = await ApplicantSvc(fx).GetDetailAsync(userId, appId);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Contains("was rejected", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task SuspendedEmployer_SuspendedMessage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, appId) = await SeedGuardScenarioAsync(fx, "suspended@example.com", MembershipStatus.Active, CompanyStatus.Approved, employerActive: false);
+
+        var result = await ApplicantSvc(fx).GetDetailAsync(userId, appId);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Contains("suspended", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task PendingCompany_AwaitingApprovalMessage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, appId) = await SeedGuardScenarioAsync(fx, "co-pending@example.com", MembershipStatus.Active, CompanyStatus.Pending);
+
+        var result = await ApplicantSvc(fx).GetDetailAsync(userId, appId);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Contains("awaiting approval", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task RejectedCompany_RejectedMessage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, appId) = await SeedGuardScenarioAsync(fx, "co-rejected@example.com", MembershipStatus.Active, CompanyStatus.Rejected);
+
+        var result = await ApplicantSvc(fx).GetDetailAsync(userId, appId);
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Contains("was rejected", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+    }
 }

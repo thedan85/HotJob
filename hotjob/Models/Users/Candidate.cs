@@ -68,6 +68,9 @@ public class Candidate
     /// <summary>When true, approved employers can find this candidate in candidate search.</summary>
     public bool IsDiscoverable { get; set; }
 
+    /// <summary>When true, job alerts are created for published jobs matching this candidate's best CV.</summary>
+    public bool JobAlertsEnabled { get; set; } = true;
+
     /// <summary>Premium plan last bought.</summary>
     public Billing.Plan? PremiumPlan { get; set; }
 

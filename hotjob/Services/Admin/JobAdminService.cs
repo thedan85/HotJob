@@ -5,6 +5,7 @@ using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
+using hotjob.Models.Users;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
 using Microsoft.EntityFrameworkCore;
@@ -69,10 +70,10 @@ public sealed class JobAdminService(
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = $"%{search.Trim()}%";
+            var term = SqlLike.Contains(search);
             query = query.Where(j =>
-                EF.Functions.Like(j.Title, term) ||
-                EF.Functions.Like(j.Company.CompanyName, term));
+                EF.Functions.Like(j.Title, term, SqlLike.EscapeCharacter) ||
+                EF.Functions.Like(j.Company.CompanyName, term, SqlLike.EscapeCharacter));
         }
 
         var ordered = status == JobStatus.PendingApproval
@@ -97,7 +98,8 @@ public sealed class JobAdminService(
                 j.ModeratedAt,
                 j.ModerationReason,
                 j.CompanyProfileId,
-                j.FeaturedUntil))
+                j.FeaturedUntil,
+                j.Company.IsActive && j.Company.Status == CompanyStatus.Approved))
             .ToListAsync(cancellationToken);
 
         return ServiceResult<PagedResponse<JobListItemDto>>.Ok(new PagedResponse<JobListItemDto>
