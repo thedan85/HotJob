@@ -2,6 +2,7 @@
 @rendermode InteractiveServer
 @using hotjob.DTOs.Admin
 @using hotjob.Services.Admin
+@using hotjob.Services.Common
 @inject IAdminApplicationService ApplicationService
 
 <PageTitle>Application detail | HotJob</PageTitle>
@@ -156,12 +157,12 @@
                     {
                         <div style="overflow-x:auto">
                             <table class="admin-table">
-                                <thead><tr><th>Date (UTC)</th><th>Type</th><th>Where</th><th>Status</th><th>Notes</th></tr></thead>
+                                <thead><tr><th>Date (Vietnam time, UTC+7)</th><th>Type</th><th>Where</th><th>Status</th><th>Notes</th></tr></thead>
                                 <tbody>
                                     @foreach (var interview in detail.Interviews)
                                     {
                                         <tr>
-                                            <td>@interview.InterviewDate.ToString("dd MMM yyyy HH:mm")</td>
+                                            <td>@VietnamTime.ToVietnam(interview.InterviewDate).ToString("dd MMM yyyy HH:mm")</td>
                                             <td>@(interview.Type ?? "-")</td>
                                             <td>@(interview.LocationOrLink ?? "-")</td>
                                             <td>@interview.Status</td>

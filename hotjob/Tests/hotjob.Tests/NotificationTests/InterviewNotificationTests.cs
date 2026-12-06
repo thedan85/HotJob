@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Employer;
 using hotjob.Models;
@@ -189,13 +190,112 @@ public sealed class InterviewNotificationTests
         Assert.False(scheduled.IsRead);
         Assert.Contains("Round 4", scheduled.Content!);
         Assert.Contains("Onsite", scheduled.Content!);
-        Assert.Contains("2026-12-01 09:30 UTC", scheduled.Content!);
+        Assert.Contains("2026-12-01 16:30 Vietnam time (UTC+7)", scheduled.Content!);
         Assert.Contains("https://meet.example/room", scheduled.Content!);
         Assert.Contains("bring portfolio", scheduled.Content!);
         Assert.Contains("Backend Engineer", scheduled.Content!);
         Assert.InRange(scheduled.Content!.Length, 1, 2000);
         Assert.Single(fx.Db.Notifications.AsNoTracking());
         Assert.Equal(new[] { candidateUserId }, push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Create_UnspecifiedDate_TreatedAsUtcTicksAndStoredUnchanged()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var unspecified = DateTime.SpecifyKind(InterviewDate, DateTimeKind.Unspecified);
+
+        var created = await Interviews(fx, clock).CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = unspecified,
+            InterviewType = InterviewType.Online
+        });
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        Assert.Equal(DateTimeKind.Utc, created.Data!.InterviewDate.Kind);
+        Assert.Equal(InterviewDate.Ticks, created.Data.InterviewDate.Ticks);
+        // API wire contract preserved: UTC instants serialize with the Z suffix.
+        Assert.Contains("2026-12-01T09:30:00Z", JsonSerializer.Serialize(created.Data));
+        Assert.Equal(InterviewDate.Ticks,
+            Assert.Single(fx.Db.Interviews.AsNoTracking()).InterviewDate.Ticks);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Create_LocalDate_StoredAsSameInstantInUtc()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        // 16:30 at +07 is the same instant as 09:30Z, whatever the server zone is.
+        var local = new DateTimeOffset(2026, 12, 1, 16, 30, 0, TimeSpan.FromHours(7)).LocalDateTime;
+        Assert.Equal(DateTimeKind.Local, local.Kind);
+
+        var created = await Interviews(fx, clock).CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = local,
+            InterviewType = InterviewType.Online
+        });
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        Assert.Equal(DateTimeKind.Utc, created.Data!.InterviewDate.Kind);
+        Assert.Equal(InterviewDate.Ticks, created.Data!.InterviewDate.Ticks);
+        Assert.Equal(InterviewDate.Ticks,
+            Assert.Single(fx.Db.Interviews.AsNoTracking()).InterviewDate.Ticks);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Create_UnspecifiedDate_FutureValidationUsesUtcTicks()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var service = Interviews(fx, clock);
+
+        // Boundary: exactly "now" (UTC ticks) is not in the future.
+        var atNow = await service.CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = DateTime.SpecifyKind(Clock.UtcDateTime, DateTimeKind.Unspecified),
+            InterviewType = InterviewType.Online
+        });
+        Assert.Equal(ServiceErrorType.Validation, atNow.ErrorType);
+
+        // Three hours of UTC ticks ahead is future even though the same wall
+        // clock reading is already past in Vietnam time.
+        var ahead = await service.CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = DateTime.SpecifyKind(Clock.UtcDateTime.AddHours(3), DateTimeKind.Unspecified),
+            InterviewType = InterviewType.Online
+        });
+
+        Assert.True(ahead.Success, string.Join("; ", ahead.Errors));
+        Assert.Equal(Clock.UtcDateTime.AddHours(3).Ticks, ahead.Data!.InterviewDate.Ticks);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Update_UnspecifiedDate_TreatedAsUtcTicks()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync();
+        var clock = new FakeTimeProvider(Clock);
+        var service = Interviews(fx, clock);
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock);
+        Detach(fx);
+        var moved = DateTime.SpecifyKind(InterviewDate.AddDays(2), DateTimeKind.Unspecified);
+
+        var updated = await service.UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { InterviewDate = moved });
+
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        Assert.Equal(DateTimeKind.Utc, updated.Data!.InterviewDate.Kind);
+        Assert.Equal(moved.Ticks, updated.Data!.InterviewDate.Ticks);
+        Assert.Equal(moved.Ticks,
+            Assert.Single(fx.Db.Interviews.AsNoTracking()).InterviewDate.Ticks);
         await fx.DisposeAsync();
     }
 
@@ -306,7 +406,7 @@ public sealed class InterviewNotificationTests
         Assert.Contains("Phone", note.Content!);
         Assert.Contains("Room 9", note.Content!);
         Assert.Contains("new notes", note.Content!);
-        Assert.Contains("2026-12-02 09:30 UTC", note.Content!);
+        Assert.Contains("2026-12-02 16:30 Vietnam time (UTC+7)", note.Content!);
         Assert.Equal(new[] { candidateUserId }, push.UserIds);
         await fx.DisposeAsync();
     }

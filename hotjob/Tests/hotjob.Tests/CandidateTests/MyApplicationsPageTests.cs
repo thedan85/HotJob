@@ -84,7 +84,7 @@ public sealed class MyApplicationsPageTests
     }
 
     [Fact]
-    public async Task MyApplications_InterviewTimeIsUtc()
+    public async Task MyApplications_InterviewTimeIsVietnamTime()
     {
         await using var ui = await MyApplicationsPage.CreateAsync(
             applicationCount: 1,
@@ -92,7 +92,21 @@ public sealed class MyApplicationsPageTests
 
         var html = await ui.HtmlAsync();
 
-        Assert.Contains("Tue 01 Dec, 10:30 UTC", html);
+        // Razor HTML-encodes '+' as &#x2B; in rendered markup.
+        Assert.Contains("Tue 01 Dec, 17:30 Vietnam time (UTC&#x2B;7)", html);
+        Assert.DoesNotContain("Tue 01 Dec, 10:30 UTC", html);
+    }
+
+    [Fact]
+    public async Task MyApplications_InterviewTimeVietnamRollsOverMidnight()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            interviewAt: new DateTime(2026, 12, 1, 18, 30, 0, DateTimeKind.Utc));
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("Wed 02 Dec, 01:30 Vietnam time (UTC&#x2B;7)", html);
     }
 
     [Fact]

@@ -9,10 +9,12 @@
 @using hotjob.DTOs.Authentication
 @using hotjob.Services.Account
 @using hotjob.Services.Authentication
+@using hotjob.Services.Common
 @using hotjob.Services.Company
 @inject AuthSession AuthSession
 @inject IAccountService AccountService
 @inject ICompanyService CompanyService
+@inject CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject HotJobAuthStateProvider AuthStateProvider
 @inject IJSRuntime JS
@@ -28,7 +30,11 @@
             <h1 id="be-title">Become an employer</h1>
             <p class="be-lede">Upgrade your candidate account to post jobs and manage applicants. Your candidate profile stays intact.</p>
 
-            @if (alreadyEmployer)
+            @if (isLoading)
+            {
+                <div class="be-notice" role="status" aria-busy="true">Loading your employer upgrade…</div>
+            }
+            else if (alreadyEmployer)
             {
                 <div class="be-notice" role="status">
                     You are already an employer. <a href="/employer/jobs">Go to My Jobs</a>.
@@ -102,7 +108,7 @@
                         <div class="form-message @(isSuccess ? "success" : "error")" role="alert">@message</div>
                     }
 
-                    <button class="submit-button" type="submit" disabled="@isSubmitting">
+                    <button class="submit-button" type="submit" disabled="@(isSubmitting || isLoading || !hasLoaded)">
                         @(isSubmitting ? "Upgrading…" : "Become an employer")
                         <span aria-hidden="true">→</span>
                     </button>
@@ -129,6 +135,11 @@
     private string? message;
     private string? userId;
     private bool hasLoaded;
+    private bool isLoading = true;
+    private bool isInitializing;
+    private bool disposed;
+    private string? loadedFor;
+    private AuthenticationState? pendingState;
 
     protected override async Task OnInitializedAsync()
     {
@@ -143,63 +154,292 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        try
         {
+            var state = await task;
+            if (disposed)
+            {
+                return;
+            }
+
             await InvokeAsync(async () =>
             {
-                await LoadAsync();
-                StateHasChanged();
+                if (disposed)
+                {
+                    return;
+                }
+
+                if (state.User.Identity?.IsAuthenticated == true)
+                {
+                    await LoadAsync(state);
+                }
+                else
+                {
+                    ResetForSignOut();
+                }
+
+                if (!disposed)
+                {
+                    StateHasChanged();
+                }
             });
+        }
+        catch (Exception exception) when (disposed && (exception is ObjectDisposedException or InvalidOperationException))
+        {
+            // The circuit is gone; there is nothing left to update.
         }
     }
 
-    public void Dispose() =>
-        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
-
-    private async Task LoadAsync()
+    public void Dispose()
     {
-        if (hasLoaded)
+        disposed = true;
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+    }
+
+    private static string? UserIdOf(AuthenticationState state) =>
+        state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
+
+    private static string LoadKey(AuthenticationState state, string userId) =>
+        $"{userId}|{state.User.IsInRole("Employer")}";
+
+    private void ResetPageData()
+    {
+        userId = null;
+        alreadyEmployer = false;
+        hasLoaded = false;
+        loadedFor = null;
+        isLoadingCompanies = true;
+        companies = Array.Empty<CompanyListItemDto>();
+        form = new UpgradeToEmployerRequest();
+        createNewCompany = false;
+        message = null;
+        isSuccess = false;
+    }
+
+    private void ResetForSignOut()
+    {
+        ResetPageData();
+        pendingState = null;
+        isLoading = true;
+    }
+
+    private async Task LoadAsync(AuthenticationState? knownState = null)
+    {
+        if (disposed)
         {
             return;
         }
 
-        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
-        userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
-        alreadyEmployer = state.User.IsInRole("Employer");
-        if (alreadyEmployer || userId is null)
+        var state = knownState ?? await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        var currentUserId = UserIdOf(state);
+        if (string.IsNullOrWhiteSpace(currentUserId))
         {
+            return;
+        }
+
+        var loadKey = LoadKey(state, currentUserId);
+
+        if (isInitializing)
+        {
+            // A load is already running. Remember the newest identity instead
+            // of dropping this notification: the running loop retries with it
+            // when its current attempt finishes (see LoadOnceAsync).
+            pendingState = state;
+            return;
+        }
+
+        // Already loaded for exactly this identity/role: nothing to redo.
+        // A different user or role (without sign-out in between) falls
+        // through and reloads below.
+        if (hasLoaded && string.Equals(loadedFor, loadKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        while (!disposed)
+        {
+            // Set synchronously, before the first database await, so a
+            // restoration notification racing OnInitializedAsync is recorded
+            // as pending instead of starting a second concurrent load.
+            isInitializing = true;
+            isLoading = true;
+            isLoadingCompanies = true;
+
+            var retryState = await LoadOnceAsync(state, loadKey, currentUserId);
+
+            isInitializing = false;
             isLoadingCompanies = false;
-            return;
+            if (retryState is null || disposed)
+            {
+                break;
+            }
+
+            // The identity was superseded while loading: discard the stale
+            // attempt's data and retry with the newest authentication state
+            // inside this same loop, rather than waiting for another
+            // notification that may never come.
+            ResetPageData();
+            pendingState = null;
+            state = retryState;
+            currentUserId = UserIdOf(state);
+            if (string.IsNullOrWhiteSpace(currentUserId))
+            {
+                isLoading = true;
+                break;
+            }
+
+            loadKey = LoadKey(state, currentUserId);
         }
+    }
 
-        hasLoaded = true;
-
-        var profile = await AccountService.GetProfileAsync(userId);
-        if (profile.Success)
+    /// <summary>
+    /// Loads profile/companies for one identity. Returns the authentication
+    /// state to retry with when this attempt was superseded by a newer
+    /// identity (notified while loading, or found by re-reading the session),
+    /// or <c>null</c> when the attempt is terminal: loaded, failed, signed
+    /// out, or disposed. <see cref="isLoading"/> is set for terminal outcomes;
+    /// the caller keeps it set when retrying.
+    /// </summary>
+    private async Task<AuthenticationState?> LoadOnceAsync(
+        AuthenticationState state, string loadKey, string currentUserId)
+    {
+        try
         {
-            form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
-            form.Position = profile.Data.Candidate?.Position;
-        }
+            userId = currentUserId;
+            alreadyEmployer = state.User.IsInRole("Employer");
+            loadedFor = loadKey;
 
-        var result = await CompanyService.ListAsync(new CompanyListQuery { Page = 1 });
-        if (result.Success)
+            if (!alreadyEmployer)
+            {
+                var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
+                if (profile.Success)
+                {
+                    form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
+                    form.Position = profile.Data.Candidate?.Position;
+                }
+
+                var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = 1 }));
+                if (result.Success)
+                {
+                    companies = result.Data!.Items;
+                }
+                else
+                {
+                    message ??= "We could not load the companies you can join right now. You can still create a new company below.";
+                }
+            }
+
+            if (disposed)
+            {
+                return null;
+            }
+
+            // A newer identity arrived while this attempt was loading:
+            // retry with it instead of completing stale data. A pending
+            // state for this same identity/role is just a duplicate.
+            if (pendingState is { } nextState)
+            {
+                var nextUserId = UserIdOf(nextState);
+                if (!string.IsNullOrWhiteSpace(nextUserId)
+                    && !string.Equals(LoadKey(nextState, nextUserId), loadKey, StringComparison.Ordinal))
+                {
+                    return nextState;
+                }
+
+                pendingState = null;
+            }
+
+            // The session may have been replaced or cleared while loading
+            // without its notification being recorded above; re-read it and
+            // retry with whatever identity is current now.
+            if (!string.Equals(AuthSession.Tokens?.UserId, currentUserId, StringComparison.Ordinal))
+            {
+                var freshState = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+                var freshUserId = UserIdOf(freshState);
+                if (freshState.User.Identity?.IsAuthenticated != true
+                    || string.IsNullOrWhiteSpace(freshUserId))
+                {
+                    ResetForSignOut();
+                    return null;
+                }
+
+                if (!string.Equals(LoadKey(freshState, freshUserId), loadKey, StringComparison.Ordinal))
+                {
+                    pendingState = freshState;
+                    return freshState;
+                }
+
+                // Same identity/role on a refreshed token: fall through.
+            }
+
+            hasLoaded = true;
+            isLoading = false;
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            companies = result.Data!.Items;
-        }
+            Logger.LogError(exception, "Employer upgrade page failed to load for {UserId}.", currentUserId);
+            loadedFor = null;
+            hasLoaded = false;
 
-        isLoadingCompanies = false;
+            // Failures of a superseded attempt must not strand the page on
+            // the old identity's error: retry with the newest identity.
+            if (pendingState is { } nextState)
+            {
+                var nextUserId = UserIdOf(nextState);
+                if (!string.IsNullOrWhiteSpace(nextUserId)
+                    && !string.Equals(LoadKey(nextState, nextUserId), loadKey, StringComparison.Ordinal))
+                {
+                    return nextState;
+                }
+
+                pendingState = null;
+            }
+
+            message = "We could not load your account details right now. Please refresh the page and try again.";
+            isLoading = false;
+            return null;
+        }
     }
 
     private async Task SubmitAsync()
     {
-        if (userId is null || isSubmitting)
+        if (isSubmitting)
         {
             return;
         }
 
         message = null;
         isSuccess = false;
+
+        // Re-read identity fresh: the snapshot captured at load time can be stale
+        // (session restored after first render, or signed out since).
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        var currentUserId = UserIdOf(state);
+        if (state.User.Identity?.IsAuthenticated != true || string.IsNullOrWhiteSpace(currentUserId))
+        {
+            message = "Your session is not ready yet. Please sign in again and try once more.";
+            return;
+        }
+
+        if (state.User.IsInRole("Employer"))
+        {
+            alreadyEmployer = true;
+            message = "You are already an employer.";
+            return;
+        }
+
+        // Refuse unless the completed load belongs to the current
+        // identity/role: a stale load for a previous user must never
+        // submit under the newly signed-in identity.
+        if (isLoading || isInitializing || !hasLoaded
+            || !string.Equals(loadedFor, LoadKey(state, currentUserId), StringComparison.Ordinal))
+        {
+            message = "Please wait while your account details finish loading, then try again.";
+            return;
+        }
+
+        userId = currentUserId;
 
         // The API accepts exactly one of the two company targets.
         if (createNewCompany)
@@ -214,7 +454,7 @@
         isSubmitting = true;
         try
         {
-            var result = await AccountService.UpgradeToEmployerAsync(userId, form);
+            var result = await CircuitDbGate.RunAsync(() => AccountService.UpgradeToEmployerAsync(currentUserId, form));
             if (result.Success)
             {
                 isSuccess = true;
@@ -223,7 +463,10 @@
                 return;
             }
 
-            message = string.Join(" ", result.Errors);
+            var joined = string.Join(" ", result.Errors);
+            message = string.IsNullOrWhiteSpace(joined)
+                ? "We could not upgrade your account right now. Please try again."
+                : joined;
         }
         catch (OperationCanceledException)
         {

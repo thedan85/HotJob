@@ -95,6 +95,149 @@
     letter-spacing: .12em;
 }
 
+/* ---------- Taxonomy (categories + skills) ---------- */
+
+.ej-taxonomy-block {
+    align-self: start;
+    gap: 8px;
+}
+
+.ej-taxonomy-block > span:first-child {
+    color: var(--hj-ink);
+}
+
+.ej-taxonomy-search {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    color: var(--hj-ink);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+
+.ej-taxonomy-search input {
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.ej-category-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.ej-form .ej-category-option {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 9px 12px;
+    border: 1px solid var(--hj-border);
+    border-radius: var(--hj-radius-sm);
+    background: var(--hj-surface);
+    color: var(--hj-ink);
+    font-family: var(--hj-font);
+    font-size: 14px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: pointer;
+}
+
+.ej-form .ej-category-option:has(input:checked) {
+    border-color: var(--hj-primary);
+    background: var(--hj-surface-tint);
+}
+
+.ej-form .ej-category-option input[type="checkbox"] {
+    flex: 0 0 auto;
+    width: 20px;
+    min-height: 20px;
+    height: 20px;
+    margin: 0;
+    padding: 0;
+    accent-color: var(--hj-primary);
+}
+
+.ej-form .ej-category-option input[type="checkbox"]:focus-visible {
+    outline: none;
+    box-shadow: var(--hj-focus);
+}
+
+.ej-skill-row {
+    display: grid;
+    grid-template-columns: minmax(220px, 1.6fr) 132px 150px auto;
+    gap: 12px;
+    align-items: end;
+    padding: 14px;
+    border: 1px solid var(--hj-border);
+    border-radius: var(--hj-radius-md);
+    background: var(--hj-surface);
+}
+
+.ej-skill-row .workspace-field {
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.ej-skill-row .workspace-field > span {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+}
+
+.ej-skill-row .validation-message {
+    color: var(--hj-danger);
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: none;
+}
+
+.ej-skill-remove {
+    align-self: end;
+}
+
+.ej-skill-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+}
+
+.ej-taxonomy-error {
+    color: var(--hj-danger);
+    font-weight: 600;
+}
+
+@media (max-width: 900px) {
+    .ej-skill-row {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .ej-skill-name-field {
+        grid-column: 1 / -1;
+    }
+
+    .ej-skill-remove {
+        grid-column: 1 / -1;
+        justify-self: start;
+    }
+}
+
+@media (max-width: 640px) {
+    .ej-category-list {
+        grid-template-columns: 1fr;
+    }
+
+    .ej-skill-row {
+        grid-template-columns: 1fr;
+    }
+}
+
 /* ---------- Postings table ---------- */
 
 .workspace-card.ej-table-card {

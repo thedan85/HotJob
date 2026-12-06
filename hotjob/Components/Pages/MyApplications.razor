@@ -183,7 +183,7 @@
                                                 {
                                                     <li class="ma-interview">
                                                         <span class="ma-interview-date">
-                                                            @UtcLabel(interview.InterviewDate, "ddd dd MMM, HH:mm 'UTC'")
+                                                            @VietnamTime.ToVietnam(interview.InterviewDate).ToString("ddd dd MMM, HH:mm 'Vietnam time (UTC+7)'", CultureInfo.InvariantCulture)
                                                         </span>
                                                         <span class="ma-interview-detail">
                                                             @(interview.InterviewType?.ToString() ?? "Interview")
