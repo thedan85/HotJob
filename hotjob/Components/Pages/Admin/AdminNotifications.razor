@@ -2,10 +2,13 @@
 @layout Layout.AdminLayout
 @rendermode InteractiveServer
 @using System.Threading
+@using hotjob.DTOs.Admin
 @using hotjob.DTOs.Notifications
+@using hotjob.Models.Users
 @using hotjob.Services.Admin
 @using hotjob.Services.Common
 @inject IAdminBroadcastService BroadcastService
+@inject ICompanyAdminService CompanyAdminService
 @inject CircuitDbGate Gate
 
 <PageTitle>Admin broadcasts | HotJob</PageTitle>
@@ -31,13 +34,32 @@
                             <legend class="visually-hidden">Broadcast message</legend>
                             <label class="workspace-field">
                                 <span>Audience <span aria-hidden="true">*</span><span class="visually-hidden">(required)</span></span>
-                                <InputSelect id="ab-audience" @bind-Value="draft.Audience" disabled="@ChoicesLocked">
+                                <InputSelect id="ab-audience" @bind-Value="draft.Audience" @bind-Value:after="OnAudienceChangedAsync" disabled="@ChoicesLocked">
                                     <option value="All">All active users</option>
                                     <option value="Candidate">Candidates</option>
                                     <option value="Employer">Employers</option>
+                                    <option value="Company">One company</option>
                                 </InputSelect>
                                 <ValidationMessage For="() => draft.Audience" />
                             </label>
+                            @if (draft.Audience == "Company")
+                            {
+                                <label class="workspace-field">
+                                    <span>Company <span aria-hidden="true">*</span></span>
+                                    <InputSelect id="ab-company" @bind-Value="draft.CompanyId" @bind-Value:after="RefreshRecipientCountAsync" disabled="@ChoicesLocked">
+                                        <option value="">Choose a company…</option>
+                                        @foreach (var company in companies)
+                                        {
+                                            <option value="@company.Id">@company.CompanyName</option>
+                                        }
+                                    </InputSelect>
+                                    <ValidationMessage For="() => draft.CompanyId" />
+                                </label>
+                            }
+                            @if (recipientCount is { } count)
+                            {
+                                <span class="workspace-hint">@count active recipient(s).</span>
+                            }
                             <label class="workspace-field">
                                 <span>Title <span aria-hidden="true">*</span><span class="visually-hidden">(required)</span></span>
                                 <InputText id="ab-title" maxlength="200" @bind-Value="draft.Title" disabled="@ChoicesLocked" />
@@ -62,7 +84,7 @@
                 <section class="workspace-card" aria-labelledby="ab-confirm-heading" aria-busy="@(Busy ? "true" : "false")">
                     <h2 id="ab-confirm-heading">Confirm broadcast</h2>
                     <dl class="ab-summary">
-                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Audience</dt><dd>@AudienceLabel(captured!)</dd>
                         <dt>Title</dt><dd>@captured.Title</dd>
                         <dt>Content</dt><dd>@captured.Content</dd>
                     </dl>
@@ -82,7 +104,7 @@
                     <p>@statusMessage</p>
                     <p class="workspace-notice">Do not send again unless you intend a second message: this broadcast may already have been delivered.</p>
                     <dl class="ab-summary">
-                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Audience</dt><dd>@AudienceLabel(captured!)</dd>
                         <dt>Title</dt><dd>@captured.Title</dd>
                         <dt>Content</dt><dd>@captured.Content</dd>
                     </dl>
@@ -100,7 +122,7 @@
                     <h2 id="ab-result-heading">Broadcast sent</h2>
                     <p class="workspace-stat-value">@(result!.RecipientCount) recipients notified.</p>
                     <dl class="ab-summary">
-                        <dt>Audience</dt><dd>@captured!.Audience</dd>
+                        <dt>Audience</dt><dd>@AudienceLabel(captured!)</dd>
                         <dt>Title</dt><dd>@captured.Title</dd>
                         <dt>Content</dt><dd>@captured.Content</dd>
                     </dl>
@@ -142,6 +164,9 @@
     private string? statusMessage;
     private string? newIntentWarning;
     private int sending;
+    private IReadOnlyList<CompanyListItemDto> companies = [];
+    private bool companiesLoaded;
+    private int? recipientCount;
 
     private bool Busy => Volatile.Read(ref sending) == 1;
     private bool ChoicesLocked => Busy || newIntentWarning is not null;
@@ -159,6 +184,7 @@
         {
             RequestId = Guid.NewGuid(),
             Audience = draft.Audience,
+            CompanyId = draft.Audience == "Company" ? draft.CompanyId : null,
             Title = draft.Title?.Trim() ?? string.Empty,
             Content = draft.Content?.Trim() ?? string.Empty
         };
@@ -218,6 +244,36 @@
             : "The previous broadcast may already have been delivered. Starting a new one creates a new request and can send a duplicate message.";
     }
 
+    private string AudienceLabel(CreateBroadcastRequest request) =>
+        request.Audience == "Company" && request.CompanyId is { } companyId
+            ? companies.FirstOrDefault(company => company.Id == companyId)?.CompanyName ?? $"Company #{companyId}"
+            : request.Audience;
+
+    private async Task OnAudienceChangedAsync()
+    {
+        if (draft.Audience == "Company" && !companiesLoaded)
+        {
+            var result = await Gate.RunAsync(() =>
+                CompanyAdminService.ListAsync(1, 100, null, CompanyStatus.Approved));
+            if (result.Success && result.Data is not null)
+                companies = result.Data.Items;
+            companiesLoaded = true;
+        }
+
+        await RefreshRecipientCountAsync();
+    }
+
+    private async Task RefreshRecipientCountAsync()
+    {
+        recipientCount = null;
+        if (Busy || (draft.Audience == "Company" && draft.CompanyId is null))
+            return;
+
+        var response = await Gate.RunAsync(() =>
+            BroadcastService.CountRecipientsAsync(draft.Audience, draft.CompanyId, CancellationToken.None));
+        recipientCount = response.Success ? response.Data : null;
+    }
+
     private void CancelNewIntent() => newIntentWarning = null;
 
     private void ConfirmNewIntent()
@@ -228,6 +284,7 @@
         statusMessage = null;
         newIntentWarning = null;
         draft = new CreateBroadcastRequest();
+        recipientCount = null;
         editContext = new EditContext(draft);
         phase = Phase.Draft;
     }

@@ -360,6 +360,10 @@ public sealed class AdminBroadcastUiTests
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task? Release { get; set; }
 
+        public Task<ServiceResult<int>> CountRecipientsAsync(
+            string? audience, int? companyId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ServiceResult<int>.Ok(37));
+
         public async Task<ServiceResult<BroadcastResultDto>> SendAsync(
             CreateBroadcastRequest request, CancellationToken cancellationToken = default)
         {

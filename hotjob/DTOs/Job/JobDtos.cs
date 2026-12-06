@@ -109,7 +109,7 @@ public sealed record JobListItemResponse(
 
 public sealed record JobDeleteResponse(int Id, bool Closed, JobStatus Status);
 
-/// <summary>Public job card item for /it-jobs browsing (published only).</summary>
+/// <summary>Public job card item for /jobs browsing (published only).</summary>
 public sealed record PublicJobListItemResponse(
     int Id,
     string Title,

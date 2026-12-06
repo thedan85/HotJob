@@ -1,6 +1,7 @@
 using hotjob.Data;
 using Microsoft.Extensions.DependencyInjection;
 using hotjob.DTOs.Admin;
+using hotjob.DTOs.Notifications;
 using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Models.Job;
@@ -28,8 +29,13 @@ public sealed class AdminCatalogAndBroadcastTests
 
     private static CategoryAdminService CategoryService(TestFixture fx) => new(fx.Db, fx.CreateAuditService());
 
-    private static AdminAnnouncementService BroadcastService(TestFixture fx) =>
-        new(fx.Db, fx.CreateAuditService(), NullLogger<AdminAnnouncementService>.Instance);
+    private static TransactionalAdminBroadcastService BroadcastService(TestFixture fx) =>
+        new(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            fx.CreateAuditService(),
+            TimeProvider.System,
+            new RecordingBroadcaster(),
+            NullLogger<TransactionalAdminBroadcastService>.Instance);
 
     // ------------------------------------------------------------------ A3.1 skills
 
@@ -200,7 +206,7 @@ public sealed class AdminCatalogAndBroadcastTests
 
     private static async Task<string[]> RecipientsOfLastBroadcastAsync(TestFixture fx) =>
         await fx.Db.Notifications.AsNoTracking()
-            .Where(n => n.Kind == NotificationKinds.Broadcast)
+            .Where(n => n.Kind == NotificationKinds.AdminBroadcast)
             .Select(n => n.UserId)
             .OrderBy(id => id)
             .ToArrayAsync();
@@ -213,32 +219,35 @@ public sealed class AdminCatalogAndBroadcastTests
         var d = await SeedDirectoryAsync(fx);
         var service = BroadcastService(fx);
 
-        Assert.Equal(4, (await service.CountRecipientsAsync(BroadcastAudience.All, null)).Data); // admin and disabled excluded
-        Assert.Equal(1, (await service.CountRecipientsAsync(BroadcastAudience.Candidates, null)).Data);
-        Assert.Equal(3, (await service.CountRecipientsAsync(BroadcastAudience.Employers, null)).Data);
-        Assert.Equal(1, (await service.CountRecipientsAsync(BroadcastAudience.Company, d.CompanyId)).Data); // pending member excluded
+        Assert.Equal(5, (await service.CountRecipientsAsync("All", null)).Data); // includes the admin, excludes disabled
+        Assert.Equal(1, (await service.CountRecipientsAsync("Candidate", null)).Data);
+        Assert.Equal(3, (await service.CountRecipientsAsync("Employer", null)).Data);
+        Assert.Equal(1, (await service.CountRecipientsAsync("Company", d.CompanyId)).Data); // pending member excluded
 
-        var sent = await service.SendAsync(new AdminBroadcastRequest
+        var sent = await service.SendAsync(new CreateBroadcastRequest
         {
-            Audience = BroadcastAudience.All,
+            RequestId = Guid.NewGuid(),
+            Audience = "All",
             Title = "  Maintenance tonight ",
             Content = " HotJob is offline 22:00-23:00. "
         });
 
         Assert.True(sent.Success, string.Join("; ", sent.Errors));
-        Assert.Equal(4, sent.Data!.Recipients);
+        Assert.Equal(5, sent.Data!.RecipientCount);
         var recipients = await RecipientsOfLastBroadcastAsync(fx);
         Assert.DoesNotContain(d.DisabledCandidateUserId, recipients);
-        Assert.DoesNotContain(adminId, recipients);
+        Assert.Contains(adminId, recipients);
         Assert.Contains(d.CandidateUserId, recipients);
 
-        var feed = await new CandidateService(fx.Db, new hotjob.Services.Notifications.NotificationInboxService(fx.Services.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(), new RecordingBroadcaster())).GetMyNotificationsAsync(d.OwnerUserId, 1, 20);
+        var feed = await new CandidateService(fx.Db, new hotjob.Services.Notifications.NotificationInboxService(fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster())).GetMyNotificationsAsync(d.OwnerUserId, 1, 20);
         var item = Assert.Single(feed.Data!.Items);
         Assert.Equal(("Maintenance tonight", "HotJob is offline 22:00-23:00."), (item.Title, item.Content));
 
         var log = await fx.Db.AdminAuditLogs.AsNoTracking().SingleAsync();
-        Assert.Equal((AuditActions.NotificationBroadcast, AuditTargetTypes.Broadcast, "All"), (log.Action, log.TargetType, log.TargetId));
-        Assert.Contains("4 recipient", log.Detail);
+        Assert.Equal(AuditActions.NotificationBroadcast, log.Action);
+        Assert.Equal(AuditTargetTypes.NotificationBroadcast, log.TargetType);
+        Assert.Contains("Audience=All", log.Detail);
+        Assert.Contains("Recipients=5", log.Detail);
     }
 
     [Fact]
@@ -248,14 +257,23 @@ public sealed class AdminCatalogAndBroadcastTests
         await SignInAdminAsync(fx);
         var d = await SeedDirectoryAsync(fx);
         var service = BroadcastService(fx);
-        var request = new AdminBroadcastRequest { Audience = BroadcastAudience.Company, CompanyId = d.CompanyId, Title = "Hi", Content = "Hello" };
+        CreateBroadcastRequest LocalRequest() => new()
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = "Company",
+            CompanyId = d.CompanyId,
+            Title = "Hi",
+            Content = "Hello"
+        };
 
-        Assert.True((await service.SendAsync(request)).Success);
-        Assert.True((await service.SendAsync(request)).Success); // NULL related job keeps the unique index happy
+        Assert.True((await service.SendAsync(LocalRequest())).Success);
+        Assert.True((await service.SendAsync(LocalRequest())).Success);
 
         var recipients = await RecipientsOfLastBroadcastAsync(fx);
         Assert.Equal([d.OwnerUserId, d.OwnerUserId], recipients);
-        Assert.Equal($"Company:{d.CompanyId}", (await fx.Db.AdminAuditLogs.AsNoTracking().FirstAsync()).TargetId);
+        var logs = await fx.Db.AdminAuditLogs.AsNoTracking().OrderBy(log => log.Id).ToListAsync();
+        Assert.Equal(2, logs.Count);
+        Assert.All(logs, log => Assert.Contains($"Audience=Company:{d.CompanyId}", log.Detail));
     }
 
     [Fact]
@@ -270,7 +288,7 @@ public sealed class AdminCatalogAndBroadcastTests
             role = await fx.Db.Roles.SingleAsync(r => r.Name == AppRoles.Candidate);
         }
 
-        const int count = AdminAnnouncementService.BatchSize + 37;
+        const int count = 537; // crosses the service's 500-recipient fan-out batch
         for (var i = 0; i < count; i++)
         {
             var id = $"bulk-{i:D4}";
@@ -281,10 +299,16 @@ public sealed class AdminCatalogAndBroadcastTests
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
 
-        var result = await BroadcastService(fx).SendAsync(new AdminBroadcastRequest { Audience = BroadcastAudience.Candidates, Title = "Hi", Content = "Hello" });
+        var result = await BroadcastService(fx).SendAsync(new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Audience = "Candidate",
+            Title = "Hi",
+            Content = "Hello"
+        });
 
-        Assert.Equal(count, result.Data!.Recipients);
-        Assert.Equal(count, await fx.Db.Notifications.CountAsync(n => n.Kind == NotificationKinds.Broadcast));
+        Assert.Equal(count, result.Data!.RecipientCount);
+        Assert.Equal(count, await fx.Db.Notifications.CountAsync(n => n.Kind == NotificationKinds.AdminBroadcast));
     }
 
     [Fact]
@@ -295,31 +319,37 @@ public sealed class AdminCatalogAndBroadcastTests
         var d = await SeedDirectoryAsync(fx);
         var service = BroadcastService(fx);
 
-        AdminBroadcastRequest Request(string title, string content, BroadcastAudience audience = BroadcastAudience.All, int? companyId = null) =>
-            new() { Title = title, Content = content, Audience = audience, CompanyId = companyId };
+        CreateBroadcastRequest Request(string title, string content, string audience = "All", int? companyId = null) =>
+            new() { RequestId = Guid.NewGuid(), Title = title, Content = content, Audience = audience, CompanyId = companyId };
 
         Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request(" ", "x"))).ErrorType);
         Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request(new string('x', 201), "x"))).ErrorType);
         Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request("x", new string('x', 2001)))).ErrorType);
-        Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request("x", "x", BroadcastAudience.Company))).ErrorType);
-        Assert.Equal(ServiceErrorType.NotFound, (await service.SendAsync(Request("x", "x", BroadcastAudience.Company, 9999))).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request("x", "x", "Company"))).ErrorType);
+        Assert.Equal(ServiceErrorType.NotFound, (await service.SendAsync(Request("x", "x", "Company", 9999))).ErrorType);
 
         // A company whose only member is pending has nobody to notify.
         var empty = await MatchTestData.CreateCompanyAsync(fx);
-        Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request("x", "x", BroadcastAudience.Company, empty.Id))).ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, (await service.SendAsync(Request("x", "x", "Company", empty.Id))).ErrorType);
 
         Assert.Empty(await fx.Db.Notifications.ToListAsync());
         Assert.Empty(await fx.Db.AdminAuditLogs.ToListAsync());
     }
 
     [Fact]
-    public async Task Broadcast_WithoutSignedInAdmin_Throws()
+    public async Task Broadcast_WithoutSignedInAdmin_ReturnsUnauthorized()
     {
         await using var fx = await TestFixture.CreateAsync();
         await SeedDirectoryAsync(fx);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            BroadcastService(fx).SendAsync(new AdminBroadcastRequest { Title = "x", Content = "x" }));
+        var result = await BroadcastService(fx).SendAsync(new CreateBroadcastRequest
+        {
+            RequestId = Guid.NewGuid(),
+            Title = "x",
+            Content = "x"
+        });
+
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
         Assert.Empty(await fx.Db.Notifications.ToListAsync());
     }
 }

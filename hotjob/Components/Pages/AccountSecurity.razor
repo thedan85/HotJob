@@ -1,0 +1,113 @@
+@page "/account/security"
+@implements IDisposable
+@rendermode InteractiveServer
+@using System.Security.Claims
+@using hotjob.Components.Account
+@using hotjob.Services.Account
+@using hotjob.Services.Authentication
+@using hotjob.Services.Common
+@using Microsoft.IdentityModel.JsonWebTokens
+@using Microsoft.AspNetCore.Components.Authorization
+@inject IAccountService AccountService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AuthSession AuthSession
+@inject CircuitDbGate CircuitDbGate
+
+<PageTitle>Account security | HotJob</PageTitle>
+
+<AuthorizeView Roles="Candidate,Employer,Admin">
+    <Authorized>
+        <div class="workspace-page workspace">
+            <section class="workspace-header">
+                <div class="workspace-header-copy">
+                    <p class="workspace-eyebrow">Account</p>
+                    <h1>Account security</h1>
+                    <p class="workspace-lede">Manage the email and password used to sign in to HotJob.</p>
+                </div>
+            </section>
+
+            @if (isLoading)
+            {
+                <p role="status">Checking account…</p>
+            }
+            else
+            {
+                <ChangeEmailSection CurrentEmail="@currentEmail" EmailConfirmed="@emailConfirmed" />
+                <ChangePasswordSection />
+            }
+        </div>
+    </Authorized>
+    <NotAuthorized>
+        <RedirectToLogin />
+    </NotAuthorized>
+</AuthorizeView>
+
+@code {
+    private bool isLoading = true;
+    private bool hasLoaded;
+    private string currentEmail = string.Empty;
+    private bool emailConfirmed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // The session may only resolve after first render (direct load/refresh):
+        // load the account when authentication arrives, as on other guarded pages.
+        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        if (AuthSession.IsAuthenticated)
+        {
+            await LoadAsync();
+        }
+    }
+
+    private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
+    {
+        var state = await task;
+        if (state.User.Identity?.IsAuthenticated == true)
+        {
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+    }
+
+    public void Dispose() =>
+        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+
+    private async Task LoadAsync()
+    {
+        if (hasLoaded)
+        {
+            return;
+        }
+
+        var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+        var userId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
+        if (userId is null)
+        {
+            isLoading = false;
+            return;
+        }
+
+        hasLoaded = true;
+        // Pure admin accounts have no candidate/employer profile row, so GetProfileAsync
+        // 404s for them; fall back to the signed-in email claim for display.
+        currentEmail = state.User.FindFirstValue(ClaimTypes.Email)
+            ?? state.User.FindFirstValue(JwtRegisteredClaimNames.Email)
+            ?? string.Empty;
+        try
+        {
+            var result = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(userId));
+            if (result.Success)
+            {
+                currentEmail = result.Data!.Email ?? currentEmail;
+                emailConfirmed = result.Data.EmailConfirmed;
+            }
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+}

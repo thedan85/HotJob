@@ -114,6 +114,10 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         var gate = new CircuitDbGate();
         collection.AddSingleton<INotificationInboxService>(inbox);
         collection.AddSingleton(gate);
+        collection.AddSingleton<hotjob.Services.Admin.ICompanyAdminService>(new hotjob.Services.Admin.CompanyAdminService(
+            fixture.Db, fixture.CreateAuditService(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<hotjob.Services.Admin.CompanyAdminService>.Instance,
+            TimeProvider.System));
         collection.AddSingleton(new NotificationFeed(inbox, gate));
         collection.AddSingleton<INotificationRealtime>(realtime);
         if (options.AdminBroadcastService is not null)
@@ -138,6 +142,9 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
             Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.BillingOptions()),
             new hotjob.Services.Billing.VnPayService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Billing.VnPayOptions())),
             NullLogger<hotjob.Services.Admin.AdminBillingService>.Instance));
+        collection.AddSingleton<hotjob.Services.Account.EmailChange.IEmailChangeService>(
+            hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CreateService(fixture,
+                new hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CaptureSender()));
         collection.AddSingleton<hotjob.Services.Company.ICompanyService>(new hotjob.Services.Company.CompanyService(
             new hotjob.Repositories.Company.CompanyRepository(fixture.Db), fixture.Db, TimeProvider.System,
             NullLogger<hotjob.Services.Company.CompanyService>.Instance));

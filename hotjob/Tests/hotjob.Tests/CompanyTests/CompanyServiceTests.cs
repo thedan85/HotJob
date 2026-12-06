@@ -552,6 +552,124 @@ public sealed class EmployerCompanyServiceTests
     }
 
     [Fact]
+    public async Task Remove_ActiveMember_RemovesAccessAndNotifies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var companyId = fx.Db.CompanyProfiles.First().Id;
+        var member = new Employer
+        {
+            UserId = memberUser.Id,
+            CompanyProfileId = companyId,
+            FullName = "Member",
+            MembershipStatus = MembershipStatus.Active
+        };
+        fx.Db.Employers.Add(member);
+        await fx.Db.SaveChangesAsync();
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var result = await svc.RemoveMemberAsync(ownerId, member.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(MembershipStatus.Rejected, result.Data!.MembershipStatus);
+        var stored = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.Id == member.Id);
+        Assert.Equal(MembershipStatus.Rejected, stored.MembershipStatus);
+        Assert.False(stored.IsActive);
+        var note = await fx.Db.Notifications.AsNoTracking().SingleAsync(n => n.UserId == memberUser.Id);
+        Assert.Equal(NotificationKinds.MembershipRejected, note.Kind);
+        Assert.Contains("removed", note.Title);
+        Assert.False((await svc.GetPageAsync(memberUser.Id)).Success);
+    }
+
+    [Fact]
+    public async Task Remove_Owner_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var ownerRowId = fx.Db.Employers.Where(e => e.IsOwner).Select(e => e.Id).First();
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var result = await svc.RemoveMemberAsync(ownerId, ownerRowId);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task Remove_ByNonOwner_ReturnsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (_, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var member = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var other = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var companyId = fx.Db.CompanyProfiles.First().Id;
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = member.Id, CompanyProfileId = companyId, FullName = "Member", MembershipStatus = MembershipStatus.Active
+        });
+        var otherRow = new Employer
+        {
+            UserId = other.Id, CompanyProfileId = companyId, FullName = "Other", MembershipStatus = MembershipStatus.Active
+        };
+        fx.Db.Employers.Add(otherRow);
+        await fx.Db.SaveChangesAsync();
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var result = await svc.RemoveMemberAsync(member.Id, otherRow.Id);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task TransferOwnership_SwapsOwnerFlagsAndNotifies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var companyId = fx.Db.CompanyProfiles.First().Id;
+        var member = new Employer
+        {
+            UserId = memberUser.Id,
+            CompanyProfileId = companyId,
+            FullName = "Member",
+            MembershipStatus = MembershipStatus.Active
+        };
+        fx.Db.Employers.Add(member);
+        await fx.Db.SaveChangesAsync();
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var result = await svc.TransferOwnershipAsync(ownerId, member.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Data!.IsOwner);
+        var storedMember = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.Id == member.Id);
+        Assert.True(storedMember.IsOwner);
+        var storedOwner = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.UserId == ownerId);
+        Assert.False(storedOwner.IsOwner);
+        var note = await fx.Db.Notifications.AsNoTracking().SingleAsync(n => n.UserId == memberUser.Id);
+        Assert.Equal(NotificationKinds.MembershipTransferred, note.Kind);
+        Assert.Contains("Ownership", note.Title);
+        Assert.True((await svc.GetPageAsync(memberUser.Id)).Data!.IsOwner);
+        Assert.False((await svc.GetPageAsync(ownerId)).Data!.IsOwner);
+    }
+
+    [Fact]
+    public async Task TransferOwnership_ToPendingMember_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
+        var pendingId = fx.Db.Employers.Where(e => !e.IsOwner).Select(e => e.Id).First();
+        var svc = new global::hotjob.Services.Employer.CompanyService(fx.Db, NullLogger<global::hotjob.Services.Employer.CompanyService>.Instance, TimeProvider.System);
+
+        var result = await svc.TransferOwnershipAsync(ownerId, pendingId);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+    }
+
+    [Fact]
     public async Task Approve_ActiveMember_ReturnsConflict()
     {
         await using var fx = await TestFixture.CreateAsync();

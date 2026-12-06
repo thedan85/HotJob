@@ -1,4 +1,4 @@
-@page "/it-jobs"
+@page "/jobs"
 @implements IDisposable
 @using System.Security.Claims
 @using hotjob.DTOs.Job
@@ -21,7 +21,7 @@
     <h1 id="jobs-title">Explore jobs</h1>
     <p class="jobs-lede">Search by keyword, city, skill, category, or salary. Only published roles that have not expired are listed.</p>
 
-    <form class="jobs-search" method="get" action="/it-jobs">
+    <form class="jobs-search" method="get" action="/jobs">
         <label class="jobs-field">
             <span>Keyword</span>
             <input type="search" name="keyword" value="@Keyword" placeholder="Job title, skill or company" />
@@ -111,7 +111,7 @@
         <div class="jobs-empty">
             <h2>No jobs found</h2>
             <p>Try a different keyword or clear your filters.</p>
-            <a class="jobs-clear" href="/it-jobs">Clear filters</a>
+            <a class="jobs-clear" href="/jobs">Clear filters</a>
         </div>
     }
     else
@@ -363,7 +363,7 @@
             parts.Add($"page={page}");
         }
 
-        return parts.Count == 0 ? "/it-jobs" : $"/it-jobs?{string.Join("&", parts)}";
+        return parts.Count == 0 ? "/jobs" : $"/jobs?{string.Join("&", parts)}";
     }
 
     private static void AddQuery(List<string> parts, string name, string? value)

@@ -3,6 +3,7 @@ using hotjob.Data;
 using hotjob.DTOs.Notifications;
 using hotjob.Models;
 using hotjob.Models.Admin;
+using hotjob.Models.Users;
 using hotjob.Services.Common;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
@@ -60,6 +61,10 @@ public sealed class TransactionalAdminBroadcastService(
         var (audience, title, content, validationError) = Normalize(request);
         if (validationError is not null)
             return Validation(validationError);
+
+        if (TryParseCompanyAudience(audience, out var companyId)
+            && !await db.CompanyProfiles.AnyAsync(company => company.Id == companyId, cancellationToken).ConfigureAwait(false))
+            return ServiceResult<BroadcastResultDto>.Fail(ServiceErrorType.NotFound, "Company not found.");
 
         var createdAt = CanonicalizeUtc(timeProvider.GetUtcNow().UtcDateTime);
         var submission = new NotificationBroadcast
@@ -243,17 +248,102 @@ public sealed class TransactionalAdminBroadcastService(
         }
     }
 
+    public async Task<ServiceResult<int>> CountRecipientsAsync(
+        string? audience,
+        int? companyId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+        var (actingAdminId, _, unauthorizedMessage) = await ResolveActiveAdminAsync(db, cancellationToken).ConfigureAwait(false);
+        if (actingAdminId is null)
+            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, unauthorizedMessage!);
+
+        var (normalized, error) = NormalizeAudience(audience, companyId);
+        if (error is not null)
+            return ServiceResult<int>.Fail(ServiceErrorType.Validation, error);
+
+        if (TryParseCompanyAudience(normalized, out var companyIdValue)
+            && !await db.CompanyProfiles.AnyAsync(company => company.Id == companyIdValue, cancellationToken).ConfigureAwait(false))
+            return ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Company not found.");
+
+        var recipients = await SelectRecipientsAsync(db, normalized, cancellationToken).ConfigureAwait(false);
+        return ServiceResult<int>.Ok(recipients.Count);
+    }
+
+    private static (string Audience, string? Error) NormalizeAudience(string? audience, int? companyId)
+    {
+        if (audience == "Company")
+        {
+            return companyId is > 0
+                ? ($"Company:{companyId.Value}", null)
+                : (string.Empty, "CompanyId is required for a company broadcast.");
+        }
+
+        return audience is "All" or "Candidate" or "Employer"
+            ? (audience, null)
+            : (string.Empty, "Audience must be All, Candidate, Employer or Company.");
+    }
+
+    private static bool TryParseCompanyAudience(string audience, out int companyId)
+    {
+        companyId = 0;
+        return audience.StartsWith("Company:", StringComparison.Ordinal)
+            && int.TryParse(audience.AsSpan("Company:".Length), out companyId);
+    }
+
+    // Resolves the acting administrator once per operation: authenticated, active, with an
+    // email, and holding the Admin role. The returned message is the Unauthorized text.
+    private async Task<(string? AdminId, ApplicationUser? Actor, string? UnauthorizedMessage)> ResolveActiveAdminAsync(
+        ApplicationDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var actingAdminId = await ResolveActorIdAsync().ConfigureAwait(false);
+        if (actingAdminId is null)
+            return (null, null, "An authenticated database administrator is required.");
+
+        var actor = await db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(user => user.Id == actingAdminId, cancellationToken)
+            .ConfigureAwait(false);
+        if (actor is null || !actor.IsActive || string.IsNullOrWhiteSpace(actor.Email))
+            return (null, null, "An active administrator with an email is required.");
+
+        var actorIsAdmin = await db.UserRoles
+            .AnyAsync(
+                link => link.UserId == actingAdminId
+                    && db.Roles.Any(role => role.Id == link.RoleId && role.Name == AppRoles.Admin),
+                cancellationToken)
+            .ConfigureAwait(false);
+        return actorIsAdmin
+            ? (actingAdminId, actor, null)
+            : (null, null, "The acting user is not an administrator.");
+    }
+
     private static async Task<List<string>> SelectRecipientsAsync(
         ApplicationDbContext db,
         string audience,
         CancellationToken cancellationToken)
     {
-        IQueryable<string> query = audience switch
+        IQueryable<string> query;
+        if (TryParseCompanyAudience(audience, out var companyId))
         {
-            "All" => db.Users.Where(user => user.IsActive).Select(user => user.Id),
-            "Candidate" => RoleRecipients(db, AppRoles.Candidate),
-            _ => RoleRecipients(db, AppRoles.Employer)
-        };
+            query = db.Employers
+                .Where(employer => employer.CompanyProfileId == companyId
+                    && employer.MembershipStatus == MembershipStatus.Active
+                    && employer.IsActive
+                    && db.Users.Any(user => user.Id == employer.UserId && user.IsActive))
+                .Select(employer => employer.UserId);
+        }
+        else
+        {
+            query = audience switch
+            {
+                "All" => db.Users.Where(user => user.IsActive).Select(user => user.Id),
+                "Candidate" => RoleRecipients(db, AppRoles.Candidate),
+                _ => RoleRecipients(db, AppRoles.Employer)
+            };
+        }
 
         return await query.Distinct()
             .Take(RecipientLimit + 1)
@@ -276,8 +366,9 @@ public sealed class TransactionalAdminBroadcastService(
         if (request.RequestId == Guid.Empty)
             return (string.Empty, string.Empty, string.Empty, "A valid RequestId is required.");
 
-        if (request.Audience is not ("All" or "Candidate" or "Employer"))
-            return (string.Empty, string.Empty, string.Empty, "Audience must be All, Candidate or Employer.");
+        var (audience, audienceError) = NormalizeAudience(request.Audience, request.CompanyId);
+        if (audienceError is not null)
+            return (string.Empty, string.Empty, string.Empty, audienceError);
 
         var title = request.Title?.Trim() ?? string.Empty;
         var content = request.Content?.Trim() ?? string.Empty;
@@ -286,7 +377,7 @@ public sealed class TransactionalAdminBroadcastService(
         if (content.Length == 0 || content.Length > MaxContentLength)
             return (string.Empty, string.Empty, string.Empty, "Content must be 1 to 2000 characters.");
 
-        return (request.Audience, title, content, null);
+        return (audience, title, content, null);
     }
 
     // datetime(6) storage cannot keep a seventh fractional digit; trim clock ticks once, in UTC.
