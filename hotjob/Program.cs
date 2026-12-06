@@ -324,10 +324,10 @@ app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapControllers();
-// The job board lives at /it-jobs; keep the intuitive URL working.
-app.MapGet("/jobs", context =>
+// The job board lives at /jobs; keep the legacy /it-jobs URL working.
+app.MapGet("/it-jobs", context =>
 {
-    context.Response.Redirect($"/it-jobs{context.Request.QueryString.Value}");
+    context.Response.Redirect($"/jobs{context.Request.QueryString.Value}", permanent: true);
     return Task.CompletedTask;
 });
 if (app.Environment.IsDevelopment())

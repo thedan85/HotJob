@@ -54,7 +54,7 @@ public sealed class AdminNavigationUiTests
 
         foreach (var forbidden in new[]
                  {
-                     "href=\"companies\"", "href=\"it-jobs\"", "href=\"become-employer\"",
+                     "href=\"companies\"", "href=\"jobs\"", "href=\"become-employer\"",
                      "href=\"my-applications\"", "href=\"employer/jobs\"", "Become an employer"
                  })
         {

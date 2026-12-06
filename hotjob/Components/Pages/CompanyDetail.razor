@@ -195,7 +195,7 @@ else
     private bool isLoading = true;
     private string? loadError;
 
-    private string JobsUrl => $"/it-jobs?companyId={Id}";
+    private string JobsUrl => $"/jobs?companyId={Id}";
 
     private string PageUrl(int page) => $"/companies/{Id}?page={page}";
 
