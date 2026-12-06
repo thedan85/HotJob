@@ -238,6 +238,10 @@
 
 .workspace-toolbar-actions { display: flex; gap: 8px; align-items: center; }
 
+/* Labeled fields: keep the action button on the same line as the inputs. */
+.workspace-form-actions-row { align-items: flex-end; }
+.workspace-form-actions-row .workspace-btn { min-height: 44px; }
+
 .workspace-field {
     display: flex;
     flex-direction: column;

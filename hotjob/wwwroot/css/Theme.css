@@ -1165,8 +1165,6 @@ h2 {
 .jobs-search .jobs-field { flex: 1 1 130px; }
 .jobs-search .jobs-search-button { flex: 0 0 auto; }
 .jobs-field-salary { flex: 0 1 120px; }
-.jobs-pager .page-info,
-.pagination .page-info { width: auto; margin: 0; }
 
 .jobs-field {
     display: grid;
@@ -1291,42 +1289,111 @@ h2 {
 
 .job-salary-locked { color: var(--hj-muted); }
 
+/* ---------- Pagination ---------- */
+
 .jobs-pager,
 .pagination {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    margin-top: 28px;
+    gap: 4px;
+    width: max-content;
+    max-width: 100%;
+    margin: 34px auto 0;
+    padding: 6px;
+    border: 1px solid var(--hj-border);
+    border-radius: var(--hj-radius-pill);
+    background: var(--hj-surface);
+    box-shadow: var(--hj-shadow-sm);
 }
 
 .jobs-pager a,
+.jobs-pager .current,
 .page-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     min-width: 44px;
     min-height: 44px;
-    padding: 0 13px;
-    border: 1px solid var(--hj-border);
-    border-radius: 10px;
-    background: var(--hj-surface);
+    padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: var(--hj-radius-pill);
+    background: transparent;
     color: var(--hj-ink-soft);
+    font-family: var(--hj-font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: 500;
+    line-height: 1;
+    letter-spacing: .02em;
     text-decoration: none;
-    transition: border-color var(--hj-transition), background var(--hj-transition), color var(--hj-transition);
+    white-space: nowrap;
+    transition: background var(--hj-transition), color var(--hj-transition),
+                border-color var(--hj-transition), box-shadow var(--hj-transition);
 }
 
 .jobs-pager a:hover,
-.page-btn:hover { border-color: var(--hj-primary); color: var(--hj-primary); }
+.page-btn:hover {
+    border-color: var(--hj-primary-light);
+    background: var(--hj-surface-tint);
+    color: var(--hj-primary);
+}
 
 .jobs-pager .current,
 .page-btn.active {
-    border-color: var(--hj-primary);
-    background: var(--hj-primary);
+    border-color: transparent;
+    background: var(--hj-gradient-brand);
     color: #fff;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .18),
+                0 6px 14px -8px rgba(14, 59, 46, .7);
+}
+
+.jobs-pager .current:hover,
+.page-btn.active:hover {
+    background: var(--hj-gradient-brand);
+    color: #fff;
+}
+
+.jobs-pager a:focus-visible,
+.page-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--hj-focus);
+}
+
+.jobs-pager .page-info,
+.pagination .page-info {
+    width: auto;
+    margin: 0;
+    padding: 0 14px;
+    color: var(--hj-muted);
+    font-family: var(--hj-font-mono);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-align: center;
+    text-transform: uppercase;
+}
+
+.page-btn:disabled,
+.page-btn.disabled {
+    opacity: .35;
+    cursor: default;
+    pointer-events: none;
+}
+
+@media (max-width: 480px) {
+    .jobs-pager,
+    .pagination {
+        gap: 2px;
+        padding: 5px;
+        border-radius: var(--hj-radius-lg);
+    }
+
+    .jobs-pager a,
+    .jobs-pager .current,
+    .page-btn { padding: 0 10px; }
+
+    .jobs-pager .page-info,
+    .pagination .page-info { padding: 0 8px; font-size: 10px; }
 }
 
 .jobs-empty,
@@ -1582,9 +1649,23 @@ h2 {
     text-transform: none;
 }
 
+.job-detail-apply {
+    background: linear-gradient(180deg, var(--hj-surface-tint) 0%, var(--hj-surface) 72%);
+    box-shadow: inset 0 3px 0 var(--hj-primary), var(--hj-shadow-md);
+}
+
+.job-detail-apply h2 {
+    margin-bottom: 12px;
+    color: var(--hj-primary);
+    font-size: 18px;
+}
+
 .job-detail-apply .jobs-search-button {
     width: 100%;
-    margin-top: 4px;
+    min-height: 48px;
+    margin-top: 10px;
+    font-size: 14px;
+    box-shadow: 0 12px 24px -14px rgba(14, 59, 46, .95);
 }
 
 .job-detail-success,
@@ -1605,6 +1686,27 @@ h2 {
 .job-detail-auth { display: grid; gap: 8px; }
 .job-detail-auth .jobs-search-button,
 .job-detail-auth .jobs-clear { width: 100%; text-align: center; }
+
+.job-detail-auth:has(.job-detail-browse-link) {
+    padding: 2px 0 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+}
+
+.job-detail-browse-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--hj-primary);
+    font-family: var(--hj-font-mono);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-decoration: none;
+    text-transform: uppercase;
+}
+
+.job-detail-browse-link:hover { color: var(--hj-accent-text); }
 
 /* ---------- Companies ---------- */
 

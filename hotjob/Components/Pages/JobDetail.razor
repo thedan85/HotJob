@@ -121,6 +121,57 @@ else
             </div>
             <AuthorizeView Roles="Candidate">
                 <Authorized>
+                    <div class="job-detail-apply" id="apply">
+                        <h2>Apply for this job</h2>
+
+                        @if (!string.IsNullOrWhiteSpace(applySuccess))
+                        {
+                            <div class="job-detail-success" role="status">@applySuccess</div>
+                        }
+
+                        @if (applyContextLoading)
+                        {
+                            <p class="job-detail-muted" role="status">Checking your resumes…</p>
+                        }
+                        else if (!string.IsNullOrWhiteSpace(applyError))
+                        {
+                            <p class="job-detail-status job-detail-error" role="alert">@applyError</p>
+                        }
+                        else if (applyContext is not null && applyContext.AlreadyApplied)
+                        {
+                            <p class="job-detail-applied-title">You already applied to this job.</p>
+                            <p class="job-detail-muted">
+                                Submitted @(applyContext.AppliedAt?.ToString("dd MMM yyyy") ?? "recently")
+                                · status <strong>@applyContext.CurrentStatus</strong>
+                            </p>
+                            <a class="jobs-search-button" href="/my-applications">Track your application</a>
+                        }
+                        else if (applyContext is not null && applyContext.Resumes.Count == 0)
+                        {
+                            <p class="job-detail-muted">Create a resume before applying. It only takes a minute.</p>
+                            <a class="jobs-search-button" href="/profile#cv-management">Create your CV</a>
+                        }
+                        else if (applyContext is not null)
+                        {
+                            <label class="job-detail-field">
+                                <span>Resume</span>
+                                <select @bind="selectedResumeId">
+                                    @foreach (var resume in applyContext.Resumes)
+                                    {
+                                        <option value="@resume.Id">@resume.Title@(resume.IsPrimary ? " (primary)" : string.Empty)</option>
+                                    }
+                                </select>
+                            </label>
+                            <label class="job-detail-field">
+                                <span>Cover letter (optional)</span>
+                                <textarea @bind="coverLetter" maxlength="2000" rows="5" placeholder="Tell the employer why you are a good fit."></textarea>
+                            </label>
+                            <button class="jobs-search-button" type="button" @onclick="SubmitApplicationAsync" disabled="@isApplying">
+                                @(isApplying ? "Submitting…" : "Submit application")
+                            </button>
+                            <p class="job-detail-muted job-detail-apply-note">Your resume is frozen as a snapshot for this application.</p>
+                        }
+                    </div>
                     <div class="job-detail-save">
                         <button class="job-detail-save-btn" type="button" @onclick="ToggleSavedAsync"
                                 disabled="@saveBusy" aria-pressed="@(isSaved ? "true" : "false")">
@@ -244,64 +295,12 @@ else
                             <p class="job-detail-muted">Create a CV to see how well you match this role.</p>
                         }
                     </div>
-                    <div class="job-detail-apply" id="apply">
-                        <h2>Apply for this job</h2>
-
-                        @if (!string.IsNullOrWhiteSpace(applySuccess))
-                        {
-                            <div class="job-detail-success" role="status">@applySuccess</div>
-                        }
-
-                        @if (applyContextLoading)
-                        {
-                            <p class="job-detail-muted" role="status">Checking your resumes…</p>
-                        }
-                        else if (!string.IsNullOrWhiteSpace(applyError))
-                        {
-                            <p class="job-detail-status job-detail-error" role="alert">@applyError</p>
-                        }
-                        else if (applyContext is not null && applyContext.AlreadyApplied)
-                        {
-                            <p class="job-detail-applied-title">You already applied to this job.</p>
-                            <p class="job-detail-muted">
-                                Submitted @(applyContext.AppliedAt?.ToString("dd MMM yyyy") ?? "recently")
-                                · status <strong>@applyContext.CurrentStatus</strong>
-                            </p>
-                            <a class="jobs-search-button" href="/my-applications">Track your application</a>
-                        }
-                        else if (applyContext is not null && applyContext.Resumes.Count == 0)
-                        {
-                            <p class="job-detail-muted">Create a resume before applying. It only takes a minute.</p>
-                            <a class="jobs-search-button" href="/profile#cv-management">Create your CV</a>
-                        }
-                        else if (applyContext is not null)
-                        {
-                            <label class="job-detail-field">
-                                <span>Resume</span>
-                                <select @bind="selectedResumeId">
-                                    @foreach (var resume in applyContext.Resumes)
-                                    {
-                                        <option value="@resume.Id">@resume.Title@(resume.IsPrimary ? " (primary)" : string.Empty)</option>
-                                    }
-                                </select>
-                            </label>
-                            <label class="job-detail-field">
-                                <span>Cover letter (optional)</span>
-                                <textarea @bind="coverLetter" maxlength="2000" rows="5" placeholder="Tell the employer why you are a good fit."></textarea>
-                            </label>
-                            <button class="jobs-search-button" type="button" @onclick="SubmitApplicationAsync" disabled="@isApplying">
-                                @(isApplying ? "Submitting…" : "Submit application")
-                            </button>
-                            <p class="job-detail-muted job-detail-apply-note">Your resume is frozen as a snapshot for this application.</p>
-                        }
-                    </div>
                 </Authorized>
             </AuthorizeView>
             <div class="job-detail-auth">
                 <AuthorizeView>
                     <Authorized>
-                        <p class="job-detail-auth-note">You are signed in. Keep exploring roles that match your experience.</p>
-                        <a class="jobs-search-button" href="/jobs">Browse more jobs</a>
+                        <a class="job-detail-browse-link" href="/jobs">Browse more jobs <span aria-hidden="true">→</span></a>
                     </Authorized>
                     <NotAuthorized>
                         <p class="job-detail-auth-note">Sign in to see salary details and keep track of the roles you like.</p>
