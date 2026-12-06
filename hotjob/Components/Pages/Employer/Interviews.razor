@@ -380,10 +380,10 @@
                                         {
                                             <article class="ei-interview-card">
                                                 <div class="ei-interview-top">
-                                                    <strong>@iv.InterviewDate.ToString("dd MMM yyyy")</strong>
+                                                    <strong>@InterviewTime.FromUtc(iv.InterviewDate).ToString("dd MMM yyyy")</strong>
                                                     <span class="workspace-badge @InterviewStatusClass(iv.Status)">@iv.Status</span>
                                                 </div>
-                                                <p class="ei-interview-meta">Round @iv.Round · @iv.InterviewDate.ToString("HH:mm") · @(iv.InterviewType?.ToString() ?? "Type not set")</p>
+                                                <p class="ei-interview-meta">Round @iv.Round · @InterviewTime.FromUtc(iv.InterviewDate).ToString("HH:mm") (UTC+7) · @(iv.InterviewType?.ToString() ?? "Type not set")</p>
                                                 @if (!string.IsNullOrWhiteSpace(iv.LocationOrLink))
                                                 {
                                                     <p class="ei-interview-location">@iv.LocationOrLink</p>
@@ -410,7 +410,7 @@
                                                                 <InputNumber @bind-Value="editInterviewForm.Round" min="1" max="100" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
-                                                                <span>Date &amp; time (UTC, future)</span>
+                                                                <span>Date &amp; time (Vietnam time, UTC+7)</span>
                                                                 <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="editInterviewForm.InterviewDate" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
@@ -456,7 +456,7 @@
                                                             <InputNumber @bind-Value="interviewForm.Round" min="1" max="100" />
                                                         </label>
                                                         <label class="workspace-field workspace-wide">
-                                                            <span>Date &amp; time (UTC, future)</span>
+                                                            <span>Date &amp; time (Vietnam time, UTC+7)</span>
                                                             <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="interviewForm.InterviewDate" />
                                                         </label>
                                                         <label class="workspace-field workspace-wide">
@@ -539,7 +539,7 @@
     private ApplicantDetailResponse? selected;
     private List<InterviewResponse> interviews = new();
     private readonly UpdateStatusRequest statusForm = new() { Status = ApplicationStatus.Viewed };
-    private readonly CreateInterviewRequest interviewForm = new() { InterviewDate = DateTime.UtcNow.AddDays(1), Round = 1 };
+    private readonly CreateInterviewRequest interviewForm = new() { InterviewDate = InterviewTime.FromUtc(DateTime.UtcNow.AddDays(1)), Round = 1 };
     private UpdateInterviewRequest editInterviewForm = new();
     private int? editingInterviewId;
     private readonly SendNotificationRequest notifyForm = new();
@@ -753,7 +753,7 @@
         editInterviewForm = new UpdateInterviewRequest
         {
             Round = interview.Round,
-            InterviewDate = DateTime.SpecifyKind(interview.InterviewDate, DateTimeKind.Utc).ToLocalTime(),
+            InterviewDate = InterviewTime.FromUtc(interview.InterviewDate),
             LocationOrLink = interview.LocationOrLink,
             InterviewType = interview.InterviewType,
             Notes = interview.Notes

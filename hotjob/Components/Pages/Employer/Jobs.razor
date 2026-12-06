@@ -6,9 +6,12 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @using hotjob.DTOs.Job
 @using hotjob.Models.Job
+@using hotjob.DTOs.Candidate
+@using hotjob.Services.Candidate
 @using hotjob.Services.Job
 @using hotjob.Services.Billing
 @inject IJobService JobService
+@inject IResumeService ResumeService
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
 @inject IEntitlementService EntitlementService
@@ -222,16 +225,57 @@
                             </fieldset>
                             <fieldset class="workspace-fieldset">
                                 <legend>Matching taxonomy</legend>
-                                <label class="workspace-field workspace-wide">
-                                    <span>Category ids</span>
-                                    <InputText @bind-Value="categoryText" placeholder="e.g. 1, 2" />
-                                    <span class="workspace-hint">Numeric taxonomy ids separated by commas.</span>
-                                </label>
-                                <label class="workspace-field workspace-wide">
-                                    <span>Skills as id:weight[:minYears]</span>
-                                    <InputText @bind-Value="skillText" placeholder="e.g. 3:8:3, 5:6" />
-                                    <span class="workspace-hint">Comma-separated skill id, importance 0–10 and optional minimum years. Example: 3:8:3 means skill 3 at weight 8 with 3 years required.</span>
-                                </label>
+                                <div class="workspace-field workspace-wide">
+                                    <span>Categories</span>
+                                    @if (categoryOptions.Count == 0)
+                                    {
+                                        <span class="workspace-hint">No categories available yet.</span>
+                                    }
+                                    else
+                                    {
+                                        <div class="ej-taxonomy-list" style="max-height:180px;overflow-y:auto">
+                                            @foreach (var category in categoryOptions)
+                                            {
+                                                <label class="ej-taxonomy-option">
+                                                    <input type="checkbox" checked="@selectedCategoryIds.Contains(category.Id)"
+                                                           @onchange="e => ToggleCategory(category.Id, e)" />
+                                                    @category.Name
+                                                </label>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                                <div class="workspace-field workspace-wide">
+                                    <span>Skills</span>
+                                    @if (selectedSkills.Count > 0)
+                                    {
+                                        <ul class="ej-selected-skills">
+                                            @foreach (var skill in selectedSkills)
+                                            {
+                                                <li>
+                                                    <strong>@SkillName(skill.SkillId)</strong>
+                                                    <label>Weight <InputNumber @bind-Value="skill.ImportanceWeight" min="0" max="10" step="0.5" /></label>
+                                                    <label>Min years <InputNumber @bind-Value="skill.MinYears" min="0" /></label>
+                                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="() => RemoveSelectedSkill(skill.SkillId)">Remove</button>
+                                                </li>
+                                            }
+                                        </ul>
+                                    }
+                                    <div class="ej-skill-add">
+                                        <InputText @bind-Value="skillSearch" placeholder="Search skills..." />
+                                        <InputSelect @bind-Value="pendingSkillId">
+                                            <option value="">Choose a skill...</option>
+                                            @foreach (var skill in FilteredSkillOptions)
+                                            {
+                                                <option value="@skill.Id">@skill.Name</option>
+                                            }
+                                        </InputSelect>
+                                        <label>Weight <InputNumber @bind-Value="pendingSkillWeight" min="0" max="10" step="0.5" /></label>
+                                        <label>Min years <InputNumber @bind-Value="pendingSkillMinYears" min="0" /></label>
+                                        <button class="workspace-btn workspace-btn-secondary" type="button" disabled="@(pendingSkillId is null)" @onclick="AddSelectedSkill">Add skill</button>
+                                    </div>
+                                    <span class="workspace-hint">Importance 0-10 and optional minimum years for each skill.</span>
+                                </div>
                             </fieldset>
                             <div class="workspace-form-actions">
                                 <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isSaving">@(isSaving ? "Saving…" : editingId is null ? "Post job" : "Save changes")</button>
@@ -450,8 +494,15 @@
     private int? editingId;
     private int? pendingDeleteId;
     private CreateJobRequest jobForm = new();
-    private string categoryText = string.Empty;
-    private string skillText = string.Empty;
+    private List<JobCategoryDto> categoryOptions = [];
+    private List<SkillOptionDto> skillOptions = [];
+    private readonly HashSet<int> selectedCategoryIds = [];
+    private readonly List<JobSkillInput> selectedSkills = [];
+    private bool catalogsLoaded;
+    private string skillSearch = string.Empty;
+    private int? pendingSkillId;
+    private double pendingSkillWeight = 8;
+    private int pendingSkillMinYears;
     private EmployerEntitlement? entitlement;
     private int? featuringJobId;
 
@@ -520,6 +571,17 @@
             approvedCount = Count(JobStatus.Approved);
             rejectedCount = Count(JobStatus.Rejected);
             entitlement = await EntitlementService.GetForUserAsync(userId);
+            if (!catalogsLoaded)
+            {
+                // Sequential awaits: never Task.WhenAll calls sharing circuit state.
+                var categories = await JobService.GetCategoriesAsync();
+                if (categories.Success && categories.Data is not null)
+                    categoryOptions = categories.Data.ToList();
+                var skills = await ResumeService.ListSkillsAsync();
+                if (skills.Success && skills.Data is not null)
+                    skillOptions = skills.Data.ToList();
+                catalogsLoaded = categoryOptions.Count > 0 || skillOptions.Count > 0;
+            }
         }
         catch (Exception exception)
         {
@@ -574,7 +636,7 @@
     {
         editingId = null;
         jobForm = new CreateJobRequest();
-        categoryText = skillText = string.Empty;
+        ResetTaxonomySelections();
         actionMessage = actionError = null;
         showForm = true;
     }
@@ -591,9 +653,14 @@
         var d = result.Data;
         editingId = d.Id;
         jobForm = ToUpdateRequest(d);
-        categoryText = string.Join(", ", jobForm.CategoryIds);
-        skillText = string.Join(", ", jobForm.Skills.Select(s =>
-            s.MinYears > 0 ? $"{s.SkillId}:{s.ImportanceWeight}:{s.MinYears}" : $"{s.SkillId}:{s.ImportanceWeight}"));
+        ResetTaxonomySelections();
+        selectedCategoryIds.UnionWith(jobForm.CategoryIds);
+        selectedSkills.AddRange(jobForm.Skills.Select(s => new JobSkillInput
+        {
+            SkillId = s.SkillId,
+            ImportanceWeight = s.ImportanceWeight,
+            MinYears = s.MinYears
+        }));
         showForm = true;
     }
 
@@ -655,7 +722,7 @@
     private async Task SaveAsync()
     {
         actionMessage = actionError = null;
-        if (!TryParseTaxonomy(out var error))
+        if (!ApplyTaxonomySelections(out var error))
         {
             actionError = error;
             return;
@@ -694,31 +761,65 @@
         await LoadAsync();
     }
 
-    private bool TryParseTaxonomy(out string? error)
+    private void ResetTaxonomySelections()
+    {
+        selectedCategoryIds.Clear();
+        selectedSkills.Clear();
+        skillSearch = string.Empty;
+        pendingSkillId = null;
+        pendingSkillWeight = 8;
+        pendingSkillMinYears = 0;
+    }
+
+    private bool ApplyTaxonomySelections(out string? error)
     {
         error = null;
-        try
-        {
-            jobForm.CategoryIds = categoryText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(int.Parse).ToList();
-            jobForm.Skills = skillText.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(part =>
-                {
-                    var pieces = part.Split(':');
-                    return new JobSkillInput
-                    {
-                        SkillId = int.Parse(pieces[0]),
-                        ImportanceWeight = pieces.Length > 1 ? double.Parse(pieces[1]) : 1.0,
-                        MinYears = pieces.Length > 2 ? int.Parse(pieces[2]) : 0
-                    };
-                }).ToList();
-            return true;
-        }
-        catch
-        {
-            error = "Category ids must be numbers (e.g. 1, 2); skills must look like id:weight[:minYears] (e.g. 3:8:3, 5:6).";
-            return false;
-        }
+        jobForm.CategoryIds = selectedCategoryIds.OrderBy(id => id).ToList();
+        jobForm.Skills = selectedSkills
+            .Select(skill => new JobSkillInput
+            {
+                SkillId = skill.SkillId,
+                ImportanceWeight = skill.ImportanceWeight,
+                MinYears = skill.MinYears
+            })
+            .ToList();
+        return true;
     }
+
+    private void ToggleCategory(int categoryId, ChangeEventArgs e)
+    {
+        if (e.Value is true)
+            selectedCategoryIds.Add(categoryId);
+        else
+            selectedCategoryIds.Remove(categoryId);
+    }
+
+    private IEnumerable<SkillOptionDto> FilteredSkillOptions =>
+        skillOptions
+            .Where(skill => !selectedSkills.Any(selected => selected.SkillId == skill.Id))
+            .Where(skill => string.IsNullOrWhiteSpace(skillSearch)
+                || skill.Name.Contains(skillSearch, StringComparison.OrdinalIgnoreCase))
+            .Take(50);
+
+    private string SkillName(int skillId) =>
+        skillOptions.FirstOrDefault(skill => skill.Id == skillId)?.Name ?? $"Skill {skillId}";
+
+    private void AddSelectedSkill()
+    {
+        if (pendingSkillId is not { } skillId || selectedSkills.Any(skill => skill.SkillId == skillId))
+            return;
+
+        selectedSkills.Add(new JobSkillInput
+        {
+            SkillId = skillId,
+            ImportanceWeight = pendingSkillWeight,
+            MinYears = pendingSkillMinYears
+        });
+        pendingSkillId = null;
+    }
+
+    private void RemoveSelectedSkill(int skillId) =>
+        selectedSkills.RemoveAll(skill => skill.SkillId == skillId);
 
     private async Task ViewDetailAsync(int id)
     {

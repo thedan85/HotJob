@@ -107,5 +107,13 @@ public sealed class EmployerCompanyControllerTests
         public Task<ServiceResult<CompanyMemberDto>> RejectMemberAsync(
             string? userId, int memberId, CancellationToken cancellationToken = default) =>
             Task.FromResult(MemberResult);
+
+        public Task<ServiceResult<CompanyMemberDto>> RemoveMemberAsync(
+            string? userId, int memberId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(MemberResult);
+
+        public Task<ServiceResult<CompanyMemberDto>> TransferOwnershipAsync(
+            string? userId, int memberId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(MemberResult);
     }
 }

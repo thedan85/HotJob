@@ -32,6 +32,17 @@ public sealed class JobRouteTests
         Assert.Contains("\"/jobs{context.Request.QueryString.Value}\"", program);
     }
 
+    [Fact]
+    public void JobForm_UsesTaxonomyPickersNotRawIds()
+    {
+        var jobs = ReadSource("hotjob/Components/Pages/Employer/Jobs.razor");
+
+        Assert.DoesNotContain("Category ids", jobs);
+        Assert.DoesNotContain("Skills as id", jobs);
+        Assert.Contains("ToggleCategory", jobs);
+        Assert.Contains("AddSelectedSkill", jobs);
+    }
+
     private static string ReadSource(string relativePath) =>
         File.ReadAllText(Path.Combine(RepoRoot(), relativePath));
 

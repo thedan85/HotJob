@@ -254,7 +254,6 @@ builder.Services.AddScoped<hotjob.Services.Admin.IAdminReportService, hotjob.Ser
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminBillingService, hotjob.Services.Admin.AdminBillingService>();
 builder.Services.AddScoped<hotjob.Services.Admin.ICategoryAdminService, hotjob.Services.Admin.CategoryAdminService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminBroadcastService, hotjob.Services.Admin.TransactionalAdminBroadcastService>();
-builder.Services.AddScoped<hotjob.Services.Admin.IAdminAnnouncementService, hotjob.Services.Admin.AdminAnnouncementService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminApplicationService, hotjob.Services.Admin.AdminApplicationService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IAdminPrivacyService, hotjob.Services.Admin.AdminPrivacyService>();
 builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Services.Admin.ReviewAdminService>();

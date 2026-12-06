@@ -43,6 +43,36 @@ public sealed class InterviewNotificationTests
         Notes = "  bring portfolio  "
     };
 
+    [Fact]
+    public void InterviewTime_UnspecifiedWallTime_IsVietnamTime()
+    {
+        var wall = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Unspecified);
+
+        Assert.Equal(new DateTime(2026, 12, 1, 2, 30, 0, DateTimeKind.Utc), InterviewTime.ToUtc(wall));
+        Assert.Equal(wall, InterviewTime.FromUtc(new DateTime(2026, 12, 1, 2, 30, 0, DateTimeKind.Utc)));
+    }
+
+    [Fact]
+    public async Task CreateAsync_UnspecifiedWallTime_IsStoredAsVietnamTimeUtc()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var company = await SeedCompanyAsync(fx);
+        var hr = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var (applicationId, _) = await SeedApplicationAsync(fx, job.Id, candidateId);
+        Detach(fx);
+
+        var request = ScheduleRequest();
+        request.InterviewDate = new DateTime(2026, 12, 1, 16, 30, 0, DateTimeKind.Unspecified);
+
+        var result = await Interviews(fx, new FakeTimeProvider(Clock)).CreateAsync(hr, applicationId, request);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync();
+        Assert.Equal(new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Utc), stored.InterviewDate);
+    }
+
     private static async Task<CompanyProfile> SeedCompanyAsync(TestFixture fx, string title = "Status Co")
     {
         var company = new CompanyProfile { CompanyName = title, Status = CompanyStatus.Approved };

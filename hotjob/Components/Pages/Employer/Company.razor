@@ -195,6 +195,30 @@
                                                 <span>@(string.IsNullOrWhiteSpace(member.Position) ? "Team member" : member.Position)@(string.IsNullOrWhiteSpace(member.Email) ? string.Empty : $" · {member.Email}")</span>
                                             </div>
                                             <span class="workspace-badge @(member.IsOwner ? "is-owner" : "is-active")">@(member.IsOwner ? "Owner" : "Active")</span>
+                                            @if (companyPage.IsOwner && !member.IsOwner)
+                                            {
+                                                @if (removingMemberId == member.Id)
+                                                {
+                                                    <span class="ec-member-actions">
+                                                        <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@isActing" @onclick="() => RemoveMemberAsync(member.Id, member.FullName)">Confirm remove</button>
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@isActing" @onclick="() => removingMemberId = null">Cancel</button>
+                                                    </span>
+                                                }
+                                                else if (transferringMemberId == member.Id)
+                                                {
+                                                    <span class="ec-member-actions">
+                                                        <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@isActing" @onclick="() => TransferOwnershipAsync(member.Id, member.FullName)">Confirm transfer</button>
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@isActing" @onclick="() => transferringMemberId = null">Cancel</button>
+                                                    </span>
+                                                }
+                                                else
+                                                {
+                                                    <span class="ec-member-actions">
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@isActing" @onclick="() => transferringMemberId = member.Id">Make owner</button>
+                                                        <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@isActing" @onclick="() => removingMemberId = member.Id">Remove</button>
+                                                    </span>
+                                                }
+                                            }
                                         </li>
                                     }
                                 </ul>
@@ -399,6 +423,8 @@
     private bool isActing;
     private bool noticeIsError;
     private bool savedIsError;
+    private int? removingMemberId;
+    private int? transferringMemberId;
     private string? loadError;
     private string? notice;
     private string? savedMessage;
@@ -606,6 +632,58 @@
         {
             var result = await CompanyService.ApproveMemberAsync(await GetUserIdAsync(), memberId);
             notice = result.Success ? $"Approved {fullName}. They can now use the employer workspace." : result.Errors.FirstOrDefault() ?? "Could not approve this member.";
+            noticeIsError = !result.Success;
+            if (result.Success) await LoadAsync();
+        }
+        finally
+        {
+            isActing = false;
+        }
+    }
+
+    private async Task RemoveMemberAsync(int memberId, string fullName)
+    {
+        if (removingMemberId != memberId)
+        {
+            removingMemberId = memberId;
+            transferringMemberId = null;
+            return;
+        }
+
+        removingMemberId = null;
+        notice = null;
+        noticeIsError = false;
+        isActing = true;
+        try
+        {
+            var result = await CompanyService.RemoveMemberAsync(await GetUserIdAsync(), memberId);
+            notice = result.Success ? $"Removed {fullName}. They no longer have access to this workspace." : result.Errors.FirstOrDefault() ?? "Could not remove this member.";
+            noticeIsError = !result.Success;
+            if (result.Success) await LoadAsync();
+        }
+        finally
+        {
+            isActing = false;
+        }
+    }
+
+    private async Task TransferOwnershipAsync(int memberId, string fullName)
+    {
+        if (transferringMemberId != memberId)
+        {
+            transferringMemberId = memberId;
+            removingMemberId = null;
+            return;
+        }
+
+        transferringMemberId = null;
+        notice = null;
+        noticeIsError = false;
+        isActing = true;
+        try
+        {
+            var result = await CompanyService.TransferOwnershipAsync(await GetUserIdAsync(), memberId);
+            notice = result.Success ? $"Ownership transferred to {fullName}. You are now a regular member." : result.Errors.FirstOrDefault() ?? "Could not transfer ownership.";
             noticeIsError = !result.Success;
             if (result.Success) await LoadAsync();
         }

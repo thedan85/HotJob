@@ -11,6 +11,9 @@ public sealed class CreateBroadcastRequest
     [Required]
     public string Audience { get; set; } = "All";
 
+    /// <summary>Required when <see cref="Audience"/> is "Company".</summary>
+    public int? CompanyId { get; set; }
+
     [Required, TrimmedMaxLength(200)]
     public string Title { get; set; } = string.Empty;
 

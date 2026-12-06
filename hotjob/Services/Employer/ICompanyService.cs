@@ -39,4 +39,24 @@ public interface ICompanyService
         string? userId,
         int memberId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Remove an active member from the caller's company (owner only). The removed
+    /// employer is deactivated and loses workspace access immediately.</summary>
+    /// <param name="userId">Caller user id; must be the company owner.</param>
+    /// <param name="memberId">Employer row id to remove.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<ServiceResult<CompanyMemberDto>> RemoveMemberAsync(
+        string? userId,
+        int memberId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Transfer company ownership to an active member (owner only). The caller
+    /// becomes a regular active member in the same transaction.</summary>
+    /// <param name="userId">Caller user id; must be the current company owner.</param>
+    /// <param name="memberId">Employer row id of the member receiving ownership.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    Task<ServiceResult<CompanyMemberDto>> TransferOwnershipAsync(
+        string? userId,
+        int memberId,
+        CancellationToken cancellationToken = default);
 }

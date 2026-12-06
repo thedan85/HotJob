@@ -114,12 +114,19 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         var gate = new CircuitDbGate();
         collection.AddSingleton<INotificationInboxService>(inbox);
         collection.AddSingleton(gate);
+        collection.AddSingleton<hotjob.Services.Admin.ICompanyAdminService>(new hotjob.Services.Admin.CompanyAdminService(
+            fixture.Db, fixture.CreateAuditService(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<hotjob.Services.Admin.CompanyAdminService>.Instance,
+            TimeProvider.System));
         collection.AddSingleton(new NotificationFeed(inbox, gate));
         collection.AddSingleton<INotificationRealtime>(realtime);
         if (options.AdminBroadcastService is not null)
             collection.AddSingleton(options.AdminBroadcastService);
         collection.AddSingleton(TimeProvider.System);
         collection.AddSingleton<hotjob.Services.Account.IAccountService>(fixture.Service);
+        collection.AddSingleton<hotjob.Services.Account.EmailChange.IEmailChangeService>(
+            hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CreateService(fixture,
+                new hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CaptureSender()));
         collection.AddSingleton<hotjob.Services.Company.ICompanyService>(new hotjob.Services.Company.CompanyService(
             new hotjob.Repositories.Company.CompanyRepository(fixture.Db), fixture.Db, TimeProvider.System,
             NullLogger<hotjob.Services.Company.CompanyService>.Instance));

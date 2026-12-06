@@ -63,6 +63,7 @@
                             <NavLink class="nav-link" href="my-reviews">My reviews</NavLink>
                             <NavLink class="nav-link" href="job-alerts">Alerts</NavLink>
                             <NavLink class="nav-link" href="premium">Premium</NavLink>
+                            <NavLink class="nav-link" href="account/security">Account security</NavLink>
                         </div>
                     </details>
                 </Authorized>
@@ -78,6 +79,7 @@
                             <NavLink class="nav-link nav-link-employer" href="employer/interviews">Applicants</NavLink>
                             <NavLink class="nav-link nav-link-employer" href="employer/company">Company</NavLink>
                             <NavLink class="nav-link nav-link-employer" href="employer/billing">Billing</NavLink>
+                            <NavLink class="nav-link nav-link-employer" href="account/security">Account security</NavLink>
                         </div>
                     </details>
                 </Authorized>
@@ -88,8 +90,8 @@
         <div class="nav-actions">
             <AuthorizeView>
                 <Authorized Context="authState">
-                    <a class="nav-user" href="@(authState.User.IsInRole("Employer") ? "/employer/company" : "/profile")"
-                       title="@(authState.User.IsInRole("Employer") ? "View your company" : "View your profile")">
+                    <a class="nav-user" href="@(authState.User.IsInRole("Employer") ? "/employer/company" : authState.User.IsInRole("Admin") ? "/account/security" : "/profile")"
+                       title="@(authState.User.IsInRole("Employer") ? "View your company" : authState.User.IsInRole("Admin") ? "Account security" : "View your profile")">
                         <span class="nav-avatar" aria-hidden="true">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
                                  stroke-linecap="round" stroke-linejoin="round">

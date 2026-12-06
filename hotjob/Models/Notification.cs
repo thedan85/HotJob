@@ -20,6 +20,7 @@ public static class NotificationKinds
     public const string CompanyReactivated = "CompanyReactivated";
     public const string MembershipApproved = "MembershipApproved";
     public const string MembershipRejected = "MembershipRejected";
+    public const string MembershipTransferred = "MembershipTransferred";
     public const string AdminBroadcast = "AdminBroadcast";
     /// <summary>An administrator approved or rejected the recipient's company.</summary>
     public const string CompanyReview = "CompanyReview";

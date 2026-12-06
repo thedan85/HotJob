@@ -74,6 +74,38 @@ public sealed class EmployerCompanyController(ICompanyService companyService) : 
         return FromResult(result);
     }
 
+    /// <summary>Remove an active member from own company (owner only; they lose workspace access).</summary>
+    /// <response code="200">Removed member.</response>
+    /// <response code="401">Not the company owner.</response>
+    /// <response code="404">Member not in own company.</response>
+    /// <response code="409">Member is the owner/self or is not active.</response>
+    [HttpPost("members/{id:int}/remove")]
+    [ProducesResponseType(typeof(ApiResponse<CompanyMemberDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Remove(int id, CancellationToken cancellationToken)
+    {
+        var result = await companyService.RemoveMemberAsync(CurrentUserId(), id, cancellationToken);
+        return FromResult(result);
+    }
+
+    /// <summary>Transfer company ownership to an active member (owner only).</summary>
+    /// <response code="200">Member who received ownership.</response>
+    /// <response code="401">Not the company owner.</response>
+    /// <response code="404">Member not in own company.</response>
+    /// <response code="409">Target is the owner/self or is not an active member.</response>
+    [HttpPost("members/{id:int}/transfer-ownership")]
+    [ProducesResponseType(typeof(ApiResponse<CompanyMemberDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status404NotFound)]
+    [ProducesResponseType(typeof(ApiResponse<object>), StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> TransferOwnership(int id, CancellationToken cancellationToken)
+    {
+        var result = await companyService.TransferOwnershipAsync(CurrentUserId(), id, cancellationToken);
+        return FromResult(result);
+    }
+
     private string? CurrentUserId() =>
         User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
 }
