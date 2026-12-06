@@ -5,18 +5,16 @@ namespace hotjob.Tests;
 
 public sealed class AdminLayoutTests
 {
-    private static readonly string[] AdminPages =
-    [
-        "AdminDashboard.razor",
-        "AdminAccounts.razor",
-        "AdminCompanies.razor",
-        "AdminEmployers.razor",
-        "AdminJobs.razor",
-        "AdminReviews.razor",
-        "AdminAuditLogs.razor",
-        "AdminNotifications.razor",
-        "AdminModel.razor"
-    ];
+    // Discover routes from the source so a newly added admin page cannot silently
+    // fall back to MainLayout and lose the sidebar (the original bug this guards).
+    private static IEnumerable<string> AdminPages()
+    {
+        var directory = new DirectoryInfo(Path.Combine(RepoRoot().FullName, "hotjob/Components/Pages/Admin"));
+        Assert.True(directory.Exists);
+        return directory.EnumerateFiles("*.razor")
+            .Where(file => File.ReadAllText(file.FullName).Contains("@page \"/admin"))
+            .Select(file => file.Name);
+    }
 
     [Fact]
     public async Task AdminLayout_HasSkipLinkAndNoJobSeekerFooter()
@@ -36,7 +34,7 @@ public sealed class AdminLayoutTests
     [Fact]
     public void EveryAdminPage_OptsIntoAdminLayout()
     {
-        foreach (var page in AdminPages)
+        foreach (var page in AdminPages())
         {
             var source = ReadSource($"hotjob/Components/Pages/Admin/{page}");
             Assert.Contains("@layout Layout.AdminLayout", source);
@@ -45,12 +43,15 @@ public sealed class AdminLayoutTests
         }
     }
 
-    private static string ReadSource(string relativePath)
+    private static DirectoryInfo RepoRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "hotjob.slnx")))
             directory = directory.Parent;
         Assert.NotNull(directory);
-        return File.ReadAllText(Path.Combine(directory.FullName, relativePath));
+        return directory;
     }
+
+    private static string ReadSource(string relativePath) =>
+        File.ReadAllText(Path.Combine(RepoRoot().FullName, relativePath));
 }
