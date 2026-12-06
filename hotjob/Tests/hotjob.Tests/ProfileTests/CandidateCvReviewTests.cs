@@ -394,6 +394,23 @@ public sealed class CandidateCvReviewTests
     }
 
     [Fact]
+    public async Task CreateChoice_OmitsStandaloneUploadCv()
+    {
+        await using var page = await ReviewPage.CreateAsync(new ReviewOptions
+        {
+            RenderProfile = true, Role = "Candidate"
+        });
+        await page.ProfileEventAsync("OpenCreateChoice");
+
+        var html = await page.HtmlAsync();
+
+        Assert.Contains("Build CV", html);
+        Assert.Contains("Create resume from a CV file", html);
+        Assert.DoesNotContain("<h3>Upload CV</h3>", html);
+        Assert.DoesNotContain("Upload a new CV", html);
+    }
+
+    [Fact]
     public async Task Profile_GuardAndExistingSectionsRemainIntact()
     {
         await using var candidate = await ReviewPage.CreateAsync(new ReviewOptions
