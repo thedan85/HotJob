@@ -153,7 +153,7 @@
                     <div class="job-side">
                         @if (matchScores.TryGetValue(job.Id, out var match) && match >= 20)
                         {
-                            <span class="match-badge @MatchBadgeClass(match)" title="Match against your primary resume">@match.ToString("0")% match</span>
+                            <span class="match-badge @MatchBadgeClass(match)" title="Skill coverage of your primary resume">@match.ToString("0")% skill coverage</span>
                         }
                         <AuthorizeView>
                             <Authorized><span class="job-salary">@FormatSalary(job.SalaryMin, job.SalaryMax)</span></Authorized>

@@ -40,7 +40,7 @@ public sealed class JobRouteTests
         Assert.DoesNotContain("Category ids", jobs);
         Assert.DoesNotContain("Skills as id", jobs);
         Assert.Contains("ToggleCategory", jobs);
-        Assert.Contains("AddSelectedSkill", jobs);
+        Assert.Contains("@onclick=\"AddSkill\"", jobs);
     }
 
     private static string ReadSource(string relativePath) =>

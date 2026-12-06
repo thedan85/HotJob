@@ -79,7 +79,7 @@ public sealed class MatchTrainingTests
 
         var probe = await MatchTestData.CreateJobAsync(fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1);
         var score = await service.GetAsync(candidate.UserId, probe.Id, resume.Id);
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, score.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, score.Data!.AlgorithmUsed);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public sealed class MatchTrainingTests
         var service = CreateService(fx, temp, clock, store);
 
         var before = await service.GetAsync(candidate.UserId, probe.Id, resume.Id);
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, before.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, before.Data!.AlgorithmUsed);
 
         var result = await service.TrainAsync(trainer.Id);
 
@@ -151,14 +151,14 @@ public sealed class MatchTrainingTests
         Assert.Equal(clock.GetUtcNow().UtcDateTime, log.TrainedAt);
 
         var after = await service.GetAsync(candidate.UserId, probe.Id, resume.Id);
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor(store.ModelVersion!), after.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, after.Data!.AlgorithmUsed);
         Assert.InRange(after.Data.MatchPercentage, 0, 100);
 
         // A partial skill match must show its real coverage even with a promoted model active.
         var partial = await MatchTestData.CreateJobAsync(
             fx, company.Id, [(csharp.Id, 10), (java.Id, 10)], experienceRequired: 1);
         var partialScore = await service.GetAsync(candidate.UserId, partial.Id, resume.Id);
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor(store.ModelVersion!), partialScore.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, partialScore.Data!.AlgorithmUsed);
         Assert.InRange(partialScore.Data.MatchPercentage, 0, 100);
 
         // A promoted model no longer changes scoring, so the cached row stays valid.
@@ -167,7 +167,7 @@ public sealed class MatchTrainingTests
         var refreshed = await service.GetAsync(candidate.UserId, probe.Id, resume.Id);
 
         Assert.Equal(after.Data.CalculatedAt, refreshed.Data!.CalculatedAt);
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor(store.ModelVersion!), refreshed.Data.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, refreshed.Data.AlgorithmUsed);
         Assert.Equal(1, await fx.Db.MatchScores.CountAsync(score => score.JobPostingId == probe.Id));
     }
 

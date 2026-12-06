@@ -7,8 +7,9 @@ namespace hotjob.Services.ML;
 public interface IMatchScoreService
 {
     /// <summary>
-    /// Returns the basic percentage for one of the caller's resumes (primary when
-    /// <paramref name="resumeId"/> is null), recomputing and upserting it when stale.
+    /// Returns weighted skill coverage for one of the caller's resumes (primary when
+    /// <paramref name="resumeId"/> is null), recomputing and upserting it when stale or
+    /// carrying a legacy algorithm marker. Unrelated to any trained model.
     /// </summary>
     Task<ServiceResult<MatchScoreDto>> GetAsync(
         string? userId,
@@ -17,9 +18,9 @@ public interface IMatchScoreService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns percentages for the caller's primary resume. Fresh stored rows are read
-    /// in one query; missing or stale rows are recomputed so list badges match the
-    /// job detail page before the user opens it.
+    /// Returns skill-coverage percentages for the caller's primary resume. Only rows
+    /// with the current coverage marker are read; missing or legacy-marked rows are
+    /// recomputed so list badges match the job detail page before the user opens it.
     /// </summary>
     Task<ServiceResult<IReadOnlyDictionary<int, double>>> GetStoredForJobsAsync(
         string? userId,
@@ -28,7 +29,8 @@ public interface IMatchScoreService
 
     /// <summary>
     /// Premium-only breakdown. Free candidates get an unauthorized result with no
-    /// breakdown data, regardless of what the client asks for.
+    /// breakdown data (including the optional raw model signal), regardless of what
+    /// the client asks for.
     /// </summary>
     Task<ServiceResult<AdvancedMatchScoreDto>> GetAdvancedAsync(
         string? userId,

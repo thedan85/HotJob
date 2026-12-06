@@ -149,6 +149,7 @@ public sealed class UpdateInterviewRequest
     [Range(1, 100)]
     public int? Round { get; set; }
 
+    /// <summary>Must be in the future (UTC), as in CreateInterviewRequest. Example: 2026-10-05T09:00:00Z.</summary>
     public DateTime? InterviewDate { get; set; }
 
     [MaxLength(2048)]

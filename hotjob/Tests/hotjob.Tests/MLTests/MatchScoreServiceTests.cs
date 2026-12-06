@@ -68,7 +68,7 @@ public sealed class MatchScoreServiceTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.True(result.Data!.Available);
         Assert.Equal(60, result.Data.MatchPercentage, 6);
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, result.Data.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, result.Data.AlgorithmUsed);
         Assert.Equal(clock.GetUtcNow().UtcDateTime, result.Data.CalculatedAt);
 
         var stored = await fx.Db.MatchScores.SingleAsync();
@@ -97,7 +97,7 @@ public sealed class MatchScoreServiceTests
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(66.667, result.Data!.MatchPercentage, 3);
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, result.Data.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, result.Data.AlgorithmUsed);
     }
 
     [Fact]
@@ -286,7 +286,7 @@ public sealed class MatchScoreServiceTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(100, result.Data![job.Id], 6);
         var stored = await fx.Db.MatchScores.SingleAsync();
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, stored.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, stored.AlgorithmUsed);
         Assert.Equal(100, stored.MatchPercentage, 6);
     }
 
@@ -322,7 +322,7 @@ public sealed class MatchScoreServiceTests
         var result = await CreateService(fx, temp, clock).GetAsync(candidate.UserId, job.Id, resume.Id);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(MatchScoreService.WeightedRuleAlgorithm, result.Data!.AlgorithmUsed);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, result.Data!.AlgorithmUsed);
         Assert.Equal(100, result.Data.MatchPercentage, 6);
     }
 
@@ -396,32 +396,42 @@ public sealed class MatchScoreServiceTests
     }
 
     [Fact]
-    public async Task ActiveModel_UsesPredictedProbabilityAndVersionedMarker()
+    public async Task ActiveModel_KeepsCoveragePrimary_AndExposes42OnlyInAdvanced()
     {
         await using var fx = await TestFixture.CreateAsync();
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "model-score@example.com", ("C#", 5));
+        candidate.PremiumUntil = clock.GetUtcNow().UtcDateTime.AddDays(30);
+        await fx.Db.SaveChangesAsync();
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1);
         var store = new FakeModelStore { ModelVersion = "v1", Probability = 0.42 };
+        var service = CreateService(fx, temp, clock, store);
 
-        var result = await CreateService(fx, temp, clock, store).GetAsync(candidate.UserId, job.Id, resume.Id);
+        var result = await service.GetAsync(candidate.UserId, job.Id, resume.Id);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(42, result.Data!.MatchPercentage, 6);
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor("v1"), result.Data.AlgorithmUsed);
-        Assert.Equal(42, (await fx.Db.MatchScores.SingleAsync()).MatchPercentage, 6);
+        Assert.Equal(100, result.Data!.MatchPercentage, 6);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, result.Data.AlgorithmUsed);
+        Assert.Equal(100, (await fx.Db.MatchScores.SingleAsync()).MatchPercentage, 6);
+
+        var advanced = await service.GetAdvancedAsync(candidate.UserId, job.Id, resume.Id);
+        Assert.True(advanced.Success, string.Join("; ", advanced.Errors));
+        Assert.Equal(42, advanced.Data!.ModelPredictionScore!.Value, 6);
+        Assert.Equal("v1", advanced.Data.ModelVersion);
     }
 
     [Fact]
-    public async Task PromotedModelVersion_RefreshesStoredScoreAndListBadge()
+    public async Task PromotedModelVersion_DoesNotChangeCoverageOrStoredScore()
     {
         await using var fx = await TestFixture.CreateAsync();
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "model-version@example.com", ("C#", 5));
+        candidate.PremiumUntil = clock.GetUtcNow().UtcDateTime.AddDays(30);
+        await fx.Db.SaveChangesAsync();
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1);
@@ -429,19 +439,24 @@ public sealed class MatchScoreServiceTests
         var service = CreateService(fx, temp, clock, store);
 
         var first = await service.GetAsync(candidate.UserId, job.Id, resume.Id);
-        Assert.Equal(42, first.Data!.MatchPercentage, 6);
+        Assert.Equal(100, first.Data!.MatchPercentage, 6);
 
         store.ModelVersion = "v2";
         store.Probability = 0.77;
         clock.Advance(TimeSpan.FromMinutes(10));
 
         var second = await service.GetAsync(candidate.UserId, job.Id, resume.Id);
-        Assert.Equal(77, second.Data!.MatchPercentage, 6);
-        Assert.Equal(MatchScoreService.ModelAlgorithmFor("v2"), second.Data.AlgorithmUsed);
+        Assert.Equal(100, second.Data!.MatchPercentage, 6);
+        Assert.Equal(first.Data.CalculatedAt, second.Data.CalculatedAt);
+        Assert.Equal(MatchScoreService.CoverageAlgorithm, second.Data.AlgorithmUsed);
         Assert.Equal(1, await fx.Db.MatchScores.CountAsync());
 
         var badges = await service.GetStoredForJobsAsync(candidate.UserId, [job.Id]);
-        Assert.Equal(77, badges.Data![job.Id], 6);
+        Assert.Equal(100, badges.Data![job.Id], 6);
+
+        var advanced = await service.GetAdvancedAsync(candidate.UserId, job.Id, resume.Id);
+        Assert.Equal(77, advanced.Data!.ModelPredictionScore!.Value, 6);
+        Assert.Equal("v2", advanced.Data.ModelVersion);
     }
 
     private sealed class FakeModelStore : IMatchModelStore

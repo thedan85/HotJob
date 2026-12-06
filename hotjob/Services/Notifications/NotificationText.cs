@@ -1,6 +1,7 @@
 using System.Globalization;
 using hotjob.Models;
 using hotjob.Models.Application;
+using hotjob.Services.Common;
 
 namespace hotjob.Services.Notifications;
 
@@ -19,7 +20,8 @@ internal static class NotificationText
 
     public static string InterviewContent(string kind, string jobTitle, Interview interview)
     {
-        var when = interview.InterviewDate.ToString("yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture);
+        var when = VietnamTime.ToVietnam(interview.InterviewDate)
+            .ToString("yyyy-MM-dd HH:mm 'Vietnam time (UTC+7)'", CultureInfo.InvariantCulture);
         var type = interview.InterviewType?.ToString() ?? "Unspecified";
         var verb = kind == NotificationKinds.InterviewUpdated ? "updated to" : "scheduled at";
         var prefix = $"Round {interview.Round}: interview for \"";

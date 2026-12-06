@@ -13,8 +13,9 @@ using Microsoft.ML.Trainers.FastTree;
 namespace hotjob.Services.ML;
 
 /// <summary>
-/// Match scoring and training (contract D9). Scores use the active FastTree model's
-/// offer probability when one is loaded, otherwise the weighted skill rule. Model
+/// Match scoring and training (contract D9). The primary percentage is always
+/// weighted skill coverage; the FastTree model's raw prediction is a separate,
+/// optional signal exposed only through the Premium advanced breakdown. Model
 /// access is delegated to <see cref="IMatchModelStore"/> so circuits share one model.
 /// </summary>
 public sealed class MatchScoreService(
@@ -25,16 +26,23 @@ public sealed class MatchScoreService(
     TimeProvider timeProvider,
     ILogger<MatchScoreService> logger) : IMatchScoreService
 {
-    /// <summary>Algorithm marker for every score produced by the weighted skill rule.</summary>
+    /// <summary>Legacy marker for pre-versioning weighted-rule rows; never written now.</summary>
     public const string WeightedRuleAlgorithm = "weighted-rule";
 
-    /// <summary>Prefix of the algorithm marker used by FastTree-backed scores.</summary>
+    /// <summary>Marker for the current primary percentage: weighted skill coverage.</summary>
+    public const string CoverageAlgorithm = Models.ML.MatchScore.CoverageAlgorithm;
+
+    /// <summary>True only for rows whose percentage is current weighted skill coverage.</summary>
+    public static bool IsCurrentCoverageAlgorithm(string? algorithm) =>
+        Models.ML.MatchScore.IsCurrentCoverageAlgorithm(algorithm);
+
+    /// <summary>Prefix of the algorithm marker used by legacy FastTree-backed scores.</summary>
     public const string ModelAlgorithm = "FastTreeBinary";
 
     /// <summary>Algorithm marker including the active model version.</summary>
     public static string ModelAlgorithmFor(string version) => $"{ModelAlgorithm}:{version}";
 
-    /// <summary>Recognises both legacy and versioned FastTree markers.</summary>
+    /// <summary>Recognises both legacy and versioned FastTree markers (stale rows only).</summary>
     public static bool IsModelAlgorithm(string? algorithm) =>
         algorithm == ModelAlgorithm
         || (algorithm?.StartsWith(ModelAlgorithm + ":", StringComparison.Ordinal) ?? false);
@@ -91,20 +99,19 @@ public sealed class MatchScoreService(
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var activeAlgorithm = modelStore.ModelVersion is { } version
-            ? ModelAlgorithmFor(version)
-            : WeightedRuleAlgorithm;
+        // Only the current coverage marker is safe: a legacy model/rule row carries a
+        // different meaning (or an old formula) and must never reach list badges.
         var scores = new Dictionary<int, double>();
         foreach (var row in rows)
         {
-            if (row.AlgorithmUsed == activeAlgorithm)
+            if (IsCurrentCoverageAlgorithm(row.AlgorithmUsed))
             {
                 scores[row.JobPostingId] = (double)row.MatchPercentage;
             }
         }
 
         // Badges must not lag behind the job detail page: recompute the rows that are
-        // missing or were produced by an older rule/model while the list is loading.
+        // missing or carry a stale algorithm marker while the list is loading.
         foreach (var jobId in ids.Where(id => !scores.ContainsKey(id)))
         {
             var scored = await ScoreAsync(candidate.Data, jobId, resumeId.Value, cancellationToken);
@@ -180,12 +187,14 @@ public sealed class MatchScoreService(
             jobId,
             match.Score.ResumeId,
             match.Score.MatchPercentage,
-            match.Score.AlgorithmUsed ?? WeightedRuleAlgorithm,
+            match.Score.AlgorithmUsed ?? CoverageAlgorithm,
             matched,
             missing,
             match.Features.ExperienceGap,
             match.Features.HasAllRequired,
-            BuildHints(match, matched, missing)));
+            BuildHints(match, matched, missing),
+            match.ModelPredictionScore,
+            match.ModelVersion));
     }
 
     public async Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
@@ -346,7 +355,9 @@ public sealed class MatchScoreService(
                 Features: null,
                 JobSkills: jobSkills,
                 ResumeYears: new Dictionary<int, int>(),
-                ExperienceRequired: job.ExperienceRequired));
+                ExperienceRequired: job.ExperienceRequired,
+                ModelPredictionScore: null,
+                ModelVersion: null));
         }
 
         var resumeYears = await dbContext.ResumeSkills
@@ -367,15 +378,22 @@ public sealed class MatchScoreService(
             row => row.JobPostingId == jobId && row.ResumeId == resolvedResumeId.Value,
             cancellationToken);
 
-        var algorithm = WeightedRuleAlgorithm;
+        // The primary percentage never comes from the model: it is the weighted
+        // skill coverage the UI, filters, sorting and alerts all promise.
         var percentage = Math.Clamp(features.MatchedWeightRatio * 100, 0, 100);
-        if (modelStore.ModelVersion is { } version && modelStore.TryPredict(features, out var probability))
+        var algorithm = CoverageAlgorithm;
+
+        // The model's raw output is an optional extra, computed on every call (even
+        // when the coverage row is cached) but never written to MatchPercentage.
+        double? modelPredictionScore = null;
+        string? modelVersion = null;
+        if (modelStore.ModelVersion is { } version && modelStore.TryPredict(features, out var prediction))
         {
-            algorithm = ModelAlgorithmFor(version);
-            percentage = Math.Clamp(probability * 100, 0, 100);
+            modelPredictionScore = Math.Clamp(prediction * 100, 0, 100);
+            modelVersion = version;
         }
 
-        var fresh = existing is not null && existing.AlgorithmUsed == algorithm;
+        var fresh = existing is not null && IsCurrentCoverageAlgorithm(existing.AlgorithmUsed);
         if (fresh)
         {
             return ServiceResult<ScoredMatch>.Ok(new ScoredMatch(
@@ -383,7 +401,9 @@ public sealed class MatchScoreService(
                 features,
                 jobSkills,
                 resumeYears,
-                job.ExperienceRequired));
+                job.ExperienceRequired,
+                modelPredictionScore,
+                modelVersion));
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -417,7 +437,9 @@ public sealed class MatchScoreService(
             features,
             jobSkills,
             resumeYears,
-            job.ExperienceRequired));
+            job.ExperienceRequired,
+            modelPredictionScore,
+            modelVersion));
     }
 
     private async Task<int?> ResolveResumeIdAsync(
@@ -695,5 +717,7 @@ public sealed class MatchScoreService(
         MatchFeatures? Features,
         IReadOnlyList<JobSkillRow> JobSkills,
         IReadOnlyDictionary<int, int> ResumeYears,
-        int ExperienceRequired);
+        int ExperienceRequired,
+        double? ModelPredictionScore,
+        string? ModelVersion);
 }

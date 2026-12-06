@@ -45,6 +45,7 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             query = query.Where(a => db.MatchScores.Any(score =>
                 score.JobPostingId == a.JobPostingId
                 && score.ResumeId == a.ResumeId
+                && score.AlgorithmUsed == Models.ML.MatchScore.CoverageAlgorithm
                 && score.MatchPercentage >= minMatch.Value));
         }
         if (!string.IsNullOrWhiteSpace(search))
@@ -62,7 +63,8 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         {
             ordered =
                 from application in query
-                join score in db.MatchScores on
+                join score in db.MatchScores.Where(score =>
+                        score.AlgorithmUsed == Models.ML.MatchScore.CoverageAlgorithm) on
                     new { application.JobPostingId, application.ResumeId }
                     equals new { score.JobPostingId, score.ResumeId } into scores
                 from score in scores.DefaultIfEmpty()
@@ -99,7 +101,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
 
         var rows = await db.MatchScores
             .AsNoTracking()
-            .Where(score => jobIds.Contains(score.JobPostingId) && resumeIds.Contains(score.ResumeId))
+            .Where(score => jobIds.Contains(score.JobPostingId)
+                && resumeIds.Contains(score.ResumeId)
+                && score.AlgorithmUsed == Models.ML.MatchScore.CoverageAlgorithm)
             .Select(score => new { score.JobPostingId, score.ResumeId, score.MatchPercentage })
             .ToListAsync(cancellationToken);
 

@@ -4,14 +4,16 @@
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
+@using hotjob.DTOs.Candidate
 @using hotjob.DTOs.Job
 @using hotjob.Models.Job
-@using hotjob.DTOs.Candidate
-@using hotjob.Services.Candidate
-@using hotjob.Services.Job
 @using hotjob.Services.Billing
+@using hotjob.Services.Candidate
+@using hotjob.Services.Common
+@using hotjob.Services.Job
 @inject IJobService JobService
 @inject IResumeService ResumeService
+@inject CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
 @inject IEntitlementService EntitlementService
@@ -116,7 +118,7 @@
                 <details class="workspace-details ej-rules">
                     <summary>Posting rules &amp; guardrails</summary>
                     <div class="workspace-details-body">
-                        <p><strong>Validation:</strong> salary min cannot exceed max, expiry must be in the future, and every skill or category id must exist.</p>
+                        <p><strong>Validation:</strong> salary min cannot exceed max, expiry must be in the future, and every chosen skill and category must come from the lists in the form.</p>
                         <p><strong>Approval:</strong> choosing Published sends a new, rejected or reopened job to an administrator first (status “Pending approval”). Once it is approved, press Publish to put it live. A rejected job shows the reason; edit it and choose Published again to resubmit.</p>
                         <p><strong>Closing:</strong> a published role moves to Closed, mass-rejects open applications, and writes a “Job closed” history entry on each application. Drafts are deleted permanently.</p>
                     </div>
@@ -223,58 +225,109 @@
                                     </InputSelect>
                                 </label>
                             </fieldset>
-                            <fieldset class="workspace-fieldset">
+                            <fieldset class="workspace-fieldset ej-taxonomy">
                                 <legend>Matching taxonomy</legend>
-                                <div class="workspace-field workspace-wide">
-                                    <span>Categories</span>
-                                    @if (categoryOptions.Count == 0)
+                                <div class="workspace-field workspace-wide ej-taxonomy-block">
+                                    <span id="ej-category-label">Categories</span>
+                                    <label class="ej-taxonomy-search">
+                                        <span>Search categories</span>
+                                        <InputText @bind-Value="categorySearch" @bind-Value:event="oninput" placeholder="Search by category name" aria-describedby="ej-category-hint" />
+                                    </label>
+                                    @if (!string.IsNullOrWhiteSpace(catalogueError))
                                     {
-                                        <span class="workspace-hint">No categories available yet.</span>
+                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Categories cannot be changed until the lists load; selections already made are kept.</p>
+                                    }
+                                    else if (categoryOptions.Count == 0)
+                                    {
+                                        <p class="workspace-hint" role="status">No categories are available yet.</p>
+                                    }
+                                    else if (!FilteredCategories.Any())
+                                    {
+                                        <p class="workspace-hint" role="status">No categories match “@categorySearch”. Clear the search to see every category.</p>
                                     }
                                     else
                                     {
-                                        <div class="ej-taxonomy-list" style="max-height:180px;overflow-y:auto">
-                                            @foreach (var category in categoryOptions)
+                                        <div class="ej-category-list" role="group" aria-labelledby="ej-category-label" aria-describedby="ej-category-hint">
+                                            @foreach (var category in FilteredCategories)
                                             {
-                                                <label class="ej-taxonomy-option">
-                                                    <input type="checkbox" checked="@selectedCategoryIds.Contains(category.Id)"
-                                                           @onchange="e => ToggleCategory(category.Id, e)" />
-                                                    @category.Name
+                                                <label class="ej-category-option" @key="category.Id">
+                                                    <input type="checkbox" checked="@jobForm.CategoryIds.Contains(category.Id)" @onchange="args => ToggleCategory(category.Id, args)" />
+                                                    <span>@category.Name</span>
                                                 </label>
                                             }
                                         </div>
                                     }
+                                    <span class="workspace-hint" id="ej-category-hint">
+                                        Tick any categories that describe this role — none is fine. @jobForm.CategoryIds.Count selected.
+                                    </span>
                                 </div>
-                                <div class="workspace-field workspace-wide">
-                                    <span>Skills</span>
-                                    @if (selectedSkills.Count > 0)
+                                <div class="workspace-field workspace-wide ej-taxonomy-block">
+                                    <span id="ej-skills-label">Required skills</span>
+                                    <label class="ej-taxonomy-search">
+                                        <span>Search skills</span>
+                                        <InputText @bind-Value="skillSearch" @bind-Value:event="oninput" placeholder="Search by skill name" aria-describedby="ej-skills-hint" />
+                                    </label>
+                                    <span class="workspace-hint" id="ej-skills-hint">
+                                        Add each required skill once. Importance is 0–10 (higher means more important for matching). Minimum years is 0–50; 0 means the skill is enough on its own, with no years required.
+                                    </span>
+                                    @if (!string.IsNullOrWhiteSpace(catalogueError))
                                     {
-                                        <ul class="ej-selected-skills">
-                                            @foreach (var skill in selectedSkills)
-                                            {
-                                                <li>
-                                                    <strong>@SkillName(skill.SkillId)</strong>
-                                                    <label>Weight <InputNumber @bind-Value="skill.ImportanceWeight" min="0" max="10" step="0.5" /></label>
-                                                    <label>Min years <InputNumber @bind-Value="skill.MinYears" min="0" /></label>
-                                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="() => RemoveSelectedSkill(skill.SkillId)">Remove</button>
-                                                </li>
-                                            }
-                                        </ul>
+                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Skills already on this job are kept, but new skills cannot be added until the lists load.</p>
                                     }
-                                    <div class="ej-skill-add">
-                                        <InputText @bind-Value="skillSearch" placeholder="Search skills..." />
-                                        <InputSelect @bind-Value="pendingSkillId">
-                                            <option value="">Choose a skill...</option>
-                                            @foreach (var skill in FilteredSkillOptions)
+                                    else if (skillOptions.Count == 0)
+                                    {
+                                        <p class="workspace-hint" role="status">No skills are available yet. You can still post the job and add skills later once the list is populated.</p>
+                                    }
+                                    else
+                                    {
+                                        @for (var index = 0; index < jobForm.Skills.Count; index++)
+                                        {
+                                            var rowIndex = index;
+                                            <div class="ej-skill-row" @key="jobForm.Skills[rowIndex]">
+                                                <label class="workspace-field ej-skill-name-field">
+                                                    <span>Skill @(rowIndex + 1) name</span>
+                                                    <InputSelect TValue="int" @bind-Value="jobForm.Skills[rowIndex].SkillId" aria-label="@($"Skill {rowIndex + 1} name")">
+                                                        <option value="0">Choose a skill</option>
+                                                        @foreach (var skill in AvailableSkillsForRow(rowIndex))
+                                                        {
+                                                            <option value="@skill.Id">@SkillDisplayName(skill)</option>
+                                                        }
+                                                    </InputSelect>
+                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].SkillId" />
+                                                </label>
+                                                <label class="workspace-field">
+                                                    <span>Importance (0–10)</span>
+                                                    <InputNumber @bind-Value="jobForm.Skills[rowIndex].ImportanceWeight" min="0" max="10" step="0.5" aria-label="@($"Importance for skill {rowIndex + 1}, from 0 to 10")" />
+                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].ImportanceWeight" />
+                                                </label>
+                                                <label class="workspace-field">
+                                                    <span>Minimum years (0–50)</span>
+                                                    <InputNumber @bind-Value="jobForm.Skills[rowIndex].MinYears" min="0" max="50" step="1" aria-label="@($"Minimum years for skill {rowIndex + 1}, from 0 to 50")" />
+                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].MinYears" />
+                                                </label>
+                                                <button class="workspace-btn workspace-btn-danger workspace-btn-small ej-skill-remove" type="button"
+                                                        aria-label="@RemoveSkillLabel(rowIndex)"
+                                                        @onclick="() => RemoveSkill(rowIndex)">
+                                                    Remove
+                                                </button>
+                                            </div>
+                                        }
+                                        @if (jobForm.Skills.Count == 0)
+                                        {
+                                            <p class="workspace-hint" role="status">No required skills yet. Add one if this role needs specific skills, or leave this empty.</p>
+                                        }
+                                        <div class="ej-skill-add-row">
+                                            <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@(!CanAddSkill)" @onclick="AddSkill">Add skill</button>
+                                            @if (!CanAddSkill)
                                             {
-                                                <option value="@skill.Id">@skill.Name</option>
+                                                <span class="workspace-hint">Every available skill is already on this job.</span>
                                             }
-                                        </InputSelect>
-                                        <label>Weight <InputNumber @bind-Value="pendingSkillWeight" min="0" max="10" step="0.5" /></label>
-                                        <label>Min years <InputNumber @bind-Value="pendingSkillMinYears" min="0" /></label>
-                                        <button class="workspace-btn workspace-btn-secondary" type="button" disabled="@(pendingSkillId is null)" @onclick="AddSelectedSkill">Add skill</button>
-                                    </div>
-                                    <span class="workspace-hint">Importance 0-10 and optional minimum years for each skill.</span>
+                                        </div>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(taxonomyError))
+                                    {
+                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@taxonomyError</p>
+                                    }
                                 </div>
                             </fieldset>
                             <div class="workspace-form-actions">
@@ -494,15 +547,13 @@
     private int? editingId;
     private int? pendingDeleteId;
     private CreateJobRequest jobForm = new();
-    private List<JobCategoryDto> categoryOptions = [];
-    private List<SkillOptionDto> skillOptions = [];
-    private readonly HashSet<int> selectedCategoryIds = [];
-    private readonly List<JobSkillInput> selectedSkills = [];
-    private bool catalogsLoaded;
+    private IReadOnlyList<JobCategoryDto> categoryOptions = [];
+    private IReadOnlyList<SkillOptionDto> skillOptions = [];
+    private bool catalogueLoaded;
+    private string? catalogueError;
+    private string? taxonomyError;
+    private string categorySearch = string.Empty;
     private string skillSearch = string.Empty;
-    private int? pendingSkillId;
-    private double pendingSkillWeight = 8;
-    private int pendingSkillMinYears;
     private EmployerEntitlement? entitlement;
     private int? featuringJobId;
 
@@ -551,7 +602,7 @@
         try
         {
             var userId = await GetUserIdAsync();
-            var main = await JobService.ListAsync(userId, statusFilter, search, page, PageSize);
+            var main = await CircuitDbGate.RunAsync(() => JobService.ListAsync(userId, statusFilter, search, page, PageSize));
             if (!main.Success || main.Data is null)
             {
                 loadError = main.Errors.FirstOrDefault() ?? "We could not load your job postings.";
@@ -561,7 +612,7 @@
             totalCount = main.Data.TotalCount;
             totalPages = main.Data.TotalPages;
             // Sequential awaits: never Task.WhenAll calls sharing circuit state.
-            var counts = (await JobService.GetStatusCountsAsync(userId)).Data;
+            var counts = (await CircuitDbGate.RunAsync(() => JobService.GetStatusCountsAsync(userId))).Data;
             int Count(JobStatus status) => counts?.GetValueOrDefault(status) ?? 0;
             draftCount = Count(JobStatus.Draft);
             publishedCount = Count(JobStatus.Published);
@@ -570,17 +621,10 @@
             pendingCount = Count(JobStatus.PendingApproval);
             approvedCount = Count(JobStatus.Approved);
             rejectedCount = Count(JobStatus.Rejected);
-            entitlement = await EntitlementService.GetForUserAsync(userId);
-            if (!catalogsLoaded)
+            entitlement = await CircuitDbGate.RunAsync(() => EntitlementService.GetForUserAsync(userId));
+            if (!catalogueLoaded)
             {
-                // Sequential awaits: never Task.WhenAll calls sharing circuit state.
-                var categories = await JobService.GetCategoriesAsync();
-                if (categories.Success && categories.Data is not null)
-                    categoryOptions = categories.Data.ToList();
-                var skills = await ResumeService.ListSkillsAsync();
-                if (skills.Success && skills.Data is not null)
-                    skillOptions = skills.Data.ToList();
-                catalogsLoaded = categoryOptions.Count > 0 || skillOptions.Count > 0;
+                await LoadCatalogueAsync();
             }
         }
         catch (Exception exception)
@@ -591,6 +635,190 @@
         {
             isLoading = false;
         }
+    }
+
+    /// <summary>
+    /// Loads the category and skill catalogues the form picks from, replacing the old
+    /// numeric-id text boxes. Sequential through the circuit gate: both services share
+    /// this circuit's DbContext. A failure here must not hide the posting list, so the
+    /// error is kept local to the form and retried on the next load.
+    /// </summary>
+    private async Task LoadCatalogueAsync()
+    {
+        try
+        {
+            var categories = await CircuitDbGate.RunAsync(() => JobService.GetCategoriesAsync());
+            var skills = await CircuitDbGate.RunAsync(() => ResumeService.ListSkillsAsync());
+
+            if (categories.Success && categories.Data is not null)
+            {
+                categoryOptions = categories.Data;
+            }
+
+            if (skills.Success && skills.Data is not null)
+            {
+                skillOptions = skills.Data;
+            }
+
+            if (categories.Success && skills.Success)
+            {
+                catalogueLoaded = true;
+                catalogueError = null;
+            }
+            else
+            {
+                catalogueError = categories.Errors.FirstOrDefault()
+                    ?? skills.Errors.FirstOrDefault()
+                    ?? "We could not load the category and skill lists.";
+            }
+        }
+        catch (Exception)
+        {
+            catalogueError = "We could not load the category and skill lists.";
+        }
+    }
+
+    private IEnumerable<JobCategoryDto> FilteredCategories =>
+        categoryOptions.Where(category =>
+            string.IsNullOrWhiteSpace(categorySearch)
+            || category.Name.Contains(categorySearch.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private bool CanAddSkill =>
+        string.IsNullOrWhiteSpace(catalogueError)
+        && skillOptions.Any(skill => jobForm.Skills.All(row => row.SkillId != skill.Id));
+
+    /// <summary>
+    /// Skills a row may offer: everything matching the search that no other row uses.
+    /// The row's own current skill is always offered so filtering never strands a
+    /// selection the user has already made.
+    /// </summary>
+    private IEnumerable<SkillOptionDto> AvailableSkillsForRow(int index)
+    {
+        var currentId = index >= 0 && index < jobForm.Skills.Count ? jobForm.Skills[index].SkillId : 0;
+        var usedElsewhere = jobForm.Skills
+            .Where((_, rowIndex) => rowIndex != index)
+            .Select(row => row.SkillId)
+            .Where(id => id > 0)
+            .ToHashSet();
+        var search = skillSearch?.Trim() ?? string.Empty;
+
+        var options = skillOptions.Where(skill =>
+            !usedElsewhere.Contains(skill.Id)
+            && (skill.Id == currentId
+                || search.Length == 0
+                || skill.Name.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || (skill.Category?.Contains(search, StringComparison.OrdinalIgnoreCase) ?? false))).ToList();
+
+        // A stored skill whose catalogue entry has since been removed still shows as
+        // this row's pick instead of silently looking unchosen.
+        if (currentId > 0 && skillOptions.All(skill => skill.Id != currentId))
+        {
+            options.Insert(0, new SkillOptionDto(currentId, SkillName(currentId), null));
+        }
+
+        return options;
+    }
+
+    private static string SkillDisplayName(SkillOptionDto skill) =>
+        string.IsNullOrWhiteSpace(skill.Category) ? skill.Name : $"{skill.Name} ({skill.Category})";
+
+    private string SkillName(int skillId) =>
+        skillOptions.FirstOrDefault(skill => skill.Id == skillId)?.Name ?? $"skill {skillId}";
+
+    private string RemoveSkillLabel(int index)
+    {
+        var label = $"Remove skill {index + 1}";
+        return index >= 0 && index < jobForm.Skills.Count && jobForm.Skills[index].SkillId > 0
+            ? $"{label}: {SkillName(jobForm.Skills[index].SkillId)}"
+            : label;
+    }
+
+    private void ToggleCategory(int categoryId, ChangeEventArgs args)
+    {
+        var selected = args.Value is bool value
+            ? value
+            : bool.TryParse(args.Value?.ToString(), out var parsed) && parsed;
+
+        if (selected)
+        {
+            if (!jobForm.CategoryIds.Contains(categoryId))
+            {
+                jobForm.CategoryIds.Add(categoryId);
+            }
+        }
+        else
+        {
+            jobForm.CategoryIds.RemoveAll(id => id == categoryId);
+        }
+
+        taxonomyError = null;
+    }
+
+    private void AddSkill()
+    {
+        if (!CanAddSkill)
+        {
+            return;
+        }
+
+        jobForm.Skills.Add(new JobSkillInput { SkillId = 0, ImportanceWeight = 5, MinYears = 0 });
+        taxonomyError = null;
+    }
+
+    private void RemoveSkill(int index)
+    {
+        if (index < 0 || index >= jobForm.Skills.Count)
+        {
+            return;
+        }
+
+        jobForm.Skills.RemoveAt(index);
+        taxonomyError = null;
+    }
+
+    /// <summary>
+    /// The selects already prevent duplicates and the number inputs carry the backend
+    /// ranges as min/max, but validate here too so a row can never be posted half-filled
+    /// or with a duplicate skill.
+    /// </summary>
+    private bool TryValidateTaxonomy(out string? error)
+    {
+        error = null;
+
+        var duplicateIds = jobForm.Skills
+            .Where(skill => skill.SkillId > 0)
+            .GroupBy(skill => skill.SkillId)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToList();
+        if (duplicateIds.Count > 0)
+        {
+            error = $"Each skill can be added only once. Remove the duplicate row for {string.Join(", ", duplicateIds.Select(SkillName))}.";
+            return false;
+        }
+
+        foreach (var skill in jobForm.Skills)
+        {
+            if (skill.SkillId <= 0)
+            {
+                error = "Choose a skill for each required-skill row, or remove the empty row.";
+                return false;
+            }
+
+            if (skill.ImportanceWeight is < 0 or > 10)
+            {
+                error = $"Importance for {SkillName(skill.SkillId)} must be between 0 and 10.";
+                return false;
+            }
+
+            if (skill.MinYears is < 0 or > 50)
+            {
+                error = $"Minimum years for {SkillName(skill.SkillId)} must be between 0 and 50.";
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task SearchAsync()
@@ -636,7 +864,8 @@
     {
         editingId = null;
         jobForm = new CreateJobRequest();
-        ResetTaxonomySelections();
+        categorySearch = skillSearch = string.Empty;
+        taxonomyError = null;
         actionMessage = actionError = null;
         showForm = true;
     }
@@ -644,7 +873,8 @@
     private async Task OpenEditFormAsync(int id)
     {
         actionMessage = actionError = null;
-        var result = await JobService.GetAsync(await GetUserIdAsync(), id);
+        var userId = await GetUserIdAsync();
+        var result = await CircuitDbGate.RunAsync(() => JobService.GetAsync(userId, id));
         if (!result.Success || result.Data is null)
         {
             actionError = result.Errors.FirstOrDefault() ?? "Could not load this job.";
@@ -653,14 +883,11 @@
         var d = result.Data;
         editingId = d.Id;
         jobForm = ToUpdateRequest(d);
-        ResetTaxonomySelections();
-        selectedCategoryIds.UnionWith(jobForm.CategoryIds);
-        selectedSkills.AddRange(jobForm.Skills.Select(s => new JobSkillInput
-        {
-            SkillId = s.SkillId,
-            ImportanceWeight = s.ImportanceWeight,
-            MinYears = s.MinYears
-        }));
+        // Bind straight to the models the selectors use, so the stored categories and
+        // skills (with their weights and minimum years) show up preselected.
+        jobForm.CategoryIds = jobForm.CategoryIds.Distinct().ToList();
+        categorySearch = skillSearch = string.Empty;
+        taxonomyError = null;
         showForm = true;
     }
 
@@ -692,7 +919,7 @@
         try
         {
             var userId = await GetUserIdAsync();
-            var current = await JobService.GetAsync(userId, id);
+            var current = await CircuitDbGate.RunAsync(() => JobService.GetAsync(userId, id));
             if (!current.Success || current.Data is null)
             {
                 actionError = current.Errors.FirstOrDefault() ?? "Could not load this job.";
@@ -701,7 +928,7 @@
 
             var request = ToUpdateRequest(current.Data);
             request.Status = JobStatus.Published;
-            var result = await JobService.UpdateAsync(userId, id, request);
+            var result = await CircuitDbGate.RunAsync(() => JobService.UpdateAsync(userId, id, request));
             actionMessage = result.Success ? $"Job \"{result.Data!.Title}\" is now live." : null;
             actionError = result.Success ? null : result.Errors.FirstOrDefault() ?? "Could not publish this job.";
         }
@@ -722,16 +949,21 @@
     private async Task SaveAsync()
     {
         actionMessage = actionError = null;
-        if (!ApplyTaxonomySelections(out var error))
+        taxonomyError = null;
+        if (!TryValidateTaxonomy(out var error))
         {
+            // Shown both in the page alert and next to the taxonomy controls, where
+            // the person fixing it is actually looking.
             actionError = error;
+            taxonomyError = error;
             return;
         }
+        jobForm.CategoryIds = jobForm.CategoryIds.Distinct().ToList();
         isSaving = true;
         var userId = await GetUserIdAsync();
         if (editingId is null)
         {
-            var created = await JobService.CreateAsync(userId, jobForm);
+            var created = await CircuitDbGate.RunAsync(() => JobService.CreateAsync(userId, jobForm));
             actionMessage = created.Success ? $"Job \"{created.Data!.Title}\" posted as {created.Data.Status}." : null;
             actionError = created.Success ? null : created.Errors.FirstOrDefault() ?? "Could not post this job.";
             if (created.Success)
@@ -748,7 +980,7 @@
         }
         else
         {
-            var updated = await JobService.UpdateAsync(userId, editingId.Value, (UpdateJobRequest)jobForm);
+            var updated = await CircuitDbGate.RunAsync(() => JobService.UpdateAsync(userId, editingId.Value, (UpdateJobRequest)jobForm));
             actionMessage = !updated.Success
                 ? null
                 : updated.Data!.Status == JobStatus.PendingApproval
@@ -761,70 +993,11 @@
         await LoadAsync();
     }
 
-    private void ResetTaxonomySelections()
-    {
-        selectedCategoryIds.Clear();
-        selectedSkills.Clear();
-        skillSearch = string.Empty;
-        pendingSkillId = null;
-        pendingSkillWeight = 8;
-        pendingSkillMinYears = 0;
-    }
-
-    private bool ApplyTaxonomySelections(out string? error)
-    {
-        error = null;
-        jobForm.CategoryIds = selectedCategoryIds.OrderBy(id => id).ToList();
-        jobForm.Skills = selectedSkills
-            .Select(skill => new JobSkillInput
-            {
-                SkillId = skill.SkillId,
-                ImportanceWeight = skill.ImportanceWeight,
-                MinYears = skill.MinYears
-            })
-            .ToList();
-        return true;
-    }
-
-    private void ToggleCategory(int categoryId, ChangeEventArgs e)
-    {
-        if (e.Value is true)
-            selectedCategoryIds.Add(categoryId);
-        else
-            selectedCategoryIds.Remove(categoryId);
-    }
-
-    private IEnumerable<SkillOptionDto> FilteredSkillOptions =>
-        skillOptions
-            .Where(skill => !selectedSkills.Any(selected => selected.SkillId == skill.Id))
-            .Where(skill => string.IsNullOrWhiteSpace(skillSearch)
-                || skill.Name.Contains(skillSearch, StringComparison.OrdinalIgnoreCase))
-            .Take(50);
-
-    private string SkillName(int skillId) =>
-        skillOptions.FirstOrDefault(skill => skill.Id == skillId)?.Name ?? $"Skill {skillId}";
-
-    private void AddSelectedSkill()
-    {
-        if (pendingSkillId is not { } skillId || selectedSkills.Any(skill => skill.SkillId == skillId))
-            return;
-
-        selectedSkills.Add(new JobSkillInput
-        {
-            SkillId = skillId,
-            ImportanceWeight = pendingSkillWeight,
-            MinYears = pendingSkillMinYears
-        });
-        pendingSkillId = null;
-    }
-
-    private void RemoveSelectedSkill(int skillId) =>
-        selectedSkills.RemoveAll(skill => skill.SkillId == skillId);
-
     private async Task ViewDetailAsync(int id)
     {
         actionError = null;
-        var result = await JobService.GetAsync(await GetUserIdAsync(), id);
+        var userId = await GetUserIdAsync();
+        var result = await CircuitDbGate.RunAsync(() => JobService.GetAsync(userId, id));
         selected = result.Success ? result.Data : null;
         if (!result.Success) actionError = result.Errors.FirstOrDefault() ?? "Could not load this job.";
     }
@@ -838,7 +1011,8 @@
             return;
         }
         pendingDeleteId = null;
-        var result = await JobService.DeleteOrCloseAsync(await GetUserIdAsync(), id);
+        var userId = await GetUserIdAsync();
+        var result = await CircuitDbGate.RunAsync(() => JobService.DeleteOrCloseAsync(userId, id));
         if (result.Success && result.Data is not null)
             actionMessage = result.Data.Closed ? $"Job \"{title}\" closed — open applications mass-rejected." : $"Draft \"{title}\" permanently deleted.";
         else
@@ -853,8 +1027,9 @@
         featuringJobId = jobId;
         try
         {
-            var result = await BillingService.CreateFeaturedCheckoutAsync(
-                await GetUserIdAsync(), jobId, "127.0.0.1");
+            var userId = await GetUserIdAsync();
+            var result = await CircuitDbGate.RunAsync(() => BillingService.CreateFeaturedCheckoutAsync(
+                userId, jobId, "127.0.0.1"));
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the featured payment.";

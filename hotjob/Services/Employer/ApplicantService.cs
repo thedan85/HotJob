@@ -47,9 +47,13 @@ public sealed class ApplicantService(
 
         return ServiceResult<PagedResult<ApplicantListItemResponse>>.Ok(new PagedResult<ApplicantListItemResponse>
         {
+            // A missing (or legacy-marked, hence filtered) row must stay "no score",
+            // not silently become 0%. GetValueOrDefault would return default(double)=0.
             Items = items.Select(application => ApplicantMapping.ToListItem(
                     application,
-                    matchScores.GetValueOrDefault((application.JobPostingId, application.ResumeId))))
+                    matchScores.TryGetValue((application.JobPostingId, application.ResumeId), out var score)
+                        ? score
+                        : null))
                 .ToArray(),
             Page = query.Page,
             PageSize = query.PageSize,

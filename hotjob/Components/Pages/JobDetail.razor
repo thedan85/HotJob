@@ -131,7 +131,7 @@ else
                             <p class="job-detail-status job-detail-error" role="alert">@saveError</p>
                         }
                     </div>
-                    <div class="job-detail-match" aria-label="Match score">
+                    <div class="job-detail-match" aria-label="Skill coverage">
                         <h2>Your match</h2>
                         @if (job.Skills.Count == 0)
                         {
@@ -166,10 +166,10 @@ else
                                     <span class="job-match-meter-ring" aria-hidden="true"></span>
                                     <span class="job-match-meter-copy">
                                         <strong>@matchScore.MatchPercentage.ToString("0")%</strong>
-                                        <span>match</span>
+                                        <span>skill coverage</span>
                                     </span>
                                 </div>
-                                <p class="job-detail-muted">Calculated with @MatchAlgorithmLabel(matchScore.AlgorithmUsed).</p>
+                                <p class="job-detail-muted">@MatchAlgorithmLabel(matchScore.AlgorithmUsed).</p>
 
                                 @if (advancedMatch is not null)
                                 {
@@ -205,6 +205,13 @@ else
                                         }
 
                                         <p class="job-detail-muted">Experience gap: @FormatExperienceGap(advancedMatch.ExperienceGap)</p>
+
+                                        @if (advancedMatch.ModelPredictionScore is { } modelScore)
+                                        {
+                                            <p class="job-detail-muted" title="@($"Active model: {advancedMatch.ModelVersion}")">
+                                                Model signal: @modelScore.ToString("0")% — raw, uncalibrated model output for exploration only; it is not a hiring outcome prediction or guarantee.
+                                            </p>
+                                        }
 
                                         @if (advancedMatch.ImprovementHints.Count > 0)
                                         {
@@ -580,13 +587,10 @@ else
         }
     }
 
-    private static string MatchAlgorithmLabel(string? algorithm) => algorithm switch
-    {
-        var marker when hotjob.Services.ML.MatchScoreService.IsModelAlgorithm(marker)
-            => "the trained ML model (FastTreeBinary)",
-        hotjob.Services.ML.MatchScoreService.WeightedRuleAlgorithm => "skill weighting (weighted-rule)",
-        _ => "match rules"
-    };
+    // The primary percentage is coverage whatever model is loaded; a stale marker
+    // cannot reach here because the service refreshes it before returning a score.
+    private static string MatchAlgorithmLabel(string? algorithm) =>
+        "Weighted skill coverage of the required job skills";
 
     private static string FormatExperienceGap(double gap) => gap switch
     {

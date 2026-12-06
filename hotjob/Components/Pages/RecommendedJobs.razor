@@ -112,8 +112,8 @@
                                 <div class="job-side">
                                     @if (job.MatchPercentage is >= 20)
                                     {
-                                        <span class="match-badge @MatchBadgeClass(job.MatchPercentage)" title="Match against this resume">
-                                            @($"{job.MatchPercentage.Value:0}% match")
+                                        <span class="match-badge @MatchBadgeClass(job.MatchPercentage)" title="Skill coverage against this resume">
+                                            @($"{job.MatchPercentage.Value:0}% skill coverage")
                                         </span>
                                     }
                                     else if (job.MatchPercentage is null && job.MatchedSkillCount > 0)

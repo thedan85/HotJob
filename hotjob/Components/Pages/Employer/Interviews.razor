@@ -91,7 +91,7 @@
                         <span>Sort</span>
                         <InputSelect @bind-Value="query.Sort">
                             <option value="">Newest first</option>
-                            <option value="match">Best match</option>
+                            <option value="match">Highest skill coverage</option>
                         </InputSelect>
                     </label>
                     <label class="workspace-field">
@@ -149,7 +149,7 @@
                                             Applied @a.AppliedAt.ToString("dd MMM yyyy") · @(a.CandidateEmail ?? "no email")
                                             @if (a.MatchPercentage is not null)
                                             {
-                                                <span class="ei-match" title="Match against this job">@a.MatchPercentage.Value.ToString("0")% match</span>
+                                                <span class="ei-match" title="Skill coverage of this applicant's CV against the job">@a.MatchPercentage.Value.ToString("0")% skill coverage</span>
                                             }
                                         </span>
                                     </span>
@@ -380,10 +380,10 @@
                                         {
                                             <article class="ei-interview-card">
                                                 <div class="ei-interview-top">
-                                                    <strong>@InterviewTime.FromUtc(iv.InterviewDate).ToString("dd MMM yyyy")</strong>
+                                                    <strong>@VietnamTime.ToVietnam(iv.InterviewDate).ToString("dd MMM yyyy")</strong>
                                                     <span class="workspace-badge @InterviewStatusClass(iv.Status)">@iv.Status</span>
                                                 </div>
-                                                <p class="ei-interview-meta">Round @iv.Round · @InterviewTime.FromUtc(iv.InterviewDate).ToString("HH:mm") (UTC+7) · @(iv.InterviewType?.ToString() ?? "Type not set")</p>
+                                                <p class="ei-interview-meta">Round @iv.Round · @VietnamTime.ToVietnam(iv.InterviewDate).ToString("HH:mm") · Vietnam time (UTC+7) · @(iv.InterviewType?.ToString() ?? "Type not set")</p>
                                                 @if (!string.IsNullOrWhiteSpace(iv.LocationOrLink))
                                                 {
                                                     <p class="ei-interview-location">@iv.LocationOrLink</p>
@@ -410,7 +410,7 @@
                                                                 <InputNumber @bind-Value="editInterviewForm.Round" min="1" max="100" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
-                                                                <span>Date &amp; time (Vietnam time, UTC+7)</span>
+                                                                <span>Date &amp; time (Vietnam time, UTC+7, future)</span>
                                                                 <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="editInterviewForm.InterviewDate" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
@@ -456,7 +456,7 @@
                                                             <InputNumber @bind-Value="interviewForm.Round" min="1" max="100" />
                                                         </label>
                                                         <label class="workspace-field workspace-wide">
-                                                            <span>Date &amp; time (Vietnam time, UTC+7)</span>
+                                                            <span>Date &amp; time (Vietnam time, UTC+7, future)</span>
                                                             <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="interviewForm.InterviewDate" />
                                                         </label>
                                                         <label class="workspace-field workspace-wide">
@@ -539,7 +539,7 @@
     private ApplicantDetailResponse? selected;
     private List<InterviewResponse> interviews = new();
     private readonly UpdateStatusRequest statusForm = new() { Status = ApplicationStatus.Viewed };
-    private readonly CreateInterviewRequest interviewForm = new() { InterviewDate = InterviewTime.FromUtc(DateTime.UtcNow.AddDays(1)), Round = 1 };
+    private readonly CreateInterviewRequest interviewForm = new() { InterviewDate = VietnamTime.ToVietnam(DateTime.UtcNow.AddDays(1)), Round = 1 };
     private UpdateInterviewRequest editInterviewForm = new();
     private int? editingInterviewId;
     private readonly SendNotificationRequest notifyForm = new();
@@ -698,7 +698,16 @@
         actionMessage = actionError = null;
         isActing = true;
         var userId = await GetUserIdAsync();
-            var result = await CircuitDbGate.RunAsync(() => InterviewService.CreateAsync(userId, selected.ApplicationId, interviewForm));
+        // The picker holds a Vietnam wall-clock reading; the service/API stay UTC.
+        var request = new CreateInterviewRequest
+        {
+            Round = interviewForm.Round,
+            InterviewDate = VietnamTime.FromVietnam(interviewForm.InterviewDate),
+            LocationOrLink = interviewForm.LocationOrLink,
+            InterviewType = interviewForm.InterviewType,
+            Notes = interviewForm.Notes
+        };
+            var result = await CircuitDbGate.RunAsync(() => InterviewService.CreateAsync(userId, selected.ApplicationId, request));
         isActing = false;
         if (result.Success && result.Data is not null)
         {
@@ -753,7 +762,7 @@
         editInterviewForm = new UpdateInterviewRequest
         {
             Round = interview.Round,
-            InterviewDate = InterviewTime.FromUtc(interview.InterviewDate),
+            InterviewDate = VietnamTime.ToVietnam(interview.InterviewDate),
             LocationOrLink = interview.LocationOrLink,
             InterviewType = interview.InterviewType,
             Notes = interview.Notes
@@ -772,8 +781,20 @@
         actionMessage = actionError = null;
         isActing = true;
         var userId = await GetUserIdAsync();
+        // The picker holds a Vietnam wall-clock reading; the service/API stay UTC.
+        var request = new UpdateInterviewRequest
+        {
+            Round = editInterviewForm.Round,
+            InterviewDate = editInterviewForm.InterviewDate is { } wallTime
+                ? VietnamTime.FromVietnam(wallTime)
+                : null,
+            LocationOrLink = editInterviewForm.LocationOrLink,
+            InterviewType = editInterviewForm.InterviewType,
+            Notes = editInterviewForm.Notes,
+            Status = editInterviewForm.Status
+        };
         var result = await CircuitDbGate.RunAsync(
-            () => InterviewService.UpdateAsync(userId, interviewId, editInterviewForm));
+            () => InterviewService.UpdateAsync(userId, interviewId, request));
         isActing = false;
         if (result.Success && result.Data is not null)
         {

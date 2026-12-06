@@ -9,7 +9,7 @@ namespace hotjob.Tests.NotificationTests;
 public sealed class NotificationTextTests
 {
     [Fact]
-    public void Interview_ContainsRequiredDetailsInUtc()
+    public void Interview_ContainsRequiredDetailsInVietnamTime()
     {
         var interview = new Interview
         {
@@ -26,7 +26,7 @@ public sealed class NotificationTextTests
 
         Assert.Contains("Round 3", content);
         Assert.Contains("Senior Engineer", content);
-        Assert.Contains("2026-11-30 09:30 UTC", content);
+        Assert.Contains("2026-11-30 16:30 Vietnam time (UTC+7)", content);
         Assert.Contains("Online", content);
         Assert.Contains("Scheduled", content);
         Assert.Contains("https://example.test/room", content);
@@ -53,7 +53,7 @@ public sealed class NotificationTextTests
         Assert.InRange(content.Length, 1, 2000);
         Assert.Contains("Full interview details are available in Applications.", content);
         Assert.Contains("Round 100", content);
-        Assert.Contains("2026-11-30 09:30 UTC", content);
+        Assert.Contains("2026-11-30 16:30 Vietnam time (UTC+7)", content);
         Assert.Contains("Onsite", content);
         Assert.Contains("Scheduled", content);
         Assert.Equal(new string('L', 2048), interview.LocationOrLink);

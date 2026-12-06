@@ -25,7 +25,7 @@ public sealed class InterviewService(
             return ServiceResult<InterviewResponse>.Fail(employerResult.ErrorType!.Value, employerResult.Errors);
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        if (InterviewTime.ToUtc(request.InterviewDate) <= now)
+        if (VietnamTime.NormalizeToUtc(request.InterviewDate) <= now)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "InterviewDate must be in the future.");
         if (!request.InterviewType.HasValue || !Enum.IsDefined(request.InterviewType.Value))
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "A valid interview type is required.");
@@ -108,7 +108,7 @@ public sealed class InterviewService(
             {
                 ApplicationId = app.Id,
                 Round = request.Round,
-                InterviewDate = InterviewTime.ToUtc(request.InterviewDate),
+                InterviewDate = VietnamTime.NormalizeToUtc(request.InterviewDate),
                 LocationOrLink = string.IsNullOrWhiteSpace(request.LocationOrLink) ? null : request.LocationOrLink.Trim(),
                 InterviewType = request.InterviewType,
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
@@ -204,7 +204,7 @@ public sealed class InterviewService(
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Invalid interview type.");
         if (request.Status.HasValue && !Enum.IsDefined(request.Status.Value))
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Invalid interview status.");
-        if (request.InterviewDate.HasValue && InterviewTime.ToUtc(request.InterviewDate.Value) <= now)
+        if (request.InterviewDate.HasValue && VietnamTime.NormalizeToUtc(request.InterviewDate.Value) <= now)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "InterviewDate must be in the future.");
         if (request.Round is < 1 or > 100)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Round must be between 1 and 100.");
@@ -228,7 +228,7 @@ public sealed class InterviewService(
         if (request.Round.HasValue)
             replacement.Round = request.Round.Value;
         if (request.InterviewDate.HasValue)
-            replacement.InterviewDate = InterviewTime.ToUtc(request.InterviewDate.Value);
+            replacement.InterviewDate = VietnamTime.NormalizeToUtc(request.InterviewDate.Value);
         if (request.LocationOrLink is not null)
             replacement.LocationOrLink = Normalize(request.LocationOrLink);
         if (request.InterviewType.HasValue)
