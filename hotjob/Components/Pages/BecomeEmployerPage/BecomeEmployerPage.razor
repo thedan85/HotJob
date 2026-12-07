@@ -61,14 +61,24 @@
                     <fieldset class="be-company">
                         <legend>Company</legend>
 
-                        <label class="be-choice">
-                            <input type="radio" name="company-mode" checked="@(!createNewCompany)" @onchange="@(() => createNewCompany = false)" />
-                            <span>Join an existing company</span>
-                        </label>
-                        <label class="be-choice">
-                            <input type="radio" name="company-mode" checked="@createNewCompany" @onchange="@(() => createNewCompany = true)" />
-                            <span>Create a new company</span>
-                        </label>
+                        <div class="be-company-options">
+                            <label class="be-choice-card">
+                                <input type="radio" name="company-mode" checked="@(!createNewCompany)" @onchange="@(() => OnCompanyModeChanged(false))" />
+                                <span class="be-choice-card-icon" aria-hidden="true">→</span>
+                                <span class="be-choice-card-text">
+                                    <strong>Join an existing company</strong>
+                                    <small>Link your profile to a company you already work for.</small>
+                                </span>
+                            </label>
+                            <label class="be-choice-card">
+                                <input type="radio" name="company-mode" checked="@createNewCompany" @onchange="@(() => OnCompanyModeChanged(true))" />
+                                <span class="be-choice-card-icon" aria-hidden="true">+</span>
+                                <span class="be-choice-card-text">
+                                    <strong>Create a new company</strong>
+                                    <small>Set up a new company profile for your team.</small>
+                                </span>
+                            </label>
+                        </div>
 
                         @if (createNewCompany)
                         {
@@ -80,7 +90,6 @@
                         else
                         {
                             <div class="field-group">
-                                <label for="be-company-id">Company</label>
                                 @if (isLoadingCompanies)
                                 {
                                     <p class="be-hint">Loading companies…</p>
@@ -128,6 +137,8 @@
     private UpgradeToEmployerRequest form = new();
     private IReadOnlyList<CompanyListItemDto> companies = Array.Empty<CompanyListItemDto>();
     private bool createNewCompany;
+
+    private void OnCompanyModeChanged(bool createNew) => createNewCompany = createNew;
     private bool isLoadingCompanies = true;
     private bool isSubmitting;
     private bool isSuccess;

@@ -81,7 +81,7 @@
 
 .match-badge {
     display: inline-block;
-    margin-bottom: 6px;
+    margin: 0 10px 6px 0;
     padding: 4px 10px;
     border: 1px solid currentColor;
     border-radius: var(--hj-radius-pill);

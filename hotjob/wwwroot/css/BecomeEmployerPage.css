@@ -42,12 +42,12 @@
 .be-company {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
     margin: 0;
-    padding: 18px;
-    border: 1px solid var(--hj-border);
-    border-radius: 12px;
-    background: var(--hj-surface-muted);
+    padding: 22px;
+    border: 1px solid var(--hj-border-strong);
+    border-radius: 14px;
+    background: linear-gradient(180deg, var(--hj-surface-tint), var(--hj-surface-muted));
 }
 
 .be-company legend {
@@ -60,16 +60,86 @@
     text-transform: uppercase;
 }
 
-.be-choice {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    min-height: 44px;
-    font-size: 13.5px;
-    cursor: pointer;
+.be-company-options {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
 }
 
-.be-choice input { accent-color: var(--hj-primary); }
+.be-choice-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 18px;
+    border: 1px solid var(--hj-border-strong);
+    border-radius: 10px;
+    background: var(--hj-surface);
+    cursor: pointer;
+    transition: border-color var(--hj-transition), background var(--hj-transition), box-shadow var(--hj-transition);
+}
+
+.be-choice-card input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+}
+
+.be-choice-card:hover { border-color: var(--hj-border-strong); }
+
+.be-choice-card:focus-within { box-shadow: var(--hj-focus); }
+
+.be-choice-card:has(input:checked) {
+    border-color: var(--hj-primary);
+    background: var(--hj-surface-tint);
+}
+
+.be-choice-card-icon {
+    display: grid;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    place-items: center;
+    border: 1px solid var(--hj-border-strong);
+    border-radius: 50%;
+    background: var(--hj-surface-muted);
+    color: var(--hj-primary);
+    font-size: 15px;
+}
+
+.be-choice-card:has(input:checked) .be-choice-card-icon {
+    border-color: var(--hj-primary);
+    background: var(--hj-primary);
+    color: #FFFFFF;
+}
+
+.be-choice-card-text strong {
+    display: block;
+    color: var(--hj-ink);
+    font-size: 13.5px;
+    font-weight: 600;
+}
+
+.be-choice-card-text small {
+    display: block;
+    margin-top: 4px;
+    color: var(--hj-muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+@media (max-width: 560px) {
+    .be-company-options { grid-template-columns: 1fr; }
+}
+
+.be-company select {
+    width: 100%;
+    min-height: 48px;
+    padding: 12px 14px;
+    font-size: 13.5px;
+}
 
 .be-hint {
     margin: 0;

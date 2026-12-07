@@ -97,6 +97,40 @@ public sealed class BecomeEmployerPageTests
     }
 
     [Fact]
+    public async Task CompanyModeCards_RenderBothOptionsAndSwitchFields()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        fixture.Db.CompanyProfiles.Add(new CompanyProfile
+        {
+            CompanyName = "Acme Corp",
+            Status = CompanyStatus.Approved,
+            IsActive = true
+        });
+        await fixture.Db.SaveChangesAsync();
+        var user = await fixture.SeedUserAsync("company-cards@example.com");
+
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Fixture = fixture,
+            Roles = [AppRoles.Candidate],
+            UserId = user.Id
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(BecomeEmployerPage));
+
+        var html = await WaitForHtmlContaining(ui, "Join an existing company");
+        Assert.Contains("Create a new company", html);
+        Assert.Contains("be-choice-card", html);
+        Assert.Contains("Select a company", html);
+
+        var page = ui.Single<BecomeEmployerPage>();
+        await ui.InvokeAsync(page, "OnCompanyModeChanged", true);
+        await ui.InvokeAsync(page, "StateHasChanged");
+        html = await WaitForHtmlContaining(ui, "Company name");
+        Assert.DoesNotContain("Select a company", html);
+    }
+
+    [Fact]
     public async Task DirectLoadThenSignInAsEmployer_ShowsAlreadyEmployerNotice()
     {
         await using var fixture = await TestFixture.CreateAsync();

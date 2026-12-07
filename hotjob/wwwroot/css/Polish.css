@@ -188,6 +188,12 @@
 .company-detail-actions { margin-top: 26px; }
 .review-card { background: var(--hj-surface-muted); }
 
+/* Saved jobs read as bookmarks, not reviews: soft brand tint instead of the neutral beige. */
+.review-card.saved-job-card {
+    background: linear-gradient(135deg, var(--hj-surface) 0%, var(--hj-surface-tint) 100%);
+    border-color: var(--hj-primary-light);
+}
+
 /* ---------- Job detail ---------- */
 
 .job-detail-side { position: sticky; top: 92px; }
@@ -233,7 +239,7 @@
 
 /* ---------- Become employer ---------- */
 
-.become-employer { max-width: 680px; padding: 0 0 24px; }
+.become-employer { max-width: 760px; padding: 0 0 24px; }
 .become-employer h1 { letter-spacing: -.025em; }
 
 /* ---------- Profile ---------- */

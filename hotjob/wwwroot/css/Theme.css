@@ -673,7 +673,8 @@ h2 {
 
 .job-tag {
     padding: 4px 9px;
-    background: var(--hj-surface-muted);
+    border-color: var(--hj-border-strong);
+    background: var(--hj-surface);
 }
 
 .workspace-chip { padding: 4px 9px; }

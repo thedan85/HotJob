@@ -563,7 +563,7 @@
     font-size: 12px;
 }
 
-.workspace-pagination-actions { display: flex; gap: 6px; }
+.workspace-pagination-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 .workspace-link { color: var(--hj-primary); font-weight: 700; text-decoration: none; }
 .workspace-link:hover { color: var(--hj-accent-text); text-decoration: underline; }

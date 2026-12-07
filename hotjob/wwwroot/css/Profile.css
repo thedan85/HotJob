@@ -115,29 +115,6 @@
     object-fit: cover;
 }
 
-.profile-avatar-edit {
-    position: absolute;
-    top: 56px;
-    right: calc(50% - 58px);
-    display: grid;
-    width: 28px;
-    height: 28px;
-    padding: 0;
-    place-items: center;
-    border: 1px solid var(--hj-border-strong);
-    border-radius: 50%;
-    background: var(--hj-surface);
-    box-shadow: var(--hj-shadow-sm);
-    color: var(--hj-primary);
-    font-size: 16px;
-    line-height: 1;
-}
-
-.profile-avatar-edit:hover {
-    border-color: var(--hj-primary);
-    background: var(--hj-surface-tint);
-}
-
 .profile-summary h2 {
     margin: 0 0 4px;
     color: var(--hj-ink);
