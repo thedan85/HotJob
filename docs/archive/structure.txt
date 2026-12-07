@@ -1,0 +1,2143 @@
+Folder PATH listing
+Volume serial number is 8C57-42F7
+C:.
+|   .gitignore
+|   fix-build-artifacts-conflict.ps1
+|   fix-build-artifacts-conflict.sh
+|   hotjob.slnx
+|   PROJECT-REVIEW.md
+|   project.seed.example.sql
+|   project.sql
+|   README.md
+|   sang.md
+|   structure.txt
+|   
++---.claude
+|   \---skills
+|       \---software-engineering-expert
+|           |   SKILL.md
+|           |   
+|           \---references
+|                   code-review-guide.md
+|                   debugging-guide.md
+|                   development-guide.md
+|                   dotnet-best-practices.md
+|                   security-checklist.md
+|                   testing-guide.md
+|                   
++---.superpowers
+|   \---sdd
+|       +---2026-10-09-job-detail
+|       |       progress.md
+|       |       
+|       +---2026-11-26-cv-parsing
+|       |       progress.md
+|       |       
+|       +---2026-11-26-password-recovery
+|       +---login-pipeline-fix
+|       |       progress.md
+|       |       
+|       \---premium-payment
+|               contract.md
+|               progress.md
+|               
++---.vscode
+|       settings.json
+|       
++---docs
+|   |   database-design.md
+|   |   employer-billing-plan.md
+|   |   feature-audit-2026-11-23.md
+|   |   feature-verification-2026-12-05.md
+|   |   feature-verification-candidate-job-2026-11-23.md
+|   |   features-needed.md
+|   |   idea.md
+|   |   login-pipeline-fix.md
+|   |   ml-synthetic-training.md
+|   |   payment-browser-swagger-test.md
+|   |   premium-payment-plan.md
+|   |   project-description.md
+|   |   task-assignment.md
+|   |   
+|   +---admin
+|   |       admin-audit-log-phase-0.md
+|   |       merge-result.md
+|   |       task-0-result.md
+|   |       task-0b-result.md
+|   |       task-0c-result.md
+|   |       task-1-result.md
+|   |       task-10-result.md
+|   |       task-1b-result.md
+|   |       task-2-result.md
+|   |       task-3-result.md
+|   |       task-4-result.md
+|   |       task-4b-result.md
+|   |       task-5-6-result.md
+|   |       task-7-result.md
+|   |       task-8-progress.md
+|   |       task-8-result.md
+|   |       task-fix-visibility-test-result.md
+|   |       
+|   +---phuong's doc
+|   |       ADMIN_COMPANY_MANAGEMENT_REVIEW_AND_TESTS.md
+|   |       CODE_IMPLEMENTATION_FULL.md
+|   |       CODE_REVIEW_QUAN_LY_CONG_TY.md
+|   |       HUONG_DAN_CHAY_DU_AN.md
+|   |       README_TONG_HOP.md
+|   |       UNIT_TESTS_FULL.md
+|   |       
+|   +---specs
+|   |       admin.md
+|   |       candidate.md
+|   |       employer.md
+|   |       ml-matchscore.md
+|   |       system-shared.md
+|   |       
+|   +---superpowers
+|   |   +---plans
+|   |   |       2026-10-09-job-detail.md
+|   |   |       2026-10-12-remove-api-loopback-clients.md
+|   |   |       2026-11-02-skill-management.md
+|   |   |       2026-11-09-frontend-redesign.md
+|   |   |       2026-11-23-employer-gaps.md
+|   |   |       2026-11-26-admin-gaps.md
+|   |   |       2026-11-26-candidate-premium-profile-fixes.md
+|   |   |       2026-11-26-cv-parsing-checklist.md
+|   |   |       2026-11-26-cv-parsing.md
+|   |   |       2026-11-26-employer-feature-completion.md
+|   |   |       2026-11-26-password-recovery.md
+|   |   |       2026-11-26-public-job-company-visibility.md
+|   |   |       2026-11-28-admin-console-shell.md
+|   |   |       2026-11-28-realtime-notifications.md
+|   |   |       
+|   |   \---specs
+|   |           2026-10-03-profile-design.md
+|   |           2026-10-09-job-detail-design.md
+|   |           2026-11-02-skill-management-design.md
+|   |           2026-11-23-employer-gaps-design.md
+|   |           2026-11-26-cv-parsing-design.md
+|   |           2026-11-26-password-recovery-design.md
+|   |           2026-11-26-public-job-company-visibility-design.md
+|   |           2026-11-28-admin-console-shell-design.md
+|   |           2026-11-28-realtime-notifications-design.md
+|   |           
+|   \---testing
+|           realtime-notifications.md
+|           
++---figma
+|       HotJob.pdf
+|       
++---hotjob
+|   |   .env.example
+|   |   .env.local
+|   |   appsettings.Development.json
+|   |   appsettings.json
+|   |   hotjob.csproj
+|   |   profile.http
+|   |   Program.cs
+|   |   session-summary-job-detail.md
+|   |   
+|   +---bin
+|   |   +---Debug
+|   |   |   \---net10.0
+|   |   |       |   appsettings.Development.json
+|   |   |       |   appsettings.json
+|   |   |       |   DocumentFormat.OpenXml.dll
+|   |   |       |   DocumentFormat.OpenXml.Framework.dll
+|   |   |       |   hotjob.deps.json
+|   |   |       |   hotjob.dll
+|   |   |       |   hotjob.exe
+|   |   |       |   hotjob.pdb
+|   |   |       |   hotjob.runtimeconfig.json
+|   |   |       |   hotjob.staticwebassets.endpoints.json
+|   |   |       |   hotjob.staticwebassets.runtime.json
+|   |   |       |   hotjob.xml
+|   |   |       |   Humanizer.dll
+|   |   |       |   MailKit.dll
+|   |   |       |   Microsoft.AspNetCore.Authentication.Google.dll
+|   |   |       |   Microsoft.AspNetCore.Authentication.JwtBearer.dll
+|   |   |       |   Microsoft.AspNetCore.Identity.EntityFrameworkCore.dll
+|   |   |       |   Microsoft.Bcl.AsyncInterfaces.dll
+|   |   |       |   Microsoft.Build.Locator.dll
+|   |   |       |   Microsoft.CodeAnalysis.CSharp.dll
+|   |   |       |   Microsoft.CodeAnalysis.CSharp.Workspaces.dll
+|   |   |       |   Microsoft.CodeAnalysis.dll
+|   |   |       |   Microsoft.CodeAnalysis.Workspaces.dll
+|   |   |       |   Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.dll
+|   |   |       |   Microsoft.CodeAnalysis.Workspaces.MSBuild.dll
+|   |   |       |   Microsoft.EntityFrameworkCore.Abstractions.dll
+|   |   |       |   Microsoft.EntityFrameworkCore.Design.dll
+|   |   |       |   Microsoft.EntityFrameworkCore.dll
+|   |   |       |   Microsoft.EntityFrameworkCore.Relational.dll
+|   |   |       |   Microsoft.Extensions.DependencyModel.dll
+|   |   |       |   Microsoft.IdentityModel.Abstractions.dll
+|   |   |       |   Microsoft.IdentityModel.JsonWebTokens.dll
+|   |   |       |   Microsoft.IdentityModel.Logging.dll
+|   |   |       |   Microsoft.IdentityModel.Protocols.dll
+|   |   |       |   Microsoft.IdentityModel.Protocols.OpenIdConnect.dll
+|   |   |       |   Microsoft.IdentityModel.Tokens.dll
+|   |   |       |   Microsoft.ML.Core.dll
+|   |   |       |   Microsoft.ML.CpuMath.dll
+|   |   |       |   Microsoft.ML.Data.dll
+|   |   |       |   Microsoft.ML.DataView.dll
+|   |   |       |   Microsoft.ML.FastTree.dll
+|   |   |       |   Microsoft.ML.KMeansClustering.dll
+|   |   |       |   Microsoft.ML.PCA.dll
+|   |   |       |   Microsoft.ML.StandardTrainers.dll
+|   |   |       |   Microsoft.ML.Transforms.dll
+|   |   |       |   Microsoft.OpenApi.dll
+|   |   |       |   MimeKit.Core.dll
+|   |   |       |   Mono.TextTemplating.dll
+|   |   |       |   MySqlConnector.dll
+|   |   |       |   Newtonsoft.Json.dll
+|   |   |       |   Pomelo.EntityFrameworkCore.MySql.dll
+|   |   |       |   Swashbuckle.AspNetCore.Swagger.dll
+|   |   |       |   Swashbuckle.AspNetCore.SwaggerGen.dll
+|   |   |       |   Swashbuckle.AspNetCore.SwaggerUI.dll
+|   |   |       |   System.CodeDom.dll
+|   |   |       |   System.Composition.AttributedModel.dll
+|   |   |       |   System.Composition.Convention.dll
+|   |   |       |   System.Composition.Hosting.dll
+|   |   |       |   System.Composition.Runtime.dll
+|   |   |       |   System.Composition.TypedParts.dll
+|   |   |       |   System.IdentityModel.Tokens.Jwt.dll
+|   |   |       |   System.IO.Packaging.dll
+|   |   |       |   System.Numerics.Tensors.dll
+|   |   |       |   UglyToad.PdfPig.Core.dll
+|   |   |       |   UglyToad.PdfPig.dll
+|   |   |       |   UglyToad.PdfPig.DocumentLayoutAnalysis.dll
+|   |   |       |   UglyToad.PdfPig.Fonts.dll
+|   |   |       |   UglyToad.PdfPig.Package.dll
+|   |   |       |   UglyToad.PdfPig.Tokenization.dll
+|   |   |       |   UglyToad.PdfPig.Tokens.dll
+|   |   |       |   
+|   |   |       +---cs
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---de
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---es
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---fr
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---it
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---ja
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---ko
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---pl
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---pt-BR
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---ru
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---runtimes
+|   |   |       |   +---linux-arm
+|   |   |       |   |   \---native
+|   |   |       |   |           libLdaNative.so
+|   |   |       |   |           libLdaNative.so.dbg
+|   |   |       |   |           
+|   |   |       |   +---linux-arm64
+|   |   |       |   |   \---native
+|   |   |       |   |           libLdaNative.so
+|   |   |       |   |           libLdaNative.so.dbg
+|   |   |       |   |           
+|   |   |       |   +---linux-x64
+|   |   |       |   |   \---native
+|   |   |       |   |           libFastTreeNative.so
+|   |   |       |   |           libFastTreeNative.so.dbg
+|   |   |       |   |           libLdaNative.so
+|   |   |       |   |           libLdaNative.so.dbg
+|   |   |       |   |           
+|   |   |       |   +---osx-arm64
+|   |   |       |   |   \---native
+|   |   |       |   |           libLdaNative.dylib
+|   |   |       |   |           libLdaNative.dylib.dwarf
+|   |   |       |   |           
+|   |   |       |   +---osx-x64
+|   |   |       |   |   \---native
+|   |   |       |   |           libFastTreeNative.dylib
+|   |   |       |   |           libFastTreeNative.dylib.dwarf
+|   |   |       |   |           libLdaNative.dylib
+|   |   |       |   |           libLdaNative.dylib.dwarf
+|   |   |       |   |           
+|   |   |       |   +---win-arm64
+|   |   |       |   |   \---native
+|   |   |       |   |           LdaNative.dll
+|   |   |       |   |           
+|   |   |       |   +---win-x64
+|   |   |       |   |   \---native
+|   |   |       |   |           FastTreeNative.dll
+|   |   |       |   |           LdaNative.dll
+|   |   |       |   |           
+|   |   |       |   \---win-x86
+|   |   |       |       \---native
+|   |   |       |               FastTreeNative.dll
+|   |   |       |               LdaNative.dll
+|   |   |       |               
+|   |   |       +---tr
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       +---zh-Hans
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |       |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |       |       
+|   |   |       \---zh-Hant
+|   |   |               Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |   |               Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |   |               Microsoft.CodeAnalysis.resources.dll
+|   |   |               Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |   |               Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |   |               
+|   |   \---Release
+|   |       \---net10.0
+|   |           |   appsettings.Development.json
+|   |           |   appsettings.json
+|   |           |   DocumentFormat.OpenXml.dll
+|   |           |   DocumentFormat.OpenXml.Framework.dll
+|   |           |   hotjob.deps.json
+|   |           |   hotjob.dll
+|   |           |   hotjob.exe
+|   |           |   hotjob.pdb
+|   |           |   hotjob.runtimeconfig.json
+|   |           |   hotjob.staticwebassets.endpoints.json
+|   |           |   hotjob.staticwebassets.runtime.json
+|   |           |   Humanizer.dll
+|   |           |   MailKit.dll
+|   |           |   Microsoft.AspNetCore.Authentication.Google.dll
+|   |           |   Microsoft.AspNetCore.Authentication.JwtBearer.dll
+|   |           |   Microsoft.AspNetCore.Identity.EntityFrameworkCore.dll
+|   |           |   Microsoft.Bcl.AsyncInterfaces.dll
+|   |           |   Microsoft.Build.Locator.dll
+|   |           |   Microsoft.CodeAnalysis.CSharp.dll
+|   |           |   Microsoft.CodeAnalysis.CSharp.Workspaces.dll
+|   |           |   Microsoft.CodeAnalysis.dll
+|   |           |   Microsoft.CodeAnalysis.Workspaces.dll
+|   |           |   Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.dll
+|   |           |   Microsoft.CodeAnalysis.Workspaces.MSBuild.dll
+|   |           |   Microsoft.EntityFrameworkCore.Abstractions.dll
+|   |           |   Microsoft.EntityFrameworkCore.Design.dll
+|   |           |   Microsoft.EntityFrameworkCore.dll
+|   |           |   Microsoft.EntityFrameworkCore.Relational.dll
+|   |           |   Microsoft.Extensions.DependencyModel.dll
+|   |           |   Microsoft.IdentityModel.Abstractions.dll
+|   |           |   Microsoft.IdentityModel.JsonWebTokens.dll
+|   |           |   Microsoft.IdentityModel.Logging.dll
+|   |           |   Microsoft.IdentityModel.Protocols.dll
+|   |           |   Microsoft.IdentityModel.Protocols.OpenIdConnect.dll
+|   |           |   Microsoft.IdentityModel.Tokens.dll
+|   |           |   Microsoft.ML.Core.dll
+|   |           |   Microsoft.ML.CpuMath.dll
+|   |           |   Microsoft.ML.Data.dll
+|   |           |   Microsoft.ML.DataView.dll
+|   |           |   Microsoft.ML.FastTree.dll
+|   |           |   Microsoft.ML.KMeansClustering.dll
+|   |           |   Microsoft.ML.PCA.dll
+|   |           |   Microsoft.ML.StandardTrainers.dll
+|   |           |   Microsoft.ML.Transforms.dll
+|   |           |   Microsoft.OpenApi.dll
+|   |           |   MimeKit.Core.dll
+|   |           |   Mono.TextTemplating.dll
+|   |           |   MySqlConnector.dll
+|   |           |   Newtonsoft.Json.dll
+|   |           |   Pomelo.EntityFrameworkCore.MySql.dll
+|   |           |   Swashbuckle.AspNetCore.Swagger.dll
+|   |           |   Swashbuckle.AspNetCore.SwaggerGen.dll
+|   |           |   Swashbuckle.AspNetCore.SwaggerUI.dll
+|   |           |   System.CodeDom.dll
+|   |           |   System.Composition.AttributedModel.dll
+|   |           |   System.Composition.Convention.dll
+|   |           |   System.Composition.Hosting.dll
+|   |           |   System.Composition.Runtime.dll
+|   |           |   System.Composition.TypedParts.dll
+|   |           |   System.IdentityModel.Tokens.Jwt.dll
+|   |           |   System.IO.Packaging.dll
+|   |           |   System.Numerics.Tensors.dll
+|   |           |   UglyToad.PdfPig.Core.dll
+|   |           |   UglyToad.PdfPig.dll
+|   |           |   UglyToad.PdfPig.DocumentLayoutAnalysis.dll
+|   |           |   UglyToad.PdfPig.Fonts.dll
+|   |           |   UglyToad.PdfPig.Package.dll
+|   |           |   UglyToad.PdfPig.Tokenization.dll
+|   |           |   UglyToad.PdfPig.Tokens.dll
+|   |           |   
+|   |           +---cs
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---de
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---es
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---fr
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---it
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---ja
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---ko
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---pl
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---pt-BR
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---ru
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---runtimes
+|   |           |   +---linux-arm
+|   |           |   |   \---native
+|   |           |   |           libLdaNative.so
+|   |           |   |           libLdaNative.so.dbg
+|   |           |   |           
+|   |           |   +---linux-arm64
+|   |           |   |   \---native
+|   |           |   |           libLdaNative.so
+|   |           |   |           libLdaNative.so.dbg
+|   |           |   |           
+|   |           |   +---linux-x64
+|   |           |   |   \---native
+|   |           |   |           libFastTreeNative.so
+|   |           |   |           libFastTreeNative.so.dbg
+|   |           |   |           libLdaNative.so
+|   |           |   |           libLdaNative.so.dbg
+|   |           |   |           
+|   |           |   +---osx-arm64
+|   |           |   |   \---native
+|   |           |   |           libLdaNative.dylib
+|   |           |   |           libLdaNative.dylib.dwarf
+|   |           |   |           
+|   |           |   +---osx-x64
+|   |           |   |   \---native
+|   |           |   |           libFastTreeNative.dylib
+|   |           |   |           libFastTreeNative.dylib.dwarf
+|   |           |   |           libLdaNative.dylib
+|   |           |   |           libLdaNative.dylib.dwarf
+|   |           |   |           
+|   |           |   +---win-arm64
+|   |           |   |   \---native
+|   |           |   |           LdaNative.dll
+|   |           |   |           
+|   |           |   +---win-x64
+|   |           |   |   \---native
+|   |           |   |           FastTreeNative.dll
+|   |           |   |           LdaNative.dll
+|   |           |   |           
+|   |           |   \---win-x86
+|   |           |       \---native
+|   |           |               FastTreeNative.dll
+|   |           |               LdaNative.dll
+|   |           |               
+|   |           +---tr
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           +---zh-Hans
+|   |           |       Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |           |       Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |           |       Microsoft.CodeAnalysis.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |           |       Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |           |       
+|   |           \---zh-Hant
+|   |                   Microsoft.CodeAnalysis.CSharp.resources.dll
+|   |                   Microsoft.CodeAnalysis.CSharp.Workspaces.resources.dll
+|   |                   Microsoft.CodeAnalysis.resources.dll
+|   |                   Microsoft.CodeAnalysis.Workspaces.MSBuild.BuildHost.resources.dll
+|   |                   Microsoft.CodeAnalysis.Workspaces.resources.dll
+|   |                   
+|   +---Components
+|   |   |   App.razor
+|   |   |   AuthApiResult.cs
+|   |   |   ConfirmDialog.razor
+|   |   |   ConfirmDialog.razor.js
+|   |   |   RedirectToLogin.razor
+|   |   |   ReviewReportButton.razor
+|   |   |   Routes.razor
+|   |   |   _Imports.razor
+|   |   |   
+|   |   +---Account
+|   |   |       CandidateCvReview.razor
+|   |   |       CandidateCvReview.razor.cs
+|   |   |       ChangeEmailSection.razor
+|   |   |       ChangeEmailSection.razor.css
+|   |   |       ChangePasswordForm.cs
+|   |   |       ChangePasswordSection.razor
+|   |   |       CvReviewSaveResult.cs
+|   |   |       EmailChangedNotice.razor
+|   |   |       ForgotPasswordForm.cs
+|   |   |       ForgotPasswordSection.razor
+|   |   |       PasswordChangedNotice.razor
+|   |   |       PasswordRecoveryCard.razor
+|   |   |       PasswordResetNotice.razor
+|   |   |       ResetPasswordForm.cs
+|   |   |       ResetPasswordSection.razor
+|   |   |       ResumeReviewDraft.cs
+|   |   |       
+|   |   +---Layout
+|   |   |       AdminLayout.razor
+|   |   |       AdminNav.razor
+|   |   |       Footer.razor
+|   |   |       MainLayout.razor
+|   |   |       NavMenu.razor
+|   |   |       ReconnectModal.razor
+|   |   |       ReconnectModal.razor.js
+|   |   |       RegisterLayout.razor
+|   |   |       
+|   |   \---Pages
+|   |       |   AccountSecurity.razor
+|   |       |   Companies.razor
+|   |       |   CompanyDetail.razor
+|   |       |   ConfirmEmail.razor
+|   |       |   Error.razor
+|   |       |   ForgotPasswordPage.razor
+|   |       |   Home.razor
+|   |       |   JobAlerts.razor
+|   |       |   JobDetail.razor
+|   |       |   Jobs.razor
+|   |       |   LoginPage.razor
+|   |       |   MyApplications.razor
+|   |       |   MyReviews.razor
+|   |       |   NotFound.razor
+|   |       |   Notifications.razor
+|   |       |   PaymentResult.razor
+|   |       |   Premium.razor
+|   |       |   Profile.razor
+|   |       |   RecommendedJobs.razor
+|   |       |   ResetPasswordPage.razor
+|   |       |   SavedJobs.razor
+|   |       |   WriteReview.razor
+|   |       |   
+|   |       +---Admin
+|   |       |       AdminAccounts.razor
+|   |       |       AdminApplicationDetail.razor
+|   |       |       AdminApplications.razor
+|   |       |       AdminAuditLogs.razor
+|   |       |       AdminCategories.razor
+|   |       |       AdminColumnChart.razor
+|   |       |       AdminCompanies.razor
+|   |       |       AdminCompanyDetail.razor
+|   |       |       AdminDashboard.razor
+|   |       |       AdminEmployers.razor
+|   |       |       AdminJobs.razor
+|   |       |       AdminModel.razor
+|   |       |       AdminNotifications.razor
+|   |       |       AdminPayments.razor
+|   |       |       AdminPlans.razor
+|   |       |       AdminReports.razor
+|   |       |       AdminReviews.razor
+|   |       |       AdminSkills.razor
+|   |       |       AdminUserDetail.razor
+|   |       |       
+|   |       +---BecomeEmployerPage
+|   |       |       BecomeEmployerPage.razor
+|   |       |       
+|   |       +---Employer
+|   |       |       Billing.razor
+|   |       |       Candidates.razor
+|   |       |       Company.razor
+|   |       |       Interviews.razor
+|   |       |       Jobs.razor
+|   |       |       
+|   |       \---RegisterPage
+|   |               RegisterPage.razor
+|   |               
+|   +---Configuration
+|   |       DevelopmentEnvironmentFile.cs
+|   |       ResumeParsingRegistration.cs
+|   |       
+|   +---Controllers
+|   |   |   AccountController.cs
+|   |   |   AdminSkillsController.cs
+|   |   |   ApiControllerBase.cs
+|   |   |   ApiValidationEnvelopeAttribute.cs
+|   |   |   AuthController.cs
+|   |   |   CompaniesController.cs
+|   |   |   DevMatchModelController.cs
+|   |   |   EmployerApplicantsController.cs
+|   |   |   EmployerCompanyController.cs
+|   |   |   EmployerInterviewsController.cs
+|   |   |   EmployerJobsController.cs
+|   |   |   EmployerReviewsController.cs
+|   |   |   JobSearchController.cs
+|   |   |   NotificationsController.cs
+|   |   |   VnPayController.cs
+|   |   |   
+|   |   \---Admin
+|   |           AdminControllerBase.cs
+|   |           AdminNotificationsController.cs
+|   |           AdminStatusController.cs
+|   |           ApplicationAdminController.cs
+|   |           BillingAdminController.cs
+|   |           CategoryAdminController.cs
+|   |           CompanyAdminController.cs
+|   |           EmployerAdminController.cs
+|   |           JobAdminController.cs
+|   |           ReviewAdminController.cs
+|   |           
+|   +---Data
+|   |       ApplicationDbContext.cs
+|   |       DatabaseSeeder.cs
+|   |       DemoSeeder.cs
+|   |       DesignTimeDbContextFactory.cs
+|   |       IdentitySeeder.cs
+|   |       
+|   +---DTOs
+|   |   |   ApiResponse.cs
+|   |   |   
+|   |   +---Admin
+|   |   |       AdminDtos.cs
+|   |   |       ApplicationAdminDtos.cs
+|   |   |       BillingAdminDtos.cs
+|   |   |       CategoryAdminDtos.cs
+|   |   |       CompanyAdminDtos.cs
+|   |   |       EmployerAdminDtos.cs
+|   |   |       JobAdminDtos.cs
+|   |   |       ReviewAdminDtos.cs
+|   |   |       SkillDtos.cs
+|   |   |       
+|   |   +---Authentication
+|   |   |       AccountDtos.cs
+|   |   |       AuthDtos.cs
+|   |   |       ForgotPasswordRequest.cs
+|   |   |       ResetPasswordRequest.cs
+|   |   |       
+|   |   +---Billing
+|   |   |       BillingDtos.cs
+|   |   |       
+|   |   +---Candidate
+|   |   |       ApplicationDtos.cs
+|   |   |       CandidateDtos.cs
+|   |   |       ParsedResumeDtos.cs
+|   |   |       ResumeDtos.cs
+|   |   |       
+|   |   +---Common
+|   |   |       PagedResponse.cs
+|   |   |       TrimmedMaxLengthAttribute.cs
+|   |   |       
+|   |   +---Company
+|   |   |       CompanyDtos.cs
+|   |   |       
+|   |   +---Employer
+|   |   |       ApplicantDtos.cs
+|   |   |       CandidateSearchDtos.cs
+|   |   |       CompanyDtos.cs
+|   |   |       ReviewDtos.cs
+|   |   |       
+|   |   +---Job
+|   |   |       JobDtos.cs
+|   |   |       SkillMatchDtos.cs
+|   |   |       
+|   |   +---JobAlerts
+|   |   |       JobAlertDtos.cs
+|   |   |       
+|   |   +---ML
+|   |   |       MatchScoreDtos.cs
+|   |   |       
+|   |   +---Notifications
+|   |   |       BroadcastDtos.cs
+|   |   |       NotificationDtos.cs
+|   |   |       
+|   |   \---Review
+|   |           ReviewDtos.cs
+|   |           
+|   +---Middleware
+|   |       ApiExceptionHandler.cs
+|   |       
+|   +---Migrations
+|   |       20260916135552_InitialCreate.cs
+|   |       20260916135552_InitialCreate.Designer.cs
+|   |       20260921085555_AddUniqueCompanyName.cs
+|   |       20260921085555_AddUniqueCompanyName.Designer.cs
+|   |       20260921143951_AddRefreshTokens.cs
+|   |       20260921143951_AddRefreshTokens.Designer.cs
+|   |       20260928062953_EmployerApplicant.cs
+|   |       20260928062953_EmployerApplicant.Designer.cs
+|   |       20260928082307_AdminSeeding.cs
+|   |       20260928082307_AdminSeeding.Designer.cs
+|   |       20261003174845_CandidateProfilePrefs.cs
+|   |       20261003174845_CandidateProfilePrefs.Designer.cs
+|   |       20261018151155_AddJobApprovalAndReviewSoftDelete.cs
+|   |       20261018151155_AddJobApprovalAndReviewSoftDelete.Designer.cs
+|   |       20261026123644_AddPaymentCore.cs
+|   |       20261026123644_AddPaymentCore.Designer.cs
+|   |       20261027030924_AddModelTrainingLogIsActive.cs
+|   |       20261027030924_AddModelTrainingLogIsActive.Designer.cs
+|   |       20261027034226_AddJobAlertNotifications.cs
+|   |       20261027034226_AddJobAlertNotifications.Designer.cs
+|   |       20261027095035_AddCandidateIsDiscoverable.cs
+|   |       20261027095035_AddCandidateIsDiscoverable.Designer.cs
+|   |       20261102085548_RestrictSkillDeletes.cs
+|   |       20261102085548_RestrictSkillDeletes.Designer.cs
+|   |       20261119055459_JobSkillMinYears.cs
+|   |       20261119055459_JobSkillMinYears.Designer.cs
+|   |       20261123071649_AddAdminAuditLog.cs
+|   |       20261123071649_AddAdminAuditLog.Designer.cs
+|   |       20261123122108_AddApplicationSnapshotJson.cs
+|   |       20261123122108_AddApplicationSnapshotJson.Designer.cs
+|   |       20261126033735_AddReviewReports.cs
+|   |       20261126033735_AddReviewReports.Designer.cs
+|   |       20261126040837_AddJobPostingStatusExpiryIndex.cs
+|   |       20261126040837_AddJobPostingStatusExpiryIndex.Designer.cs
+|   |       20261126153109_InterviewRounds.cs
+|   |       20261126153109_InterviewRounds.Designer.cs
+|   |       20261126154245_AddJobModeration.cs
+|   |       20261126154245_AddJobModeration.Designer.cs
+|   |       20261126154350_RestoreLegacyCompanyAndEmployerActivity.cs
+|   |       20261126154350_RestoreLegacyCompanyAndEmployerActivity.Designer.cs
+|   |       20261126165636_BackfillCompanyEmployerIsActive.cs
+|   |       20261126165636_BackfillCompanyEmployerIsActive.Designer.cs
+|   |       20261129040933_AddPaymentRefund.cs
+|   |       20261129040933_AddPaymentRefund.Designer.cs
+|   |       20261129135044_AddInterviewNotificationRevision.cs
+|   |       20261129135044_AddInterviewNotificationRevision.Designer.cs
+|   |       20261129144953_AddNotificationBroadcasts.cs
+|   |       20261129144953_AddNotificationBroadcasts.Designer.cs
+|   |       20261206043031_AddCandidateJobAlertsEnabled.cs
+|   |       20261206043031_AddCandidateJobAlertsEnabled.Designer.cs
+|   |       ApplicationDbContextModelSnapshot.cs
+|   |       
+|   +---Models
+|   |   |   Notification.cs
+|   |   |   NotificationBroadcast.cs
+|   |   |   Review.cs
+|   |   |   ReviewReport.cs
+|   |   |   SavedJob.cs
+|   |   |   Skill.cs
+|   |   |   
+|   |   +---Admin
+|   |   |       AdminAuditLog.cs
+|   |   |       
+|   |   +---Application
+|   |   |       Application.cs
+|   |   |       ApplicationHistoryNotes.cs
+|   |   |       ApplicationStatusHistory.cs
+|   |   |       Interview.cs
+|   |   |       ResumeSnapshot.cs
+|   |   |       
+|   |   +---Billing
+|   |   |       Payment.cs
+|   |   |       PaymentPurpose.cs
+|   |   |       PaymentStatus.cs
+|   |   |       Plan.cs
+|   |   |       PlanAudience.cs
+|   |   |       
+|   |   +---Job
+|   |   |       JobCategory.cs
+|   |   |       JobCategoryMapping.cs
+|   |   |       JobPosting.cs
+|   |   |       JobSkill.cs
+|   |   |       JobVisibility.cs
+|   |   |       
+|   |   +---ML
+|   |   |       MatchScore.cs
+|   |   |       ModelTrainingLog.cs
+|   |   |       
+|   |   +---Resume
+|   |   |       Education.cs
+|   |   |       Resume.cs
+|   |   |       ResumeSkill.cs
+|   |   |       WorkExperience.cs
+|   |   |       
+|   |   \---Users
+|   |           ApplicationUser.cs
+|   |           Candidate.cs
+|   |           CompanyProfile.cs
+|   |           CompanyVisibility.cs
+|   |           Employer.cs
+|   |           RefreshToken.cs
+|   |           
+|   +---obj
+|   |   |   hotjob.csproj.nuget.dgspec.json
+|   |   |   hotjob.csproj.nuget.g.props
+|   |   |   hotjob.csproj.nuget.g.targets
+|   |   |   project.assets.json
+|   |   |   project.nuget.cache
+|   |   |   
+|   |   +---Debug
+|   |   |   \---net10.0
+|   |   |       |   .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
+|   |   |       |   apphost.exe
+|   |   |       |   EmbeddedAttribute.cs
+|   |   |       |   hotjob.AssemblyInfo.cs
+|   |   |       |   hotjob.AssemblyInfoInputs.cache
+|   |   |       |   hotjob.assets.cache
+|   |   |       |   hotjob.csproj.AssemblyReference.cache
+|   |   |       |   hotjob.csproj.CoreCompileInputs.cache
+|   |   |       |   hotjob.csproj.FileListAbsolute.txt
+|   |   |       |   hotjob.csproj.Up2Date
+|   |   |       |   hotjob.dll
+|   |   |       |   hotjob.GeneratedMSBuildEditorConfig.editorconfig
+|   |   |       |   hotjob.genruntimeconfig.cache
+|   |   |       |   hotjob.GlobalUsings.g.cs
+|   |   |       |   hotjob.MvcApplicationPartsAssemblyInfo.cache
+|   |   |       |   hotjob.MvcApplicationPartsAssemblyInfo.cs
+|   |   |       |   hotjob.pdb
+|   |   |       |   hotjob.sourcelink.json
+|   |   |       |   hotjob.xml
+|   |   |       |   rbcswa.dswa.cache.json
+|   |   |       |   rjimswa.dswa.cache.json
+|   |   |       |   rjsmcshtml.dswa.cache.json
+|   |   |       |   rjsmrazor.dswa.cache.json
+|   |   |       |   rpswa.dswa.cache.json
+|   |   |       |   staticwebassets.build.endpoints.json
+|   |   |       |   staticwebassets.build.json
+|   |   |       |   staticwebassets.build.json.cache
+|   |   |       |   staticwebassets.development.json
+|   |   |       |   swae.build.ex.cache
+|   |   |       |   ValidatableTypeAttribute.cs
+|   |   |       |   
+|   |   |       +---compressed
+|   |   |       |       0651hooy17-{0}-9wznidu5e9-9wznidu5e9.gz
+|   |   |       |       08or40ww5g-{0}-rxsg74s51o-rxsg74s51o.gz
+|   |   |       |       0t456fdlco-{0}-8vyfqsqgz1-8vyfqsqgz1.gz
+|   |   |       |       198q2mwdgs-{0}-c2oey78nd0-c2oey78nd0.gz
+|   |   |       |       1s77o3hdog-{0}-klo4cjpnwj-klo4cjpnwj.gz
+|   |   |       |       1ts1ngj3me-{0}-y7v9cxd14o-y7v9cxd14o.gz
+|   |   |       |       2ketpbopos-{0}-bci8qf9hb1-bci8qf9hb1.gz
+|   |   |       |       2yzbc3lyjt-{0}-xr1kd392g1-xr1kd392g1.gz
+|   |   |       |       32uunxns9n-{0}-0j3bgjxly4-0j3bgjxly4.gz
+|   |   |       |       3djwyxfegt-{0}-j5mq2jizvt-j5mq2jizvt.gz
+|   |   |       |       3o4nf5ranc-{0}-pj5nd1wqec-pj5nd1wqec.gz
+|   |   |       |       3qms8g3nwp-{0}-k7sekxlgip-k7sekxlgip.gz
+|   |   |       |       3uhoh45n2r-{0}-hd3gran6i8-hd3gran6i8.gz
+|   |   |       |       3uk34epbar-{0}-v0zj4ognzu-v0zj4ognzu.gz
+|   |   |       |       48g8y3raxg-{0}-wl58j5mj3v-wl58j5mj3v.gz
+|   |   |       |       4txa2zrhes-{0}-43atpzeawx-43atpzeawx.gz
+|   |   |       |       5aafdqjbm6-{0}-keugtjm085-keugtjm085.gz
+|   |   |       |       5vcqg5f1n4-{0}-ee0r1s7dh0-ee0r1s7dh0.gz
+|   |   |       |       7q5nc15p6f-{0}-cosvhxvwiu-cosvhxvwiu.gz
+|   |   |       |       8xqve7yhy5-{0}-z0994oflsr-z0994oflsr.gz
+|   |   |       |       9dmc1kdfrx-{0}-scf5ektngk-scf5ektngk.gz
+|   |   |       |       9f0hbkjr7w-{0}-scf5ektngk-scf5ektngk.gz
+|   |   |       |       9o31zo3bk6-{0}-abdmv1u4y3-abdmv1u4y3.gz
+|   |   |       |       a4jgx525cc-{0}-ltid2c489k-ltid2c489k.gz
+|   |   |       |       a5sixhrptv-{0}-ausgxo2sd3-ausgxo2sd3.gz
+|   |   |       |       a7sz20gq32-{0}-kyi9h4andb-kyi9h4andb.gz
+|   |   |       |       b1fzo10zih-{0}-gye83jo8yx-gye83jo8yx.gz
+|   |   |       |       biyiwlvm4z-{0}-6qy4hpl2ek-6qy4hpl2ek.gz
+|   |   |       |       buporolr3w-{0}-jd9uben2k1-jd9uben2k1.gz
+|   |   |       |       cvoe1ini3b-{0}-iovd86k7lj-iovd86k7lj.gz
+|   |   |       |       cxm4d1dtjb-{0}-tmc1g35s3z-tmc1g35s3z.gz
+|   |   |       |       e056qe3ozf-{0}-4094rpi4f9-4094rpi4f9.gz
+|   |   |       |       e7fcs4k2jp-{0}-1h8n4g103u-1h8n4g103u.gz
+|   |   |       |       ec193pnnrm-{0}-qesaa3a1fm-qesaa3a1fm.gz
+|   |   |       |       f2whrbaymt-{0}-2vrc0f0fje-2vrc0f0fje.gz
+|   |   |       |       f5gqj4pdsr-{0}-r4e9w2rdcm-r4e9w2rdcm.gz
+|   |   |       |       fa80h2tpp1-{0}-ft3s53vfgj-ft3s53vfgj.gz
+|   |   |       |       fa91ezcvzs-{0}-4x9vm0t6vg-4x9vm0t6vg.gz
+|   |   |       |       g2tbzbchab-{0}-g8yqkxw2v1-g8yqkxw2v1.gz
+|   |   |       |       hl9gcki7i3-{0}-rkvex5odzl-rkvex5odzl.gz
+|   |   |       |       i1zfz75v56-{0}-6pdc2jztkx-6pdc2jztkx.gz
+|   |   |       |       ib1njb9qn5-{0}-t1cqhe9u97-t1cqhe9u97.gz
+|   |   |       |       itd8m509dn-{0}-fsbi9cje9m-fsbi9cje9m.gz
+|   |   |       |       ivhtx44akk-{0}-j8xfzjoi5q-j8xfzjoi5q.gz
+|   |   |       |       j39bl8d6zx-{0}-rqf8bos55s-rqf8bos55s.gz
+|   |   |       |       jy8vbw2nz0-{0}-kbrnm935zg-kbrnm935zg.gz
+|   |   |       |       k38anttzww-{0}-bs5arta7vr-bs5arta7vr.gz
+|   |   |       |       kfpiss5nql-{0}-q9ht133ko3-q9ht133ko3.gz
+|   |   |       |       kpjy1smp0p-{0}-r5j53yuxav-r5j53yuxav.gz
+|   |   |       |       l7qm986erp-{0}-i6jnaibyzt-i6jnaibyzt.gz
+|   |   |       |       luxxrzc5vg-{0}-c2jlpeoesf-c2jlpeoesf.gz
+|   |   |       |       mefhx1fxp0-{0}-3mh7r32yu3-3mh7r32yu3.gz
+|   |   |       |       n1f6ea79l4-{0}-xugo92ep17-xugo92ep17.gz
+|   |   |       |       n6b01pp2ha-{0}-h1s4sie4z3-h1s4sie4z3.gz
+|   |   |       |       ntk7p30egh-{0}-hrwsygsryq-hrwsygsryq.gz
+|   |   |       |       o560ebyy6n-{0}-6sutibm0y9-6sutibm0y9.gz
+|   |   |       |       og0ga9u1gb-{0}-4d85u1mtcx-4d85u1mtcx.gz
+|   |   |       |       ojqpiab0af-{0}-upy4mxwovb-upy4mxwovb.gz
+|   |   |       |       onnrosgglp-{0}-zub09dkrxp-zub09dkrxp.gz
+|   |   |       |       otx7mx4z3q-{0}-npz7mibphh-npz7mibphh.gz
+|   |   |       |       p1gpe24g8n-{0}-nvvlpmu67g-nvvlpmu67g.gz
+|   |   |       |       p9lrwhtk5r-{0}-el96kezshw-el96kezshw.gz
+|   |   |       |       p9qdiv91t5-{0}-6fkwqoft2c-6fkwqoft2c.gz
+|   |   |       |       qixspceg5k-{0}-ieimxhmhnk-ieimxhmhnk.gz
+|   |   |       |       r0j6qvgc5f-{0}-ynyaa8k90p-ynyaa8k90p.gz
+|   |   |       |       rn3ndwgym6-{0}-o4edppnbff-o4edppnbff.gz
+|   |   |       |       s77umbsktr-{0}-gnoh6j1hwa-gnoh6j1hwa.gz
+|   |   |       |       t1pi4fhudc-{0}-xvp3kq03qx-xvp3kq03qx.gz
+|   |   |       |       u1c0io8zm2-{0}-9hsif5t8mt-9hsif5t8mt.gz
+|   |   |       |       uaghsg894u-{0}-aexeepp0ev-aexeepp0ev.gz
+|   |   |       |       ucicp3claz-{0}-nngyab2ld6-nngyab2ld6.gz
+|   |   |       |       ulhnc268de-{0}-k4957rlzqs-k4957rlzqs.gz
+|   |   |       |       urtct3j9iq-{0}-fvhpjtyr6v-fvhpjtyr6v.gz
+|   |   |       |       v7lqegcqyp-{0}-d4r6k3f320-d4r6k3f320.gz
+|   |   |       |       wgy3mlzozp-{0}-dwu72t6gfx-dwu72t6gfx.gz
+|   |   |       |       woqgejd6ow-{0}-22vffe00uq-22vffe00uq.gz
+|   |   |       |       xpyfgzajdo-{0}-u9q1upor1n-u9q1upor1n.gz
+|   |   |       |       yt6aefezrk-{0}-sejl45xvog-sejl45xvog.gz
+|   |   |       |       yxsrnv1rxt-{0}-c63t5i9ira-c63t5i9ira.gz
+|   |   |       |       zgd1c0vsug-{0}-r2p709njb9-r2p709njb9.gz
+|   |   |       |       zt6utsxegh-{0}-m7rxl036hh-m7rxl036hh.gz
+|   |   |       |       zu94q9et4s-{0}-enllsqd82s-enllsqd82s.gz
+|   |   |       |       
+|   |   |       +---ref
+|   |   |       |       hotjob.dll
+|   |   |       |       
+|   |   |       +---refint
+|   |   |       |       hotjob.dll
+|   |   |       |       
+|   |   |       +---scopedcss
+|   |   |       |   +---bundle
+|   |   |       |   |       hotjob.styles.css
+|   |   |       |   |       
+|   |   |       |   +---Components
+|   |   |       |   |   +---Account
+|   |   |       |   |   |       ChangeEmailSection.razor.rz.scp.css
+|   |   |       |   |   |       
+|   |   |       |   |   \---Layout
+|   |   |       |   \---projectbundle
+|   |   |       |           hotjob.bundle.scp.css
+|   |   |       |           
+|   |   |       \---staticwebassets
+|   |   \---Release
+|   |       \---net10.0
+|   |           |   .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
+|   |           |   apphost.exe
+|   |           |   EmbeddedAttribute.cs
+|   |           |   hotjob.AssemblyInfo.cs
+|   |           |   hotjob.AssemblyInfoInputs.cache
+|   |           |   hotjob.assets.cache
+|   |           |   hotjob.csproj.AssemblyReference.cache
+|   |           |   hotjob.csproj.CoreCompileInputs.cache
+|   |           |   hotjob.csproj.FileListAbsolute.txt
+|   |           |   hotjob.csproj.Up2Date
+|   |           |   hotjob.dll
+|   |           |   hotjob.GeneratedMSBuildEditorConfig.editorconfig
+|   |           |   hotjob.genruntimeconfig.cache
+|   |           |   hotjob.GlobalUsings.g.cs
+|   |           |   hotjob.MvcApplicationPartsAssemblyInfo.cache
+|   |           |   hotjob.MvcApplicationPartsAssemblyInfo.cs
+|   |           |   hotjob.pdb
+|   |           |   hotjob.sourcelink.json
+|   |           |   rbcswa.dswa.cache.json
+|   |           |   rjimswa.dswa.cache.json
+|   |           |   rjsmcshtml.dswa.cache.json
+|   |           |   rjsmrazor.dswa.cache.json
+|   |           |   rpswa.dswa.cache.json
+|   |           |   staticwebassets.build.endpoints.json
+|   |           |   staticwebassets.build.json
+|   |           |   staticwebassets.build.json.cache
+|   |           |   staticwebassets.development.json
+|   |           |   swae.build.ex.cache
+|   |           |   ValidatableTypeAttribute.cs
+|   |           |   
+|   |           +---compressed
+|   |           |       0651hooy17-{0}-8axzw4ht4y-8axzw4ht4y.gz
+|   |           |       08or40ww5g-{0}-rxsg74s51o-rxsg74s51o.gz
+|   |           |       0t456fdlco-{0}-8vyfqsqgz1-8vyfqsqgz1.gz
+|   |           |       198q2mwdgs-{0}-c2oey78nd0-c2oey78nd0.gz
+|   |           |       1s77o3hdog-{0}-klo4cjpnwj-klo4cjpnwj.gz
+|   |           |       1ts1ngj3me-{0}-y7v9cxd14o-y7v9cxd14o.gz
+|   |           |       2ketpbopos-{0}-iui4heccux-iui4heccux.gz
+|   |           |       2yzbc3lyjt-{0}-xr1kd392g1-xr1kd392g1.gz
+|   |           |       32uunxns9n-{0}-0j3bgjxly4-0j3bgjxly4.gz
+|   |           |       3djwyxfegt-{0}-j5mq2jizvt-j5mq2jizvt.gz
+|   |           |       3o4nf5ranc-{0}-pj5nd1wqec-pj5nd1wqec.gz
+|   |           |       3qms8g3nwp-{0}-k7sekxlgip-k7sekxlgip.gz
+|   |           |       3uhoh45n2r-{0}-hd3gran6i8-hd3gran6i8.gz
+|   |           |       3uk34epbar-{0}-v0zj4ognzu-v0zj4ognzu.gz
+|   |           |       48g8y3raxg-{0}-wl58j5mj3v-wl58j5mj3v.gz
+|   |           |       4txa2zrhes-{0}-43atpzeawx-43atpzeawx.gz
+|   |           |       5aafdqjbm6-{0}-keugtjm085-keugtjm085.gz
+|   |           |       5vcqg5f1n4-{0}-ee0r1s7dh0-ee0r1s7dh0.gz
+|   |           |       7q5nc15p6f-{0}-cosvhxvwiu-cosvhxvwiu.gz
+|   |           |       8xqve7yhy5-{0}-jnaxyiiugj-jnaxyiiugj.gz
+|   |           |       9o31zo3bk6-{0}-abdmv1u4y3-abdmv1u4y3.gz
+|   |           |       a4jgx525cc-{0}-ltid2c489k-ltid2c489k.gz
+|   |           |       a5sixhrptv-{0}-ausgxo2sd3-ausgxo2sd3.gz
+|   |           |       a7sz20gq32-{0}-kyi9h4andb-kyi9h4andb.gz
+|   |           |       b1fzo10zih-{0}-gye83jo8yx-gye83jo8yx.gz
+|   |           |       biyiwlvm4z-{0}-5ky483soju-5ky483soju.gz
+|   |           |       buporolr3w-{0}-jd9uben2k1-jd9uben2k1.gz
+|   |           |       cvoe1ini3b-{0}-iovd86k7lj-iovd86k7lj.gz
+|   |           |       cxm4d1dtjb-{0}-tmc1g35s3z-tmc1g35s3z.gz
+|   |           |       e056qe3ozf-{0}-4094rpi4f9-4094rpi4f9.gz
+|   |           |       e7fcs4k2jp-{0}-1h8n4g103u-1h8n4g103u.gz
+|   |           |       ec193pnnrm-{0}-qesaa3a1fm-qesaa3a1fm.gz
+|   |           |       f2whrbaymt-{0}-mitrdppmy6-mitrdppmy6.gz
+|   |           |       f5gqj4pdsr-{0}-r4e9w2rdcm-r4e9w2rdcm.gz
+|   |           |       fa80h2tpp1-{0}-ft3s53vfgj-ft3s53vfgj.gz
+|   |           |       fa91ezcvzs-{0}-4x9vm0t6vg-4x9vm0t6vg.gz
+|   |           |       g2tbzbchab-{0}-g8yqkxw2v1-g8yqkxw2v1.gz
+|   |           |       hl9gcki7i3-{0}-rkvex5odzl-rkvex5odzl.gz
+|   |           |       i1zfz75v56-{0}-6pdc2jztkx-6pdc2jztkx.gz
+|   |           |       ib1njb9qn5-{0}-t1cqhe9u97-t1cqhe9u97.gz
+|   |           |       itd8m509dn-{0}-fsbi9cje9m-fsbi9cje9m.gz
+|   |           |       ivhtx44akk-{0}-0q2k0xulav-0q2k0xulav.gz
+|   |           |       j39bl8d6zx-{0}-rqf8bos55s-rqf8bos55s.gz
+|   |           |       jy8vbw2nz0-{0}-kbrnm935zg-kbrnm935zg.gz
+|   |           |       k38anttzww-{0}-bs5arta7vr-bs5arta7vr.gz
+|   |           |       kfpiss5nql-{0}-q9ht133ko3-q9ht133ko3.gz
+|   |           |       kpjy1smp0p-{0}-j1b6t3qq7o-j1b6t3qq7o.gz
+|   |           |       l7qm986erp-{0}-i6jnaibyzt-i6jnaibyzt.gz
+|   |           |       luxxrzc5vg-{0}-c2jlpeoesf-c2jlpeoesf.gz
+|   |           |       mefhx1fxp0-{0}-3mh7r32yu3-3mh7r32yu3.gz
+|   |           |       n6b01pp2ha-{0}-h1s4sie4z3-h1s4sie4z3.gz
+|   |           |       ntk7p30egh-{0}-hrwsygsryq-hrwsygsryq.gz
+|   |           |       o560ebyy6n-{0}-6sutibm0y9-6sutibm0y9.gz
+|   |           |       og0ga9u1gb-{0}-4d85u1mtcx-4d85u1mtcx.gz
+|   |           |       ojqpiab0af-{0}-upy4mxwovb-upy4mxwovb.gz
+|   |           |       onnrosgglp-{0}-zub09dkrxp-zub09dkrxp.gz
+|   |           |       otx7mx4z3q-{0}-npz7mibphh-npz7mibphh.gz
+|   |           |       p1gpe24g8n-{0}-nvvlpmu67g-nvvlpmu67g.gz
+|   |           |       p9lrwhtk5r-{0}-el96kezshw-el96kezshw.gz
+|   |           |       p9qdiv91t5-{0}-ql7a9b87ns-ql7a9b87ns.gz
+|   |           |       r0j6qvgc5f-{0}-ynyaa8k90p-ynyaa8k90p.gz
+|   |           |       rn3ndwgym6-{0}-o4edppnbff-o4edppnbff.gz
+|   |           |       s77umbsktr-{0}-gnoh6j1hwa-gnoh6j1hwa.gz
+|   |           |       t1pi4fhudc-{0}-xvp3kq03qx-xvp3kq03qx.gz
+|   |           |       u1c0io8zm2-{0}-9hsif5t8mt-9hsif5t8mt.gz
+|   |           |       uaghsg894u-{0}-aexeepp0ev-aexeepp0ev.gz
+|   |           |       ucicp3claz-{0}-nngyab2ld6-nngyab2ld6.gz
+|   |           |       ulhnc268de-{0}-k4957rlzqs-k4957rlzqs.gz
+|   |           |       urtct3j9iq-{0}-fvhpjtyr6v-fvhpjtyr6v.gz
+|   |           |       v7lqegcqyp-{0}-d4r6k3f320-d4r6k3f320.gz
+|   |           |       wgy3mlzozp-{0}-dwu72t6gfx-dwu72t6gfx.gz
+|   |           |       woqgejd6ow-{0}-22vffe00uq-22vffe00uq.gz
+|   |           |       xpyfgzajdo-{0}-u9q1upor1n-u9q1upor1n.gz
+|   |           |       yt6aefezrk-{0}-sejl45xvog-sejl45xvog.gz
+|   |           |       yxsrnv1rxt-{0}-c63t5i9ira-c63t5i9ira.gz
+|   |           |       zgd1c0vsug-{0}-r2p709njb9-r2p709njb9.gz
+|   |           |       zt6utsxegh-{0}-m7rxl036hh-m7rxl036hh.gz
+|   |           |       
+|   |           +---ref
+|   |           |       hotjob.dll
+|   |           |       
+|   |           +---refint
+|   |           |       hotjob.dll
+|   |           |       
+|   |           +---scopedcss
+|   |           |   +---bundle
+|   |           |   |       hotjob.styles.css
+|   |           |   |       
+|   |           |   +---Components
+|   |           |   |   \---Account
+|   |           |   \---projectbundle
+|   |           \---staticwebassets
+|   +---Properties
+|   |       AssemblyInfo.cs
+|   |       launchSettings.json
+|   |       
+|   +---Repositories
+|   |   +---Company
+|   |   |       CompanyRepository.cs
+|   |   |       ICompanyRepository.cs
+|   |   |       
+|   |   +---Employer
+|   |   |       ApplicantRepository.cs
+|   |   |       IApplicantRepository.cs
+|   |   |       
+|   |   +---Job
+|   |   |       IJobPostingRepository.cs
+|   |   |       JobPostingRepository.cs
+|   |   |       
+|   |   \---Review
+|   |           IReviewRepository.cs
+|   |           ReviewRepository.cs
+|   |           
+|   +---Services
+|   |   +---Account
+|   |   |   |   AccountService.cs
+|   |   |   |   IAccountService.cs
+|   |   |   |   
+|   |   |   +---EmailChange
+|   |   |   |       EmailChangeChallengeStore.cs
+|   |   |   |       EmailChangeEmail.cs
+|   |   |   |       EmailChangeService.cs
+|   |   |   |       IEmailChangeService.cs
+|   |   |   |       
+|   |   |   +---EmailVerification
+|   |   |   |       EmailVerificationLink.cs
+|   |   |   |       EmailVerificationService.cs
+|   |   |   |       IEmailVerificationService.cs
+|   |   |   |       RegistrationVerificationDelivery.cs
+|   |   |   |       VerificationResendService.cs
+|   |   |   |       
+|   |   |   \---PasswordRecovery
+|   |   |           IPasswordResetService.cs
+|   |   |           PasswordResetCallerContext.cs
+|   |   |           PasswordResetCircuitHandler.cs
+|   |   |           PasswordResetDelivery.cs
+|   |   |           PasswordResetLink.cs
+|   |   |           PasswordResetOptions.cs
+|   |   |           PasswordResetQueue.cs
+|   |   |           PasswordResetRateLimiter.cs
+|   |   |           PasswordResetRegistration.cs
+|   |   |           PasswordResetService.cs
+|   |   |           PasswordResetService.Reset.cs
+|   |   |           PasswordResetWorker.cs
+|   |   |           
+|   |   +---Admin
+|   |   |       AdminApplicationService.cs
+|   |   |       AdminAuditService.cs
+|   |   |       AdminBillingService.cs
+|   |   |       AdminPrivacyService.cs
+|   |   |       AdminReportService.cs
+|   |   |       AdminService.cs
+|   |   |       AdminUserService.cs
+|   |   |       AdminWriteTransaction.cs
+|   |   |       CategoryAdminService.cs
+|   |   |       CompanyAdminService.cs
+|   |   |       CompanyMemberNotifier.cs
+|   |   |       EmployerAdminService.cs
+|   |   |       IAdminAuditService.cs
+|   |   |       IAdminBroadcastService.cs
+|   |   |       IAdminService.cs
+|   |   |       IAdminUserService.cs
+|   |   |       ICompanyAdminService.cs
+|   |   |       IEmployerAdminService.cs
+|   |   |       IJobAdminService.cs
+|   |   |       IReviewAdminService.cs
+|   |   |       JobAdminService.cs
+|   |   |       ReviewAdminService.cs
+|   |   |       TransactionalAdminBroadcastService.cs
+|   |   |       
+|   |   +---Authentication
+|   |   |       AccountStatusCircuitHandler.cs
+|   |   |       ActiveAccountTokenValidation.cs
+|   |   |       AuthService.cs
+|   |   |       HotJobAuthStateProvider.cs
+|   |   |       IAuthService.cs
+|   |   |       JwtOptions.cs
+|   |   |       JwtValidation.cs
+|   |   |       SessionIssuanceGate.cs
+|   |   |       SessionStamp.cs
+|   |   |       TokenService.cs
+|   |   |       
+|   |   +---Billing
+|   |   |       BillingOptions.cs
+|   |   |       BillingService.cs
+|   |   |       CandidatePremiumService.cs
+|   |   |       EntitlementGrants.cs
+|   |   |       EntitlementService.cs
+|   |   |       IBillingService.cs
+|   |   |       IEntitlementService.cs
+|   |   |       IVnPayService.cs
+|   |   |       VnPayOptions.cs
+|   |   |       VnPayService.cs
+|   |   |       
+|   |   +---Candidate
+|   |   |   |   ApplicationService.cs
+|   |   |   |   CandidateService.cs
+|   |   |   |   CvFileStorage.cs
+|   |   |   |   CvFileValidation.cs
+|   |   |   |   IApplicationService.cs
+|   |   |   |   ICandidateService.cs
+|   |   |   |   ICvFileStorage.cs
+|   |   |   |   IResumeParserService.cs
+|   |   |   |   IResumeService.cs
+|   |   |   |   NotificationFeed.cs
+|   |   |   |   ResumeService.cs
+|   |   |   |   
+|   |   |   \---ResumeParsing
+|   |   |           DeepSeekOptions.cs
+|   |   |           DeepSeekResumeClient.cs
+|   |   |           DeepSeekResumeJson.cs
+|   |   |           DocxArchiveGuard.cs
+|   |   |           DocxResumeTextExtractor.cs
+|   |   |           ExtractedResumeText.cs
+|   |   |           ParsedResumeNormalizer.cs
+|   |   |           PdfResumeTextExtractor.cs
+|   |   |           ResumeAiUsageLimiter.cs
+|   |   |           ResumeContactRedactor.cs
+|   |   |           ResumeDateParser.cs
+|   |   |           ResumeExtractionRunner.cs
+|   |   |           ResumeParserService.cs
+|   |   |           ResumeParsingOptions.cs
+|   |   |           ResumeSkillMatcher.cs
+|   |   |           ResumeTextExtractor.cs
+|   |   |           ResumeTextNormalization.cs
+|   |   |           RuleBasedResumeParser.cs
+|   |   |           
+|   |   +---Common
+|   |   |       CircuitDbGate.cs
+|   |   |       PublicJobVisibility.cs
+|   |   |       ServiceResult.cs
+|   |   |       SqlLike.cs
+|   |   |       UploadUrlPolicy.cs
+|   |   |       VietnamTime.cs
+|   |   |       
+|   |   +---Company
+|   |   |       CompanyService.cs
+|   |   |       ICompanyService.cs
+|   |   |       
+|   |   +---Email
+|   |   |   |   DevelopmentEmailSender.cs
+|   |   |   |   EmailOptions.cs
+|   |   |   |   EmailRegistration.cs
+|   |   |   |   IEmailSender.cs
+|   |   |   |   NotConfiguredEmailSender.cs
+|   |   |   |   PublicBaseUrlProvider.cs
+|   |   |   |   SmtpEmailSender.cs
+|   |   |   |   
+|   |   |   \---Templates
+|   |   |           EmailActionUrl.cs
+|   |   |           EmailChangeNotificationTemplate.cs
+|   |   |           EmailChangeVerificationTemplate.cs
+|   |   |           EmailCopy.cs
+|   |   |           EmailLayout.cs
+|   |   |           EmailTemplate.cs
+|   |   |           EmailTokenLifetime.cs
+|   |   |           EmailVerificationTemplate.cs
+|   |   |           PasswordResetTemplate.cs
+|   |   |           
+|   |   +---Employer
+|   |   |       ApplicantMapping.cs
+|   |   |       ApplicantService.cs
+|   |   |       CandidateSearchService.cs
+|   |   |       CompanyService.cs
+|   |   |       EmployerGuard.cs
+|   |   |       IApplicantService.cs
+|   |   |       ICandidateSearchService.cs
+|   |   |       ICompanyService.cs
+|   |   |       IInterviewService.cs
+|   |   |       INotificationService.cs
+|   |   |       InterviewService.cs
+|   |   |       InterviewTime.cs
+|   |   |       IReviewService.cs
+|   |   |       NotificationService.cs
+|   |   |       ReviewService.cs
+|   |   |       
+|   |   +---Job
+|   |   |       IJobService.cs
+|   |   |       JobClosure.cs
+|   |   |       JobExpiryService.cs
+|   |   |       JobService.cs
+|   |   |       
+|   |   +---JobAlerts
+|   |   |       IJobAlertService.cs
+|   |   |       JobAlertService.cs
+|   |   |       JobAlertsOptions.cs
+|   |   |       
+|   |   +---ML
+|   |   |       IMatchScoreService.cs
+|   |   |       MatchFeatureExtractor.cs
+|   |   |       MatchModelStore.cs
+|   |   |       MatchScoreOptions.cs
+|   |   |       MatchScoreService.cs
+|   |   |       SyntheticMatchTrainingService.cs
+|   |   |       
+|   |   \---Notifications
+|   |           INotificationBroadcaster.cs
+|   |           INotificationInboxService.cs
+|   |           INotificationRealtime.cs
+|   |           NotificationBroadcaster.cs
+|   |           NotificationCircuitHandler.cs
+|   |           NotificationCircuitState.cs
+|   |           NotificationInboxService.cs
+|   |           NotificationRealtime.cs
+|   |           NotificationText.cs
+|   |           
+|   +---Swagger
+|   |       RequestExampleSchemaFilter.cs
+|   |       
+|   +---Tests
+|   |   \---hotjob.Tests
+|   |       |   hotjob.Tests.csproj
+|   |       |   
+|   |       +---AdminTests
+|   |       |       AccountLockSafetyTests.cs
+|   |       |       ActiveFlagDefaultTests.cs
+|   |       |       AdminApplicationAndPrivacyTests.cs
+|   |       |       AdminAuditHooksTests.cs
+|   |       |       AdminAuditServiceTests.cs
+|   |       |       AdminAuthorizationTests.cs
+|   |       |       AdminBillingTests.cs
+|   |       |       AdminCatalogAndBroadcastTests.cs
+|   |       |       AdminColumnChartTests.cs
+|   |       |       AdminCompanyOverviewTests.cs
+|   |       |       AdminCompanyPlanWarningTests.cs
+|   |       |       AdminDecisionRegressionTests.cs
+|   |       |       AdminJobFilterTests.cs
+|   |       |       AdminListPagingTests.cs
+|   |       |       AdminModerationTests.cs
+|   |       |       AdminNotificationAndRemovalTests.cs
+|   |       |       AdminRefundTests.cs
+|   |       |       AdminReportTests.cs
+|   |       |       AdminSkillsControllerTests.cs
+|   |       |       AdminSkillServiceTests.cs
+|   |       |       AdminTrainingLogTests.cs
+|   |       |       AdminUserManagementTests.cs
+|   |       |       SkillApiValidationTests.cs
+|   |       |       
+|   |       +---AuthTests
+|   |       |       AccountSecurityPageTests.cs
+|   |       |       AdminConsoleCssTests.cs
+|   |       |       AdminLayoutTests.cs
+|   |       |       AdminNavigationUiTests.cs
+|   |       |       AuthApiResultTests.cs
+|   |       |       AuthControllerTests.cs
+|   |       |       AuthNavigationUiTests.cs
+|   |       |       BecomeEmployerPageTests.cs
+|   |       |       DisplayNameTests.cs
+|   |       |       GetSessionTests.cs
+|   |       |       GoogleLoginTests.cs
+|   |       |       HotJobAuthStateProviderTests.cs
+|   |       |       LoginTests.cs
+|   |       |       LoginVerificationUiTests.cs
+|   |       |       LogoutTests.cs
+|   |       |       PasswordChangedNoticeTests.cs
+|   |       |       RedirectToLoginTests.cs
+|   |       |       RefreshTests.cs
+|   |       |       TokenServiceTests.cs
+|   |       |       WrongRoleCopyTests.cs
+|   |       |       
+|   |       +---BillingTests
+|   |       |       BillingServiceTests.cs
+|   |       |       CandidatePremiumPlanTests.cs
+|   |       |       EntitlementQuotaTests.cs
+|   |       |       PaymentDataModelTests.cs
+|   |       |       PremiumPageTests.cs
+|   |       |       VnPayRefundTests.cs
+|   |       |       VnPayServiceTests.cs
+|   |       |       
+|   |       +---bin
+|   |       |   +---Debug
+|   |       |   |   \---net10.0
+|   |       |   |       |   DocumentFormat.OpenXml.dll
+|   |       |   |       |   DocumentFormat.OpenXml.Framework.dll
+|   |       |   |       |   hotjob.xml
+|   |       |   |       |   MailKit.dll
+|   |       |   |       |   Microsoft.AspNetCore.Authentication.Google.dll
+|   |       |   |       |   Microsoft.Bcl.AsyncInterfaces.dll
+|   |       |   |       |   Microsoft.ML.Core.dll
+|   |       |   |       |   Microsoft.ML.CpuMath.dll
+|   |       |   |       |   Microsoft.ML.Data.dll
+|   |       |   |       |   Microsoft.ML.DataView.dll
+|   |       |   |       |   Microsoft.ML.FastTree.dll
+|   |       |   |       |   Microsoft.ML.KMeansClustering.dll
+|   |       |   |       |   Microsoft.ML.PCA.dll
+|   |       |   |       |   Microsoft.ML.StandardTrainers.dll
+|   |       |   |       |   Microsoft.ML.Transforms.dll
+|   |       |   |       |   MimeKit.Core.dll
+|   |       |   |       |   System.CodeDom.dll
+|   |       |   |       |   System.IO.Packaging.dll
+|   |       |   |       |   System.Numerics.Tensors.dll
+|   |       |   |       |   UglyToad.PdfPig.Core.dll
+|   |       |   |       |   UglyToad.PdfPig.dll
+|   |       |   |       |   UglyToad.PdfPig.DocumentLayoutAnalysis.dll
+|   |       |   |       |   UglyToad.PdfPig.Fonts.dll
+|   |       |   |       |   UglyToad.PdfPig.Package.dll
+|   |       |   |       |   UglyToad.PdfPig.Tokenization.dll
+|   |       |   |       |   UglyToad.PdfPig.Tokens.dll
+|   |       |   |       |   
+|   |       |   |       \---runtimes
+|   |       |   |           +---linux-arm
+|   |       |   |           |   \---native
+|   |       |   |           |           libLdaNative.so
+|   |       |   |           |           libLdaNative.so.dbg
+|   |       |   |           |           
+|   |       |   |           +---linux-arm64
+|   |       |   |           |   \---native
+|   |       |   |           |           libLdaNative.so
+|   |       |   |           |           libLdaNative.so.dbg
+|   |       |   |           |           
+|   |       |   |           +---linux-musl-riscv64
+|   |       |   |           |   \---native
+|   |       |   |           |           libe_sqlite3.so
+|   |       |   |           |           
+|   |       |   |           +---linux-riscv64
+|   |       |   |           |   \---native
+|   |       |   |           |           libe_sqlite3.so
+|   |       |   |           |           
+|   |       |   |           +---linux-x64
+|   |       |   |           |   \---native
+|   |       |   |           |           libFastTreeNative.so
+|   |       |   |           |           libFastTreeNative.so.dbg
+|   |       |   |           |           libLdaNative.so
+|   |       |   |           |           libLdaNative.so.dbg
+|   |       |   |           |           
+|   |       |   |           +---osx-arm64
+|   |       |   |           |   \---native
+|   |       |   |           |           libLdaNative.dylib
+|   |       |   |           |           libLdaNative.dylib.dwarf
+|   |       |   |           |           
+|   |       |   |           +---osx-x64
+|   |       |   |           |   \---native
+|   |       |   |           |           libFastTreeNative.dylib
+|   |       |   |           |           libFastTreeNative.dylib.dwarf
+|   |       |   |           |           libLdaNative.dylib
+|   |       |   |           |           libLdaNative.dylib.dwarf
+|   |       |   |           |           
+|   |       |   |           +---win-arm64
+|   |       |   |           |   \---native
+|   |       |   |           |           LdaNative.dll
+|   |       |   |           |           
+|   |       |   |           +---win-x64
+|   |       |   |           |   \---native
+|   |       |   |           |           FastTreeNative.dll
+|   |       |   |           |           LdaNative.dll
+|   |       |   |           |           
+|   |       |   |           \---win-x86
+|   |       |   |               \---native
+|   |       |   |                       FastTreeNative.dll
+|   |       |   |                       LdaNative.dll
+|   |       |   |                       
+|   |       |   \---Release
+|   |       |       \---net10.0
+|   |       |           |   .msCoverageSourceRootsMapping_hotjob.Tests
+|   |       |           |   appsettings.Development.json
+|   |       |           |   appsettings.json
+|   |       |           |   CoverletSourceRootsMapping_hotjob.Tests
+|   |       |           |   current-messages.txt
+|   |       |           |   DocumentFormat.OpenXml.dll
+|   |       |           |   DocumentFormat.OpenXml.Framework.dll
+|   |       |           |   hotjob.deps.json
+|   |       |           |   hotjob.dll
+|   |       |           |   hotjob.exe
+|   |       |           |   hotjob.pdb
+|   |       |           |   hotjob.runtimeconfig.json
+|   |       |           |   hotjob.staticwebassets.endpoints.json
+|   |       |           |   hotjob.staticwebassets.runtime.json
+|   |       |           |   hotjob.Tests.deps.json
+|   |       |           |   hotjob.Tests.dll
+|   |       |           |   hotjob.Tests.pdb
+|   |       |           |   hotjob.Tests.runtimeconfig.json
+|   |       |           |   MailKit.dll
+|   |       |           |   Microsoft.AspNetCore.Authentication.Google.dll
+|   |       |           |   Microsoft.AspNetCore.Authentication.JwtBearer.dll
+|   |       |           |   Microsoft.AspNetCore.Identity.EntityFrameworkCore.dll
+|   |       |           |   Microsoft.Bcl.AsyncInterfaces.dll
+|   |       |           |   Microsoft.Data.Sqlite.dll
+|   |       |           |   Microsoft.EntityFrameworkCore.Abstractions.dll
+|   |       |           |   Microsoft.EntityFrameworkCore.dll
+|   |       |           |   Microsoft.EntityFrameworkCore.Relational.dll
+|   |       |           |   Microsoft.EntityFrameworkCore.Sqlite.dll
+|   |       |           |   Microsoft.Extensions.DependencyModel.dll
+|   |       |           |   Microsoft.IdentityModel.Abstractions.dll
+|   |       |           |   Microsoft.IdentityModel.JsonWebTokens.dll
+|   |       |           |   Microsoft.IdentityModel.Logging.dll
+|   |       |           |   Microsoft.IdentityModel.Protocols.dll
+|   |       |           |   Microsoft.IdentityModel.Protocols.OpenIdConnect.dll
+|   |       |           |   Microsoft.IdentityModel.Tokens.dll
+|   |       |           |   Microsoft.ML.Core.dll
+|   |       |           |   Microsoft.ML.CpuMath.dll
+|   |       |           |   Microsoft.ML.Data.dll
+|   |       |           |   Microsoft.ML.DataView.dll
+|   |       |           |   Microsoft.ML.FastTree.dll
+|   |       |           |   Microsoft.ML.KMeansClustering.dll
+|   |       |           |   Microsoft.ML.PCA.dll
+|   |       |           |   Microsoft.ML.StandardTrainers.dll
+|   |       |           |   Microsoft.ML.Transforms.dll
+|   |       |           |   Microsoft.OpenApi.dll
+|   |       |           |   Microsoft.TestPlatform.CommunicationUtilities.dll
+|   |       |           |   Microsoft.TestPlatform.CoreUtilities.dll
+|   |       |           |   Microsoft.TestPlatform.CrossPlatEngine.dll
+|   |       |           |   Microsoft.TestPlatform.PlatformAbstractions.dll
+|   |       |           |   Microsoft.TestPlatform.Utilities.dll
+|   |       |           |   Microsoft.VisualStudio.CodeCoverage.Shim.dll
+|   |       |           |   Microsoft.VisualStudio.TestPlatform.Common.dll
+|   |       |           |   Microsoft.VisualStudio.TestPlatform.ObjectModel.dll
+|   |       |           |   MimeKit.Core.dll
+|   |       |           |   MySqlConnector.dll
+|   |       |           |   Newtonsoft.Json.dll
+|   |       |           |   Pomelo.EntityFrameworkCore.MySql.dll
+|   |       |           |   SQLitePCLRaw.batteries_v2.dll
+|   |       |           |   SQLitePCLRaw.core.dll
+|   |       |           |   SQLitePCLRaw.provider.e_sqlite3.dll
+|   |       |           |   Swashbuckle.AspNetCore.Swagger.dll
+|   |       |           |   Swashbuckle.AspNetCore.SwaggerGen.dll
+|   |       |           |   Swashbuckle.AspNetCore.SwaggerUI.dll
+|   |       |           |   System.CodeDom.dll
+|   |       |           |   System.IdentityModel.Tokens.Jwt.dll
+|   |       |           |   System.IO.Packaging.dll
+|   |       |           |   System.Numerics.Tensors.dll
+|   |       |           |   testhost.dll
+|   |       |           |   testhost.exe
+|   |       |           |   UglyToad.PdfPig.Core.dll
+|   |       |           |   UglyToad.PdfPig.dll
+|   |       |           |   UglyToad.PdfPig.DocumentLayoutAnalysis.dll
+|   |       |           |   UglyToad.PdfPig.Fonts.dll
+|   |       |           |   UglyToad.PdfPig.Package.dll
+|   |       |           |   UglyToad.PdfPig.Tokenization.dll
+|   |       |           |   UglyToad.PdfPig.Tokens.dll
+|   |       |           |   xunit.abstractions.dll
+|   |       |           |   xunit.assert.dll
+|   |       |           |   xunit.core.dll
+|   |       |           |   xunit.execution.dotnet.dll
+|   |       |           |   xunit.runner.visualstudio.testadapter.dll
+|   |       |           |   
+|   |       |           +---cs
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---de
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---es
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---fr
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---it
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---ja
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---ko
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---pl
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---pt-BR
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---ru
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---runtimes
+|   |       |           |   +---browser-wasm
+|   |       |           |   |   \---nativeassets
+|   |       |           |   |       \---net9.0
+|   |       |           |   |               e_sqlite3.a
+|   |       |           |   |               
+|   |       |           |   +---linux-arm
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           libLdaNative.so
+|   |       |           |   |           libLdaNative.so.dbg
+|   |       |           |   |           
+|   |       |           |   +---linux-arm64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           libLdaNative.so
+|   |       |           |   |           libLdaNative.so.dbg
+|   |       |           |   |           
+|   |       |           |   +---linux-armel
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-mips64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-musl-arm
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-musl-arm64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-musl-s390x
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-musl-x64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-ppc64le
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-s390x
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---linux-x64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           libFastTreeNative.so
+|   |       |           |   |           libFastTreeNative.so.dbg
+|   |       |           |   |           libLdaNative.so
+|   |       |           |   |           libLdaNative.so.dbg
+|   |       |           |   |           
+|   |       |           |   +---linux-x86
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.so
+|   |       |           |   |           
+|   |       |           |   +---maccatalyst-arm64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.dylib
+|   |       |           |   |           
+|   |       |           |   +---maccatalyst-x64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.dylib
+|   |       |           |   |           
+|   |       |           |   +---osx-arm64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.dylib
+|   |       |           |   |           libLdaNative.dylib
+|   |       |           |   |           libLdaNative.dylib.dwarf
+|   |       |           |   |           
+|   |       |           |   +---osx-x64
+|   |       |           |   |   \---native
+|   |       |           |   |           libe_sqlite3.dylib
+|   |       |           |   |           libFastTreeNative.dylib
+|   |       |           |   |           libFastTreeNative.dylib.dwarf
+|   |       |           |   |           libLdaNative.dylib
+|   |       |           |   |           libLdaNative.dylib.dwarf
+|   |       |           |   |           
+|   |       |           |   +---win-arm
+|   |       |           |   |   \---native
+|   |       |           |   |           e_sqlite3.dll
+|   |       |           |   |           
+|   |       |           |   +---win-arm64
+|   |       |           |   |   \---native
+|   |       |           |   |           e_sqlite3.dll
+|   |       |           |   |           LdaNative.dll
+|   |       |           |   |           
+|   |       |           |   +---win-x64
+|   |       |           |   |   \---native
+|   |       |           |   |           e_sqlite3.dll
+|   |       |           |   |           FastTreeNative.dll
+|   |       |           |   |           LdaNative.dll
+|   |       |           |   |           
+|   |       |           |   \---win-x86
+|   |       |           |       \---native
+|   |       |           |               e_sqlite3.dll
+|   |       |           |               FastTreeNative.dll
+|   |       |           |               LdaNative.dll
+|   |       |           |               
+|   |       |           +---tr
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           +---zh-Hans
+|   |       |           |       Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |           |       Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |           |       Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |           |       
+|   |       |           \---zh-Hant
+|   |       |                   Microsoft.TestPlatform.CommunicationUtilities.resources.dll
+|   |       |                   Microsoft.TestPlatform.CoreUtilities.resources.dll
+|   |       |                   Microsoft.TestPlatform.CrossPlatEngine.resources.dll
+|   |       |                   Microsoft.VisualStudio.TestPlatform.Common.resources.dll
+|   |       |                   Microsoft.VisualStudio.TestPlatform.ObjectModel.resources.dll
+|   |       |                   
+|   |       +---CandidateTests
+|   |       |   |   ApplicationServiceTests.cs
+|   |       |   |   CandidateServiceTests.cs
+|   |       |   |   CvFileStorageTests.cs
+|   |       |   |   MyApplicationsPageTests.cs
+|   |       |   |   ResumeServiceFileTests.cs
+|   |       |   |   ResumeServiceTests.cs
+|   |       |   |   
+|   |       |   \---ResumeParsing
+|   |       |           CvFileValidationTests.cs
+|   |       |           DeepSeekResumeClientTests.cs
+|   |       |           DocxResumeTextExtractorTests.cs
+|   |       |           ParsedResumeNormalizerTests.cs
+|   |       |           PdfResumeTextExtractorTests.cs
+|   |       |           ResumeAiUsageLimiterTests.cs
+|   |       |           ResumeContactRedactorTests.cs
+|   |       |           ResumeDocumentSafetyTests.cs
+|   |       |           ResumeParserServiceTests.cs
+|   |       |           ResumeParsingEdgeTests.cs
+|   |       |           ResumeParsingRegistrationTests.cs
+|   |       |           ResumeParsingSafetyTests.cs
+|   |       |           ResumeReadDeadlineTests.cs
+|   |       |           ResumeReviewRegressionTests.cs
+|   |       |           RuleBasedResumeParserTests.cs
+|   |       |           
+|   |       +---CommonTests
+|   |       |       ApiControllerBaseTests.cs
+|   |       |       ApiExceptionHandlerTests.cs
+|   |       |       SqlLikeTests.cs
+|   |       |       UploadUrlPolicyTests.cs
+|   |       |       
+|   |       +---CompanyTests
+|   |       |       CandidateReviewTests.cs
+|   |       |       CompaniesControllerTests.cs
+|   |       |       CompanyServiceTests.cs
+|   |       |       EmployerCompanyControllerTests.cs
+|   |       |       ReviewCreateTests.cs
+|   |       |       ReviewReportTests.cs
+|   |       |       
+|   |       +---DataTests
+|   |       |       InterviewRoundModelTests.cs
+|   |       |       
+|   |       +---EmailChangeTests
+|   |       |       EmailChangeChallengeStoreTests.cs
+|   |       |       EmailChangeConfirmationTests.cs
+|   |       |       EmailChangeEmailTests.cs
+|   |       |       EmailChangeServiceTests.cs
+|   |       |       SessionIssuanceRaceTests.cs
+|   |       |       
+|   |       +---EmailTests
+|   |       |       EmailTemplateTests.cs
+|   |       |       
+|   |       +---EmailVerificationTests
+|   |       |       ConfirmEmailPageTests.cs
+|   |       |       EmailChangeTests.cs
+|   |       |       EmailVerificationServiceTests.cs
+|   |       |       PublicBaseUrlTests.cs
+|   |       |       RegistrationNavigationTests.cs
+|   |       |       SharedBaseUrlFlowTests.cs
+|   |       |       VerificationAuthenticationTests.cs
+|   |       |       VerificationDeliveryTests.cs
+|   |       |       VerificationResendTests.cs
+|   |       |       
+|   |       +---EmployerTests
+|   |       |       CandidateSearchTests.cs
+|   |       |       EmployerAtsTests.cs
+|   |       |       EmployerGuardTests.cs
+|   |       |       EmployerInterviewsPageTests.cs
+|   |       |       VietnamTimeTests.cs
+|   |       |       
+|   |       +---JobAlertTests
+|   |       |       JobAlertPublishTests.cs
+|   |       |       JobAlertServiceTests.cs
+|   |       |       JobAlertsSettingsUiTests.cs
+|   |       |       
+|   |       +---JobTests
+|   |       |       CompanyVisibilityRegressionTests.cs
+|   |       |       EmployerJobCrudTests.cs
+|   |       |       EmployerJobsTaxonomyPageTests.cs
+|   |       |       JobExpiryTests.cs
+|   |       |       JobListProjectionTests.cs
+|   |       |       JobReReviewTests.cs
+|   |       |       JobRouteTests.cs
+|   |       |       JobSearchControllerTests.cs
+|   |       |       JobSkillMatchTests.cs
+|   |       |       JobStatusPersistenceTests.cs
+|   |       |       JobVisibilityTests.cs
+|   |       |       LegacyActivityMigrationTests.cs
+|   |       |       PublicJobBrowseFilterTests.cs
+|   |       |       PublicJobDetailTests.cs
+|   |       |       SavedJobTests.cs
+|   |       |       
+|   |       +---MLTests
+|   |       |       CandidatePremiumGateTests.cs
+|   |       |       DevMatchModelControllerTests.cs
+|   |       |       MatchFeatureExtractionTests.cs
+|   |       |       MatchScoreSemanticsTests.cs
+|   |       |       MatchScoreServiceTests.cs
+|   |       |       MatchTrainingTests.cs
+|   |       |       SyntheticMatchTrainingTests.cs
+|   |       |       
+|   |       +---NotificationTests
+|   |       |       AdminBroadcastTests.cs
+|   |       |       AdminBroadcastUiTests.cs
+|   |       |       ApplicationStatusNotificationTests.cs
+|   |       |       BroadcastTransactionTests.cs
+|   |       |       CompanyDecisionNotificationTests.cs
+|   |       |       InterviewNotificationTests.cs
+|   |       |       MembershipNotificationTests.cs
+|   |       |       NotificationApiTests.cs
+|   |       |       NotificationBroadcastModelTests.cs
+|   |       |       NotificationCircuitTests.cs
+|   |       |       NotificationInboxTests.cs
+|   |       |       NotificationRealtimeTests.cs
+|   |       |       NotificationTextTests.cs
+|   |       |       NotificationUiTests.cs
+|   |       |       RecruitmentNotificationTests.cs
+|   |       |       
+|   |       +---obj
+|   |       |   |   hotjob.Tests.csproj.nuget.dgspec.json
+|   |       |   |   hotjob.Tests.csproj.nuget.g.props
+|   |       |   |   hotjob.Tests.csproj.nuget.g.targets
+|   |       |   |   project.assets.json
+|   |       |   |   project.nuget.cache
+|   |       |   |   
+|   |       |   +---Debug
+|   |       |   |   \---net10.0
+|   |       |   |       |   .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
+|   |       |   |       |   hotjob.T.DE7BE9CE.Up2Date
+|   |       |   |       |   hotjob.Tests.AssemblyInfo.cs
+|   |       |   |       |   hotjob.Tests.AssemblyInfoInputs.cache
+|   |       |   |       |   hotjob.Tests.assets.cache
+|   |       |   |       |   hotjob.Tests.csproj.AssemblyReference.cache
+|   |       |   |       |   hotjob.Tests.csproj.CoreCompileInputs.cache
+|   |       |   |       |   hotjob.Tests.csproj.FileListAbsolute.txt
+|   |       |   |       |   hotjob.Tests.dll
+|   |       |   |       |   hotjob.Tests.GeneratedMSBuildEditorConfig.editorconfig
+|   |       |   |       |   hotjob.Tests.genruntimeconfig.cache
+|   |       |   |       |   hotjob.Tests.GlobalUsings.g.cs
+|   |       |   |       |   hotjob.Tests.pdb
+|   |       |   |       |   hotjob.Tests.sourcelink.json
+|   |       |   |       |   
+|   |       |   |       +---ref
+|   |       |   |       |       hotjob.Tests.dll
+|   |       |   |       |       
+|   |       |   |       \---refint
+|   |       |   |               hotjob.Tests.dll
+|   |       |   |               
+|   |       |   \---Release
+|   |       |       \---net10.0
+|   |       |           |   .NETCoreApp,Version=v10.0.AssemblyAttributes.cs
+|   |       |           |   hotjob.T.DE7BE9CE.Up2Date
+|   |       |           |   hotjob.Tests.AssemblyInfo.cs
+|   |       |           |   hotjob.Tests.AssemblyInfoInputs.cache
+|   |       |           |   hotjob.Tests.assets.cache
+|   |       |           |   hotjob.Tests.csproj.AssemblyReference.cache
+|   |       |           |   hotjob.Tests.csproj.CoreCompileInputs.cache
+|   |       |           |   hotjob.Tests.csproj.FileListAbsolute.txt
+|   |       |           |   hotjob.Tests.dll
+|   |       |           |   hotjob.Tests.GeneratedMSBuildEditorConfig.editorconfig
+|   |       |           |   hotjob.Tests.genruntimeconfig.cache
+|   |       |           |   hotjob.Tests.GlobalUsings.g.cs
+|   |       |           |   hotjob.Tests.pdb
+|   |       |           |   hotjob.Tests.sourcelink.json
+|   |       |           |   
+|   |       |           +---ref
+|   |       |           |       hotjob.Tests.dll
+|   |       |           |       
+|   |       |           \---refint
+|   |       |                   hotjob.Tests.dll
+|   |       |                   
+|   |       +---PasswordRecoveryTests
+|   |       |       EmailTests.cs
+|   |       |       PasswordResetRequestTests.cs
+|   |       |       PasswordResetTests.cs
+|   |       |       RecoveryControllerTests.cs
+|   |       |       RecoveryFixture.cs
+|   |       |       RecoveryUiTests.cs
+|   |       |       RequestInfrastructureTests.cs
+|   |       |       
+|   |       +---ProfileTests
+|   |       |       CandidateCvReviewAssetTests.cs
+|   |       |       CandidateCvReviewBusyTests.cs
+|   |       |       CandidateCvReviewFixTests.cs
+|   |       |       CandidateCvReviewPreviewExportTests.cs
+|   |       |       CandidateCvReviewSubmitContractTests.cs
+|   |       |       CandidateCvReviewTests.cs
+|   |       |       CandidateCvReviewUiTests.cs
+|   |       |       ChangeEmailSectionTests.cs
+|   |       |       ChangePasswordFormTests.cs
+|   |       |       ChangePasswordSectionTests.cs
+|   |       |       EmailChangedNoticeTests.cs
+|   |       |       ProfileAnchorTests.cs
+|   |       |       ProfileAuthorizationTests.cs
+|   |       |       ProfileControllerTests.cs
+|   |       |       ProfileEmailReadOnlyTests.cs
+|   |       |       ProfilePremiumBadgeTests.cs
+|   |       |       ProfileResumeFileTests.cs
+|   |       |       ProfileServiceTests.cs
+|   |       |       ResumeReviewDraftTests.cs
+|   |       |       
+|   |       +---RegisterTests
+|   |       |       AccountControllerTests.cs
+|   |       |       RegisterCandidateTests.cs
+|   |       |       RegisterEmployerTests.cs
+|   |       |       RegisterValidationTests.cs
+|   |       |       UpgradeToEmployerTests.cs
+|   |       |       
+|   |       +---SeedTests
+|   |       |       DemoSeederTests.cs
+|   |       |       IdentitySeederTests.cs
+|   |       |       
+|   |       +---Support
+|   |       |   |   AuthUiTestContext.cs
+|   |       |   |   CandidateCvReviewTestContext.cs
+|   |       |   |   FakeMatchModelStore.cs
+|   |       |   |   FakeTimeProvider.cs
+|   |       |   |   JobApprovalTestExtensions.cs
+|   |       |   |   MatchTestData.cs
+|   |       |   |   NoElapsedTimeProvider.cs
+|   |       |   |   RecordingBroadcaster.cs
+|   |       |   |   ScriptedInbox.cs
+|   |       |   |   StubJobAlertService.cs
+|   |       |   |   TempModelDirectory.cs
+|   |       |   |   TestFixture.cs
+|   |       |   |   
+|   |       |   \---ResumeParsing
+|   |       |           ManualTimeProvider.cs
+|   |       |           ParseWriteGuardInterceptor.cs
+|   |       |           RecordingHttpHandler.cs
+|   |       |           RecordingLoggerProvider.cs
+|   |       |           ResumeDocumentFactory.cs
+|   |       |           ResumeParserTestContext.cs
+|   |       |           SpecialPdfFactory.cs
+|   |       |           
+|   |       \---TestResults
+|   |           |   password-recovery-result.trx
+|   |           |   
+|   |           +---36005d85-1596-4150-bb1a-d25762a40e12
+|   |           +---4d669af4-5751-48be-be52-235902e6da9b
+|   |           +---548e6719-1cf8-404d-bb30-02dee0fb8894
+|   |           +---5c535edd-4345-4de0-adff-30a792a9c3f6
+|   |           +---5e033dc0-37a1-4815-b32c-ae9637867699
+|   |           +---689e3b47-e73d-4232-8b15-6a52692caccc
+|   |           +---70353448-79be-448b-bbf6-6d5e30153258
+|   |           |       Sequence_14ee83a6b3b24b959dad1a9b3bd60247.xml
+|   |           |       testhost_45312_20261127T141739_hangdump.dmp
+|   |           |       
+|   |           +---77827099-e2b0-47a6-9dbf-8de8e9628b8f
+|   |           +---843dfd38-d5ef-41e8-a803-e2d3a922cf66
+|   |           +---b53ebd33-eba8-4255-a81e-08450b0ae748
+|   |           +---c232b0c6-8a03-4b5e-9ba8-97e8df841b16
+|   |           +---c396cb91-2834-43dd-b69c-019b60d16a9e
+|   |           \---e9c8ec23-0c62-4935-b4e5-9bc11f716a6a
+|   |                   Sequence_bd75d70b76f844218fb0c7119e9bd308.xml
+|   |                   testhost_15364_20261127T141849_hangdump.dmp
+|   |                   
+|   \---wwwroot
+|       |   app.css
+|       |   favicon.ico
+|       |   
+|       +---css
+|       |       AdminConsole.css
+|       |       BecomeEmployerPage.css
+|       |       Companies.css
+|       |       CompanyDetail.css
+|       |       ConfirmDialog.css
+|       |       EmployerBilling.css
+|       |       EmployerCompany.css
+|       |       EmployerInterviews.css
+|       |       EmployerJobs.css
+|       |       Home.css
+|       |       JobAlerts.css
+|       |       JobDetail.css
+|       |       Jobs.css
+|       |       LoginPage.css
+|       |       MainLayout.css
+|       |       MyApplications.css
+|       |       NavMenu.css
+|       |       Notifications.css
+|       |       Polish.css
+|       |       Premium.css
+|       |       Profile.css
+|       |       ReconnectModal.css
+|       |       RegisterLayout.css
+|       |       RegisterPage.css
+|       |       Theme.css
+|       |       Workspace.css
+|       |       
+|       +---js
+|       |       auth.js
+|       |       motion.js
+|       |       nav-menu.js
+|       |       profile-navigation.js
+|       |       
+|       \---lib
+|           \---bootstrap
+|               \---dist
+|                   +---css
+|                   |       bootstrap-grid.css
+|                   |       bootstrap-grid.css.map
+|                   |       bootstrap-grid.min.css
+|                   |       bootstrap-grid.min.css.map
+|                   |       bootstrap-grid.rtl.css
+|                   |       bootstrap-grid.rtl.css.map
+|                   |       bootstrap-grid.rtl.min.css
+|                   |       bootstrap-grid.rtl.min.css.map
+|                   |       bootstrap-reboot.css
+|                   |       bootstrap-reboot.css.map
+|                   |       bootstrap-reboot.min.css
+|                   |       bootstrap-reboot.min.css.map
+|                   |       bootstrap-reboot.rtl.css
+|                   |       bootstrap-reboot.rtl.css.map
+|                   |       bootstrap-reboot.rtl.min.css
+|                   |       bootstrap-reboot.rtl.min.css.map
+|                   |       bootstrap-utilities.css
+|                   |       bootstrap-utilities.css.map
+|                   |       bootstrap-utilities.min.css
+|                   |       bootstrap-utilities.min.css.map
+|                   |       bootstrap-utilities.rtl.css
+|                   |       bootstrap-utilities.rtl.css.map
+|                   |       bootstrap-utilities.rtl.min.css
+|                   |       bootstrap-utilities.rtl.min.css.map
+|                   |       bootstrap.css
+|                   |       bootstrap.css.map
+|                   |       bootstrap.min.css
+|                   |       bootstrap.min.css.map
+|                   |       bootstrap.rtl.css
+|                   |       bootstrap.rtl.css.map
+|                   |       bootstrap.rtl.min.css
+|                   |       bootstrap.rtl.min.css.map
+|                   |       
+|                   \---js
+|                           bootstrap.bundle.js
+|                           bootstrap.bundle.js.map
+|                           bootstrap.bundle.min.js
+|                           bootstrap.bundle.min.js.map
+|                           bootstrap.esm.js
+|                           bootstrap.esm.js.map
+|                           bootstrap.esm.min.js
+|                           bootstrap.esm.min.js.map
+|                           bootstrap.js
+|                           bootstrap.js.map
+|                           bootstrap.min.js
+|                           bootstrap.min.js.map
+|                           
++---slides
+|       HotJob thuyet trinh nhom 08.pptx
+|       
+\---TestResults
+    +---task-10
+    |       task-10-full.trx
+    |       
+    +---task-10-baseline
+    |       task-10-baseline.trx
+    |       
+    +---task-11-baseline
+    |       task-11-baseline.trx
+    |       
+    +---task-11-final
+    |       task-11-final.trx
+    |       
+    +---task-11-full
+    |       task-11-full.trx
+    |       
+    +---task-11-ui-baseline
+    |       task-11-ui-baseline.trx
+    |       
+    +---task-11-ui-full
+    |       task-11-ui-full.trx
+    |       
+    +---visibility-fix-before
+    |       visibility-before.trx
+    |       
+    +---visibility-fix-focused
+    |       visibility-focused.trx
+    |       
+    \---visibility-fix-full
+            visibility-full.trx
+            

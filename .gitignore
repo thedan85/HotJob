@@ -4,6 +4,8 @@
 *.user
 *.suo
 TestResults/
+*.trx
+*.dmp
 docs/test
 docs/admin
 docs/superpowers
