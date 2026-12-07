@@ -421,8 +421,8 @@
                                                 {
                                                     // Mirrors JobService.DeleteOrCloseAsync: only a draft without applicants is deleted.
                                                     var deletes = job.Status == JobStatus.Draft && job.ApplicationsCount == 0;
-                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" @onclick="() => DeleteOrCloseAsync(job.Id, job.Title, job.Status)">
-                                                        @(pendingDeleteId == job.Id ? "Confirm " + (deletes ? "delete?" : "close?") : deletes ? "Delete" : "Close")
+                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@deleting" @onclick="() => OpenDelete(job.Id, job.Title, deletes)">
+                                                        @(deletes ? "Delete" : "Close")
                                                     </button>
                                                 }
                                             </div>
@@ -519,6 +519,9 @@
                     </section>
                 }
             }
+            <ConfirmDialog IsOpen="IsDeleteOpen" Title="@DeleteTitle" Message="@DeleteMessage"
+                           ConfirmLabel="@DeleteConfirmLabel" Busy="@deleting"
+                           OnConfirm="ConfirmDeleteAsync" OnCancel="CancelDelete" />
         </div>
     </Authorized>
     <NotAuthorized>
@@ -541,11 +544,24 @@
     private int totalPages;
     private int draftCount, publishedCount, closedCount, expiredCount, pendingCount, approvedCount, rejectedCount;
     private int? publishingJobId;
+    private bool deleting;
     private List<JobListItemResponse> jobs = new();
     private JobDetailResponse? selected;
     private bool showForm;
     private int? editingId;
-    private int? pendingDeleteId;
+    private (int Id, string Title, bool Deletes)? pendingDelete;
+
+    private bool IsDeleteOpen => pendingDelete is not null;
+
+    private string DeleteTitle => pendingDelete?.Deletes == true ? "Delete job?" : "Close job?";
+
+    private string DeleteConfirmLabel => pendingDelete?.Deletes == true ? "Delete" : "Close";
+
+    private string DeleteMessage => pendingDelete is null
+        ? string.Empty
+        : pendingDelete.Value.Deletes
+            ? $"Permanently delete draft \"{pendingDelete.Value.Title}\"? It has no applicants."
+            : $"Close \"{pendingDelete.Value.Title}\"? Open applications will be rejected.";
     private CreateJobRequest jobForm = new();
     private IReadOnlyList<JobCategoryDto> categoryOptions = [];
     private IReadOnlyList<SkillOptionDto> skillOptions = [];
@@ -1002,24 +1018,35 @@
         if (!result.Success) actionError = result.Errors.FirstOrDefault() ?? "Could not load this job.";
     }
 
-    private async Task DeleteOrCloseAsync(int id, string title, JobStatus status)
+    private void OpenDelete(int id, string title, bool deletes)
     {
-        actionMessage = actionError = null;
-        if (pendingDeleteId != id)
-        {
-            pendingDeleteId = id;
-            return;
-        }
-        pendingDeleteId = null;
-        var userId = await GetUserIdAsync();
-        var result = await CircuitDbGate.RunAsync(() => JobService.DeleteOrCloseAsync(userId, id));
-        if (result.Success && result.Data is not null)
-            actionMessage = result.Data.Closed ? $"Job \"{title}\" closed — open applications mass-rejected." : $"Draft \"{title}\" permanently deleted.";
-        else
-            actionError = result.Errors.FirstOrDefault() ?? "Could not remove this job.";
-        if (selected?.Id == id) selected = null;
-        await LoadAsync();
+        pendingDelete = (id, title, deletes);
     }
+
+    private async Task ConfirmDeleteAsync()
+    {
+        if (pendingDelete is not { } target) return;
+        actionMessage = actionError = null;
+        pendingDelete = null;
+        deleting = true;
+        try
+        {
+            var userId = await GetUserIdAsync();
+            var result = await CircuitDbGate.RunAsync(() => JobService.DeleteOrCloseAsync(userId, target.Id));
+            if (result.Success && result.Data is not null)
+                actionMessage = result.Data.Closed ? $"Job \"{target.Title}\" closed — open applications mass-rejected." : $"Draft \"{target.Title}\" permanently deleted.";
+            else
+                actionError = result.Errors.FirstOrDefault() ?? "Could not remove this job.";
+            if (selected?.Id == target.Id) selected = null;
+            await LoadAsync();
+        }
+        finally
+        {
+            deleting = false;
+        }
+    }
+
+    private void CancelDelete() => pendingDelete = null;
 
     private async Task BuyFeaturedAsync(int jobId)
     {

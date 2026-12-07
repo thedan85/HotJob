@@ -126,8 +126,8 @@
                                                     <div class="workspace-toolbar-actions">
                                                         <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginEdit(skill)">Edit</button>
                                                         <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@(busy || inUse)"
-                                                                title="@(inUse ? "Used by resumes or jobs" : null)" @onclick="() => DeleteAsync(skill)">
-                                                            @(pendingDeleteId == skill.Id ? "Confirm delete?" : "Delete")
+                                                                title="@(inUse ? "Used by resumes or jobs" : null)" @onclick="() => OpenDelete(skill)">
+                                                            Delete
                                                         </button>
                                                     </div>
                                                 </td>
@@ -148,6 +148,9 @@
                     }
                 </section>
             }
+            <ConfirmDialog IsOpen="IsDeleteOpen" Title="Delete skill?" Message="@DeleteMessage"
+                           ConfirmLabel="Delete" Busy="busy"
+                           OnConfirm="ConfirmDeleteAsync" OnCancel="CancelDelete" />
         </div>
     </Authorized>
     <NotAuthorized>
@@ -172,7 +175,13 @@
     private int? editingId;
     private string? editName;
     private string? editCategory;
-    private int? pendingDeleteId;
+    private AdminSkillDto? pendingDelete;
+
+    private bool IsDeleteOpen => pendingDelete is not null;
+
+    private string DeleteMessage => pendingDelete is null
+        ? string.Empty
+        : $"Delete \"{pendingDelete.Name}\" from the catalogue?";
 
     protected override async Task OnInitializedAsync()
     {
@@ -231,7 +240,7 @@
 
     private void BeginEdit(AdminSkillDto skill)
     {
-        pendingDeleteId = null;
+        pendingDelete = null;
         editingId = skill.Id;
         editName = skill.Name;
         editCategory = skill.Category;
@@ -259,18 +268,20 @@
         }
     }
 
-    private async Task DeleteAsync(AdminSkillDto skill)
+    private void OpenDelete(AdminSkillDto skill)
     {
-        if (pendingDeleteId != skill.Id)
-        {
-            pendingDeleteId = skill.Id;
-            CancelEdit();
-            return;
-        }
+        pendingDelete = skill;
+        CancelEdit();
+    }
 
-        pendingDeleteId = null;
+    private async Task ConfirmDeleteAsync()
+    {
+        if (pendingDelete is not { } skill) return;
+        pendingDelete = null;
         await RunAsync(() => AdminService.DeleteSkillAsync(skill.Id), $"Skill \"{skill.Name}\" deleted.");
     }
+
+    private void CancelDelete() => pendingDelete = null;
 
     /// <summary>Runs a write, then reloads the list and categories. Returns whether it succeeded.</summary>
     private async Task<bool> RunAsync(Func<Task<ServiceResult>> write, string successMessage)

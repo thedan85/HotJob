@@ -105,8 +105,8 @@
                                                     <div class="workspace-toolbar-actions">
                                                         <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginEdit(category)">Edit</button>
                                                         <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" disabled="@(busy || category.JobCount > 0)"
-                                                                title="@(category.JobCount > 0 ? "Used by jobs" : null)" @onclick="() => DeleteAsync(category)">
-                                                            @(pendingDeleteId == category.Id ? "Confirm delete?" : "Delete")
+                                                                title="@(category.JobCount > 0 ? "Used by jobs" : null)" @onclick="() => OpenDelete(category)">
+                                                            Delete
                                                         </button>
                                                     </div>
                                                 </td>
@@ -119,6 +119,9 @@
                     }
                 </section>
             }
+            <ConfirmDialog IsOpen="IsDeleteOpen" Title="Delete category?" Message="@DeleteMessage"
+                           ConfirmLabel="Delete" Busy="busy"
+                           OnConfirm="ConfirmDeleteAsync" OnCancel="CancelDelete" />
         </div>
     </Authorized>
     <NotAuthorized>
@@ -139,7 +142,13 @@
     private int? editingId;
     private string? editName;
     private string? editDescription;
-    private int? pendingDeleteId;
+    private AdminCategoryDto? pendingDelete;
+
+    private bool IsDeleteOpen => pendingDelete is not null;
+
+    private string DeleteMessage => pendingDelete is null
+        ? string.Empty
+        : $"Delete \"{pendingDelete.Name}\" from the catalogue?";
 
     protected override async Task OnInitializedAsync()
     {
@@ -183,7 +192,7 @@
 
     private void BeginEdit(AdminCategoryDto category)
     {
-        pendingDeleteId = null;
+        pendingDelete = null;
         editingId = category.Id;
         editName = category.Name;
         editDescription = category.Description;
@@ -211,18 +220,20 @@
         }
     }
 
-    private async Task DeleteAsync(AdminCategoryDto category)
+    private void OpenDelete(AdminCategoryDto category)
     {
-        if (pendingDeleteId != category.Id)
-        {
-            pendingDeleteId = category.Id;
-            CancelEdit();
-            return;
-        }
+        pendingDelete = category;
+        CancelEdit();
+    }
 
-        pendingDeleteId = null;
+    private async Task ConfirmDeleteAsync()
+    {
+        if (pendingDelete is not { } category) return;
+        pendingDelete = null;
         await RunAsync(() => CategoryService.DeleteAsync(category.Id), $"Category \"{category.Name}\" deleted.");
     }
+
+    private void CancelDelete() => pendingDelete = null;
 
     private async Task<bool> RunAsync(Func<Task<ServiceResult>> write, string successMessage)
     {

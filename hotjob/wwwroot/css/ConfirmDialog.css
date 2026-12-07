@@ -1,0 +1,50 @@
+/* Confirmation dialog shared by destructive actions. Loaded before Theme.css. */
+
+.confirm-dialog {
+    max-width: min(440px, calc(100vw - 32px));
+    padding: 0;
+    border: 0;
+    border-radius: var(--hj-radius-lg);
+    background: var(--hj-surface);
+    color: var(--hj-ink);
+    box-shadow: var(--hj-shadow-lg);
+}
+
+.confirm-dialog::backdrop { background: rgba(21, 23, 26, .45); }
+
+.confirm-dialog-inner {
+    display: grid;
+    gap: 14px;
+    padding: 26px;
+}
+
+.confirm-dialog h2 {
+    margin: 0;
+    font-size: 18px;
+    letter-spacing: -.01em;
+}
+
+.confirm-dialog p {
+    margin: 0;
+    color: var(--hj-muted);
+    font-size: 13.5px;
+    line-height: 1.55;
+}
+
+.confirm-dialog-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+.confirm-dialog-actions .workspace-btn { min-height: 44px; }
+
+@media (max-width: 480px) {
+    .confirm-dialog-inner { padding: 20px; }
+    .confirm-dialog-actions { flex-direction: column-reverse; }
+    .confirm-dialog-actions .workspace-btn { width: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .confirm-dialog[open] { animation: none; }
+}

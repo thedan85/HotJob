@@ -1,0 +1,73 @@
+@namespace hotjob.Components
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceProvider Services
+
+<dialog id="@id" class="confirm-dialog" aria-labelledby="@(id)-title" aria-busy="@Busy"
+        aria-describedby="@(string.IsNullOrWhiteSpace(Message) ? null : $"{id}-message")"
+        @onclose="OnDialogClosed">
+    <div class="confirm-dialog-inner">
+        <h2 id="@(id)-title">@Title</h2>
+        @if (!string.IsNullOrWhiteSpace(Message))
+        {
+            <p id="@(id)-message">@Message</p>
+        }
+        <div class="confirm-dialog-actions">
+            <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="CancelAsync">Cancel</button>
+            <button class="workspace-btn workspace-btn-danger" type="button" disabled="@Busy" @onclick="OnConfirm">@ConfirmLabel</button>
+        </div>
+    </div>
+</dialog>
+
+<script type="module" src="@Assets["Components/ConfirmDialog.razor.js"]"></script>
+
+@code {
+    private readonly string id = $"confirm-{Guid.NewGuid():N}";
+    private bool lastOpen;
+
+    [Parameter] public bool IsOpen { get; set; }
+
+    [Parameter] public string Title { get; set; } = "Are you sure?";
+
+    [Parameter] public string Message { get; set; } = "";
+
+    [Parameter] public string ConfirmLabel { get; set; } = "Delete";
+
+    [Parameter] public bool Busy { get; set; }
+
+    [Parameter] public EventCallback OnConfirm { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (IsOpen == lastOpen) return;
+        lastOpen = IsOpen;
+        if (IsOpen)
+            await InteropAsync("hotjobConfirmDialog.open", id);
+        else
+            await InteropAsync("hotjobConfirmDialog.close", id);
+    }
+
+    private async Task CancelAsync() => await InteropAsync("hotjobConfirmDialog.close", id);
+
+    private async Task InteropAsync(string function, params object?[] args)
+    {
+        // Static renderers (and tests) may not provide a JS runtime; the dialog
+        // then stays inert instead of failing to construct.
+        var js = Services.GetService<IJSRuntime>();
+        if (js is null) return;
+        try
+        {
+            await js.InvokeVoidAsync(function, args);
+        }
+        catch (JSDisconnectedException) { }
+        catch (ObjectDisposedException) { }
+        catch (InvalidOperationException) { }
+    }
+
+    private async Task OnDialogClosed()
+    {
+        if (IsOpen)
+            await OnCancel.InvokeAsync();
+    }
+}
