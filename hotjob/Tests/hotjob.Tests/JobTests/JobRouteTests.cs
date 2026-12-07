@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace hotjob.Tests.JobTests;
 
 /// <summary>The job board's canonical route is /jobs; the legacy /it-jobs URL redirects to it.</summary>
@@ -42,6 +44,22 @@ public sealed class JobRouteTests
         Assert.Contains("ToggleCategory", jobs);
         Assert.Contains("@onclick=\"AddSkill\"", jobs);
     }
+
+    [Fact]
+    public void JobsPage_RouteLoadsUseCircuitDbGate()
+    {
+        var jobs = File.ReadAllText(Path.Combine(
+            Path.GetDirectoryName(SourceFile())!, "..", "..", "..", "..",
+            "hotjob", "Components", "Pages", "Jobs.razor"));
+        var start = jobs.IndexOf("protected override async Task OnParametersSetAsync()", StringComparison.Ordinal);
+        var end = jobs.IndexOf("private async Task LoadMatchScoresAsync()", start, StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var body = jobs[start..end];
+        Assert.DoesNotContain("await JobService.", body);
+        Assert.Contains("CircuitDbGate.RunAsync", body);
+    }
+
+    private static string SourceFile([CallerFilePath] string path = "") => path;
 
     private static string ReadSource(string relativePath) =>
         File.ReadAllText(Path.Combine(RepoRoot(), relativePath));

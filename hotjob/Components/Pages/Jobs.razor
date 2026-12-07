@@ -283,7 +283,7 @@
         var hasJobType = !string.IsNullOrWhiteSpace(JobTypeFilter) && Enum.IsDefined(typeof(JobType), parsedJobType)
             && string.Equals(JobTypeFilter, parsedJobType.ToString(), StringComparison.OrdinalIgnoreCase);
 
-        var result = await JobService.BrowsePublishedAsync(
+        var result = await CircuitDbGate.RunAsync(() => JobService.BrowsePublishedAsync(
             NullIfWhiteSpace(Keyword),
             NullIfWhiteSpace(City),
             NullIfWhiteSpace(Skill),
@@ -293,7 +293,7 @@
             SalaryMin,
             SalaryMax,
             Page <= 0 ? 1 : Page,
-            PageSize);
+            PageSize));
 
         if (result.Success && result.Data is not null)
         {
@@ -305,7 +305,7 @@
             loadError = result.Errors.FirstOrDefault() ?? "We could not load jobs right now.";
         }
 
-        var categoryResult = await JobService.GetCategoriesAsync();
+        var categoryResult = await CircuitDbGate.RunAsync(() => JobService.GetCategoriesAsync());
         if (categoryResult.Success && categoryResult.Data is not null)
         {
             categories = categoryResult.Data;
