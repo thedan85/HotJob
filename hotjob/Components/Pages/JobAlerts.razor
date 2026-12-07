@@ -76,13 +76,22 @@
                     {
                         <div class="workspace-alert" role="alert">@settingsError</div>
                     }
-                    <label class="workspace-field">
-                        <span>
-                            <input type="checkbox" checked="@(jobAlertsEnabled == true)" disabled="@(isSavingAlerts || jobAlertsEnabled is null)" @onchange="ToggleJobAlertsAsync" />
-                            Receive job alerts@if (isSavingAlerts) { <span> (saving...)</span> }
-                            @if (jobAlertsEnabled is null) { <span> (setting unavailable)</span> }
-                        </span>
-                    </label>
+                    <div class="ja-settings" role="group" aria-label="Receive job alerts">
+                        <label class="ja-toggle">
+                            <input type="checkbox" checked="@(jobAlertsEnabled == true)"
+                                   disabled="@(isSavingAlerts || jobAlertsEnabled is null)"
+                                   @onchange="ToggleJobAlertsAsync" />
+                            <span>Receive job alerts</span>
+                        </label>
+                        @if (isSavingAlerts)
+                        {
+                            <span class="ja-toggle-status" role="status" aria-live="polite">Saving…</span>
+                        }
+                        @if (jobAlertsEnabled is null)
+                        {
+                            <span class="ja-toggle-status" role="status">Setting unavailable</span>
+                        }
+                    </div>
                 </section>
 
                 <section class="workspace-card ja-card" aria-label="Your job alerts">

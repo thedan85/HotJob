@@ -7,6 +7,45 @@
 
 .ja-card { min-width: 0; }
 
+/* Enable/disable toggle: keep it compact; .workspace-field's full-width input
+   rule must not size a checkbox. */
+.ja-settings {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    margin-top: 4px;
+}
+
+.ja-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--hj-ink-soft);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.5;
+    letter-spacing: 0;
+    text-transform: none;
+    cursor: pointer;
+}
+
+.ja-toggle input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--hj-primary);
+    cursor: inherit;
+}
+
+.ja-toggle-status {
+    color: var(--hj-muted);
+    font-size: 12px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+}
+
 .ja-list {
     display: grid;
     gap: 10px;

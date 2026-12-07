@@ -6,6 +6,7 @@ using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.JobAlerts;
 using hotjob.Services.Notifications;
 using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Account.EmailVerification;
@@ -18,6 +19,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Microsoft.JSInterop;
 
 namespace hotjob.Tests.Support;
@@ -34,6 +36,7 @@ internal sealed class AuthUiOptions
     public INotificationBroadcaster? NotificationBroadcaster { get; set; }
     public INotificationInboxService? Inbox { get; set; }
     public IAdminBroadcastService? AdminBroadcastService { get; set; }
+    public IJobAlertService? JobAlertService { get; set; }
 }
 
 /// <summary>
@@ -123,6 +126,9 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         if (options.AdminBroadcastService is not null)
             collection.AddSingleton(options.AdminBroadcastService);
         collection.AddSingleton(TimeProvider.System);
+        collection.AddSingleton(options.JobAlertService ?? new StubJobAlertService());
+        collection.AddSingleton<IOptions<JobAlertsOptions>>(
+            Options.Create(new JobAlertsOptions()));
         collection.AddSingleton<hotjob.Services.Account.IAccountService>(fixture.Service);
         collection.AddSingleton<hotjob.Services.Billing.ICandidatePremiumService>(
             new hotjob.Services.Billing.CandidatePremiumService(fixture.Db, TimeProvider.System));
