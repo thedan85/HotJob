@@ -2313,7 +2313,7 @@ h2 {
     font-weight: 600;
 }
 
-.benefit-item span {
+.benefit-item div span {
     display: block;
     margin-top: 3px;
     color: rgba(247, 246, 242, .62);
