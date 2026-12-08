@@ -106,6 +106,26 @@
     color: rgba(255, 255, 255, .9);
 }
 
+.nav-admin-console {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid rgba(187, 225, 250, .6);
+    border-radius: var(--hj-radius-pill);
+    color: rgba(255, 255, 255, .95);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    transition: background var(--hj-transition), color var(--hj-transition);
+}
+
+.nav-admin-console:hover {
+    background: rgba(255, 255, 255, .12);
+    color: #FFFFFF;
+}
+
 .nav-sign-in:hover {
     border-color: rgba(187, 225, 250, .6);
     background: rgba(255, 255, 255, .1);
@@ -275,7 +295,8 @@
     .nav-user { max-width: 150px; }
 
     .nav-sign-in,
-    .nav-get-started { min-height: 38px; padding: 0 12px; font-size: 12px; }
+    .nav-get-started,
+    .nav-admin-console { min-height: 38px; padding: 0 12px; font-size: 12px; }
 
     .nav-scrollable {
         display: none;

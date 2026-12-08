@@ -316,7 +316,23 @@ public sealed class AuthNavigationUiTests
         Assert.DoesNotContain("href=\"admin/accounts\"", html);
         Assert.DoesNotContain("href=\"admin/jobs\"", html);
         Assert.DoesNotContain("nav-link-employer", html);
-        Assert.DoesNotContain(">Admin<", html);
+    }
+
+    [Fact]
+    public async Task AdminRole_NavAccountHasAdminButtonLinkingToDashboard()
+    {
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Admin"],
+            Uri = "http://localhost/admin"
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(NavMenu));
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("class=\"nav-admin-console\" href=\"/admin\"", html);
+        Assert.Contains(">Admin</a>", html);
     }
 
     [Fact]

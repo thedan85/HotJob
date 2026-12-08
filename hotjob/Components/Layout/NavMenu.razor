@@ -87,6 +87,10 @@
         <div class="nav-actions">
             <AuthorizeView>
                 <Authorized Context="authState">
+                    @if (authState.User.IsInRole("Admin"))
+                    {
+                        <a class="nav-admin-console" href="/admin">Admin</a>
+                    }
                     <a class="nav-user" href="@(authState.User.IsInRole("Employer") ? "/employer/company" : authState.User.IsInRole("Admin") ? "/account/security" : "/profile")"
                        title="@(authState.User.IsInRole("Employer") ? "View your company" : authState.User.IsInRole("Admin") ? "Account security" : "View your profile")">
                         <span class="nav-avatar" aria-hidden="true">
