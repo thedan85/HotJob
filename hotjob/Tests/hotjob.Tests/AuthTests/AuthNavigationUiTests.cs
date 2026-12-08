@@ -319,6 +319,22 @@ public sealed class AuthNavigationUiTests
         Assert.DoesNotContain(">Admin<", html);
     }
 
+    [Fact]
+    public async Task AdminRole_DoesNotSeeBecomeEmployerLink()
+    {
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Admin"],
+            Uri = "http://localhost/admin"
+        });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(NavMenu));
+
+        var html = await ui.HtmlAsync();
+        Assert.DoesNotContain("href=\"become-employer\"", html);
+        Assert.DoesNotContain("Become an employer", html);
+    }
+
     private static string ReadSource(string relativePath)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

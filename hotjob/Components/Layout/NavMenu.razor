@@ -37,12 +37,9 @@
                 </Authorized>
             </AuthorizeView>
 
-            <AuthorizeView>
-                <Authorized Context="navAuth">
-                    @if (!navAuth.User.IsInRole("Employer"))
-                    {
-                        <NavLink class="nav-link" href="become-employer">Become an employer</NavLink>
-                    }
+            <AuthorizeView Roles="Candidate">
+                <Authorized>
+                    <NavLink class="nav-link" href="become-employer">Become an employer</NavLink>
                 </Authorized>
             </AuthorizeView>
 
