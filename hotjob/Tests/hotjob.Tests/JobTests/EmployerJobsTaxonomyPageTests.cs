@@ -169,6 +169,40 @@ public sealed class EmployerJobsTaxonomyPageTests
     }
 
     [Fact]
+    public async Task PendingCompany_ShowsApprovalExplanationInsteadOfGenericError()
+    {
+        var stub = new StubJobService { ListError = ServiceErrorType.Unauthorized };
+        await using var ui = await EmployerJobsPage.CreateAsync(stub, new StubResumeService());
+        await ui.SettleAsync();
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("awaiting admin approval", html);
+        Assert.DoesNotContain("Posting is unavailable until the employer workspace loads.", html);
+    }
+
+    [Fact]
+    public async Task EditInReviewJob_SubmitsAsPublishedInsteadOfRejectedStatus()
+    {
+        var existing = new JobDetailResponse(
+            77, 1, "In review", "Old description.", 1000, 2000, 3, JobType.FullTime, null,
+            JobStatus.PendingApproval, "Acme", [], [], 0, DateTime.UtcNow, null, null, null, null, null);
+        await using var ui = await EmployerJobsPage.CreateAsync(
+            new StubJobService(existing), new StubResumeService());
+        await ui.SettleAsync();
+
+        await ui.InvokeAsync("OpenEditFormAsync", 77);
+
+        Assert.Equal(JobStatus.Published, ui.JobForm().Status);
+        Assert.Contains("admin review again", await ui.HtmlAsync());
+
+        await ui.InvokeAsync("SaveAsync");
+
+        Assert.Equal(1, ui.JobService.UpdateCalls);
+        Assert.Equal(JobStatus.Published, ui.JobService.UpdatedStatus);
+    }
+
+    [Fact]
     public async Task Save_RejectsEmptySkillRowAndOutOfRangeValues()
     {
         await using var ui = await EmployerJobsPage.CreateAsync(new StubJobService(), new StubResumeService());
@@ -204,6 +238,8 @@ public sealed class EmployerJobsTaxonomyPageTests
 
     private sealed class StubJobService(JobDetailResponse? existing = null) : IJobService
     {
+        public ServiceErrorType? ListError { get; set; }
+        public JobStatus? UpdatedStatus { get; private set; }
         public int CategoriesCalls { get; private set; }
         public int CreateCalls { get; private set; }
         public int UpdateCalls { get; private set; }
@@ -255,6 +291,7 @@ public sealed class EmployerJobsTaxonomyPageTests
         {
             UpdateCalls++;
             UpdatedId = id;
+            UpdatedStatus = request.Status;
             UpdatedCategoryIds = request.CategoryIds.ToList();
             UpdatedSkills = request.Skills.Select(Clone).ToList();
             return Task.FromResult(ServiceResult<JobDetailResponse>.Ok(Detail(id, request)));
@@ -269,8 +306,10 @@ public sealed class EmployerJobsTaxonomyPageTests
         public Task<ServiceResult<PagedResponse<JobListItemResponse>>> ListAsync(
             string userId, JobStatus? status, string? search, int page, int pageSize,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult(ServiceResult<PagedResponse<JobListItemResponse>>.Ok(
-                new PagedResponse<JobListItemResponse> { Items = [], TotalCount = 0, Page = page, PageSize = pageSize }));
+            Task.FromResult(ListError is { } error
+                ? ServiceResult<PagedResponse<JobListItemResponse>>.Fail(error, "Employer membership is not active or the company is not approved.")
+                : ServiceResult<PagedResponse<JobListItemResponse>>.Ok(
+                    new PagedResponse<JobListItemResponse> { Items = [], TotalCount = 0, Page = page, PageSize = pageSize }));
 
         public Task<ServiceResult<IReadOnlyDictionary<JobStatus, int>>> GetStatusCountsAsync(
             string userId, CancellationToken cancellationToken = default) =>

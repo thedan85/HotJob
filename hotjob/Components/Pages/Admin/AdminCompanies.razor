@@ -201,6 +201,7 @@
 
     private async Task LoadAsync(int? requestedPage = null)
     {
+        isLoading = true;
         page = requestedPage ?? page;
         try
         {

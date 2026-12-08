@@ -32,7 +32,7 @@
                     <p class="workspace-lede">Create roles, publish them, and keep every applicant moving. Drafts delete permanently; closing a published role rejects open applications and records it on each one.</p>
                 </div>
                 <div class="workspace-actions">
-                    <button class="workspace-btn workspace-btn-primary" type="button" disabled="@(isLoading || loadError is not null)" title="@(loadError is not null ? "Posting is unavailable until the employer workspace loads." : null)" @onclick="OpenCreateForm">
+                    <button class="workspace-btn workspace-btn-primary" type="button" disabled="@(isLoading || loadError is not null)" title="@(approvalPending ? "Your company must be approved before posting." : loadError is not null ? "Posting is unavailable until the employer workspace loads." : null)" @onclick="OpenCreateForm">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
                         Post a job
                     </button>
@@ -76,9 +76,20 @@
                     <p class="visually-hidden" role="status">Loading your job postings…</p>
                 </section>
             }
+            else if (approvalPending)
+            {
+                <section class="workspace-card" role="status" aria-label="Company approval pending">
+                    <h2>Your company is awaiting admin approval</h2>
+                    <p class="workspace-sub">You can finish your company profile now. Posting jobs opens as soon as an administrator approves the company; there is nothing else you need to do here.</p>
+                    <a class="workspace-btn workspace-btn-secondary workspace-btn-small" href="/employer/company">Review company profile</a>
+                </section>
+            }
             else if (!string.IsNullOrWhiteSpace(loadError))
             {
-                <div class="workspace-alert" role="alert">@loadError</div>
+                <div class="workspace-alert" role="alert">
+                    @loadError
+                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="LoadAsync">Try again</button>
+                </div>
             }
             else
             {
@@ -223,6 +234,10 @@
                                         <option value="@JobStatus.Draft">Draft</option>
                                         <option value="@JobStatus.Published">Published (submit for approval if needed)</option>
                                     </InputSelect>
+                                    @if (editingId is not null)
+                                    {
+                                        <span class="workspace-hint">Saving an in-review posting will send it for admin review again.</span>
+                                    }
                                 </label>
                             </fieldset>
                             <fieldset class="workspace-fieldset ej-taxonomy">
@@ -532,6 +547,7 @@
 @code {
     private bool isLoading = true;
     private bool hasLoadedOnce;
+    private bool approvalPending;
     private bool isSaving;
     private string? loadError;
     private string? actionMessage;
@@ -615,12 +631,14 @@
         isLoading = true;
         hasLoadedOnce = true;
         loadError = null;
+        approvalPending = false;
         try
         {
             var userId = await GetUserIdAsync();
             var main = await CircuitDbGate.RunAsync(() => JobService.ListAsync(userId, statusFilter, search, page, PageSize));
             if (!main.Success || main.Data is null)
             {
+                approvalPending = main.ErrorType == ServiceErrorType.Unauthorized;
                 loadError = main.Errors.FirstOrDefault() ?? "We could not load your job postings.";
                 return;
             }
@@ -917,7 +935,9 @@
             ExperienceRequired = d.ExperienceRequired,
             JobType = d.JobType,
             ExpiryDate = d.ExpiryDate,
-            Status = d.Status,
+            // Only Draft/Published are writable; re-saving an approved or in-review
+            // posting submits it for admin review again instead of failing validation.
+            Status = d.Status == JobStatus.Draft ? JobStatus.Draft : JobStatus.Published,
             CategoryIds = d.Categories.Select(c => c.Id).ToList(),
             Skills = d.Skills.Select(s => new JobSkillInput
             {
@@ -968,47 +988,50 @@
         taxonomyError = null;
         if (!TryValidateTaxonomy(out var error))
         {
-            // Shown both in the page alert and next to the taxonomy controls, where
-            // the person fixing it is actually looking.
             actionError = error;
             taxonomyError = error;
             return;
         }
         jobForm.CategoryIds = jobForm.CategoryIds.Distinct().ToList();
         isSaving = true;
-        var userId = await GetUserIdAsync();
-        if (editingId is null)
+        try
         {
-            var created = await CircuitDbGate.RunAsync(() => JobService.CreateAsync(userId, jobForm));
-            actionMessage = created.Success ? $"Job \"{created.Data!.Title}\" posted as {created.Data.Status}." : null;
-            actionError = created.Success ? null : created.Errors.FirstOrDefault() ?? "Could not post this job.";
-            if (created.Success)
+            var userId = await GetUserIdAsync();
+            if (editingId is null)
             {
-                showForm = false;
-                // A newly created Draft is hidden whenever a Status/Search filter is
-                // active, so the reload below would look like the post "didn't work"
-                // until a manual refresh. Drop the filter/paging so the new posting is
-                // visible immediately (newest first, page 1).
-                search = null;
-                statusFilter = null;
-                page = 1;
+                var created = await CircuitDbGate.RunAsync(() => JobService.CreateAsync(userId, jobForm));
+                actionMessage = created.Success ? $"Job \"{created.Data!.Title}\" posted as {created.Data.Status}." : null;
+                actionError = created.Success ? null : created.Errors.FirstOrDefault() ?? "Could not post this job.";
+                if (created.Success)
+                {
+                    showForm = false;
+                    search = null;
+                    statusFilter = null;
+                    page = 1;
+                }
+            }
+            else
+            {
+                var updated = await CircuitDbGate.RunAsync(() => JobService.UpdateAsync(userId, editingId.Value, (UpdateJobRequest)jobForm));
+                actionMessage = !updated.Success
+                    ? null
+                    : updated.Data!.Status == JobStatus.PendingApproval
+                        ? $"Job \"{updated.Data.Title}\" updated and sent for admin review. It stays hidden from candidates until it is approved."
+                        : $"Job \"{updated.Data.Title}\" updated.";
+                actionError = updated.Success ? null : updated.Errors.FirstOrDefault() ?? "Could not update this job.";
+                if (updated.Success) showForm = false;
             }
         }
-        else
+        catch (Exception exception)
         {
-            var updated = await CircuitDbGate.RunAsync(() => JobService.UpdateAsync(userId, editingId.Value, (UpdateJobRequest)jobForm));
-            actionMessage = !updated.Success
-                ? null
-                : updated.Data!.Status == JobStatus.PendingApproval
-                    ? $"Job \"{updated.Data.Title}\" updated and sent for admin review. It stays hidden from candidates until it is approved."
-                    : $"Job \"{updated.Data.Title}\" updated.";
-            actionError = updated.Success ? null : updated.Errors.FirstOrDefault() ?? "Could not update this job.";
-            if (updated.Success) showForm = false;
+            actionError = exception.Message;
         }
-        isSaving = false;
-        await LoadAsync();
+        finally
+        {
+            isSaving = false;
+            await LoadAsync();
+        }
     }
-
     private async Task ViewDetailAsync(int id)
     {
         actionError = null;

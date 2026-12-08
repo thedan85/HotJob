@@ -45,6 +45,11 @@
                             @if (draft.Audience == "Company")
                             {
                                 <label class="workspace-field">
+                                    <span>Find a company</span>
+                                    <input type="search" @bind="companySearch" @bind:after="RefreshCompanyOptionsAsync"
+                                           placeholder="Company name" disabled="@ChoicesLocked" />
+                                </label>
+                                <label class="workspace-field">
                                     <span>Company <span aria-hidden="true">*</span></span>
                                     <InputSelect id="ab-company" @bind-Value="draft.CompanyId" @bind-Value:after="RefreshRecipientCountAsync" disabled="@ChoicesLocked">
                                         <option value="">Choose a company…</option>
@@ -166,6 +171,7 @@
     private int sending;
     private IReadOnlyList<CompanyListItemDto> companies = [];
     private bool companiesLoaded;
+    private string? companySearch;
     private int? recipientCount;
 
     private bool Busy => Volatile.Read(ref sending) == 1;
@@ -253,13 +259,20 @@
     {
         if (draft.Audience == "Company" && !companiesLoaded)
         {
-            var result = await Gate.RunAsync(() =>
-                CompanyAdminService.ListAsync(1, 100, null, CompanyStatus.Approved));
-            if (result.Success && result.Data is not null)
-                companies = result.Data.Items;
-            companiesLoaded = true;
+            await RefreshCompanyOptionsAsync();
         }
 
+        await RefreshRecipientCountAsync();
+    }
+
+    private async Task RefreshCompanyOptionsAsync()
+    {
+        var result = await Gate.RunAsync(() =>
+            CompanyAdminService.ListAsync(1, 100, companySearch, CompanyStatus.Approved));
+        companies = result.Success && result.Data is not null ? result.Data.Items : [];
+        companiesLoaded = true;
+        if (draft.CompanyId is not null && companies.All(company => company.Id != draft.CompanyId))
+            draft.CompanyId = null;
         await RefreshRecipientCountAsync();
     }
 

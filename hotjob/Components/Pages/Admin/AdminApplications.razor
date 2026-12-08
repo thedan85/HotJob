@@ -66,7 +66,7 @@
                     }
                     else
                     {
-                        <div style="overflow-x:auto">
+                        <div class="admin-table-region" role="region" aria-label="Application records" tabindex="0">
                             <table class="admin-table">
                                 <thead>
                                     <tr><th>#</th><th>Applied</th><th>Candidate</th><th>Job</th><th>Company</th><th>Status</th></tr>
@@ -131,6 +131,7 @@
 
     private async Task LoadAsync(int page)
     {
+        isLoading = true;
         try
         {
             var result = await ApplicationService.ListAsync(new AdminApplicationQuery

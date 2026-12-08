@@ -71,6 +71,12 @@
     color: var(--hj-success);
 }
 
+.login-card .verification-alert--info {
+    border-color: var(--hj-border);
+    background: var(--hj-surface-muted);
+    color: var(--hj-ink-soft);
+}
+
 .login-card .verification-alert--warning {
     border-color: #e3c58a;
     background: #fff6e5;

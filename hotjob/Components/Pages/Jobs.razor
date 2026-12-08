@@ -104,7 +104,10 @@
     }
     else if (!string.IsNullOrWhiteSpace(loadError))
     {
-        <p class="jobs-status jobs-error" role="alert">@loadError</p>
+        <div class="jobs-status jobs-error" role="alert">
+            @loadError
+            <button class="jobs-clear" type="button" @onclick="LoadAsync">Try again</button>
+        </div>
     }
     else if (paged is null || paged.Items.Count == 0)
     {
@@ -269,6 +272,11 @@
             // JS interop unavailable during prerender — guests keep seeing the login prompt.
         }
 
+    }
+
+    private async Task LoadAsync()
+    {
+        await OnParametersSetAsync();
     }
 
     protected override async Task OnParametersSetAsync()

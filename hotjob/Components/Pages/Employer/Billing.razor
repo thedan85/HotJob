@@ -37,7 +37,10 @@
                 }
                 else if (!string.IsNullOrWhiteSpace(loadError))
                 {
-                    <div class="workspace-alert" role="alert">@loadError</div>
+                    <div class="workspace-alert" role="alert">
+                    @loadError
+                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="LoadAsync">Try again</button>
+                </div>
                 }
                 else if (entitlement is not null)
                 {

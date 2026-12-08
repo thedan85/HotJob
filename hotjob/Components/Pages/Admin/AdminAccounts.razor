@@ -117,7 +117,7 @@
                                                 else
                                                 {
                                                     <button class="workspace-btn workspace-btn-small @(user.IsActive ? "workspace-btn-danger" : "workspace-btn-secondary")" type="button"
-                                                            disabled="@busy" @onclick="() => SetUserActiveAsync(user.UserId, !user.IsActive)">
+                                                            disabled="@busy" @onclick="() => RequestToggle(user.UserId, user.Email!, !user.IsActive)">
                                                         @(user.IsActive ? "Disable" : "Enable")
                                                     </button>
                                                 }
@@ -144,6 +144,11 @@
                     }
                 </section>
             }
+            <ConfirmDialog IsOpen="pendingDisableUserId is not null"
+                           Title="@(pendingDisableActive ? "Disable this account?" : "Reactivate this account?" )"
+                           Message="@(pendingDisableActive ? "The user loses access immediately and all active sessions end. You can reactivate the account later." : "The user can sign in again with their existing credentials.")"
+                           ConfirmLabel="@(pendingDisableActive ? "Disable" : "Reactivate")" Busy="busy"
+                           OnConfirm="ConfirmToggleAsync" OnCancel="CancelToggle" />
         </div>
     </Authorized>
     <NotAuthorized>
@@ -180,6 +185,32 @@
 
     private PagedResponse<AdminUserListItemDto>? paged;
     private bool isLoading = true;
+    private string? pendingDisableUserId;
+    private string? pendingDisableEmail;
+    private bool pendingDisableActive;
+
+    private void RequestToggle(string userId, string email, bool active)
+    {
+        if (busy) return;
+        pendingDisableUserId = userId;
+        pendingDisableEmail = email;
+        pendingDisableActive = active;
+    }
+
+    private async Task ConfirmToggleAsync()
+    {
+        if (pendingDisableUserId is not { } userId) return;
+        var active = pendingDisableActive;
+        pendingDisableUserId = null;
+        pendingDisableEmail = null;
+        await SetUserActiveAsync(userId, active);
+    }
+
+    private void CancelToggle()
+    {
+        pendingDisableUserId = null;
+        pendingDisableEmail = null;
+    }
     private bool busy;
     private string? errorMessage;
     private string? actionError;
@@ -218,6 +249,7 @@
 
     private async Task LoadAsync()
     {
+        isLoading = true;
         errorMessage = null;
         try
         {

@@ -76,7 +76,8 @@ public sealed class LoginVerificationUiTests
         var html = await ui.HtmlAsync();
         Assert.Contains("If an unconfirmed account matches that email", html);
         Assert.Contains("Links expire in 1 hour", html);
-        Assert.Contains("verification-alert--success", html);
+        // Resend reports a queued request, not a delivered email: neutral feedback.
+        Assert.Contains("verification-alert--info", html);
         await ui.InvokeAsync(page, "DismissVerification");
         html = await ui.HtmlAsync();
         Assert.DoesNotContain("id=\"verification-email\"", html);

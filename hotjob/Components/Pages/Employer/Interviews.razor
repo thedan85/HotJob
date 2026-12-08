@@ -53,7 +53,10 @@
             }
             else if (!string.IsNullOrWhiteSpace(loadError))
             {
-                <div class="workspace-alert" role="alert">@loadError</div>
+                <div class="workspace-alert" role="alert">
+                    @loadError
+                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="LoadAsync">Try again</button>
+                </div>
             }
             else
             {
@@ -445,45 +448,52 @@
                                             <p class="workspace-sub">No interviews scheduled yet.</p>
                                         }
 
-                                        <details class="workspace-details ei-schedule">
-                                            <summary>Schedule an interview</summary>
-                                            <div class="workspace-details-body">
-                                                <EditForm Model="interviewForm" OnValidSubmit="ScheduleAsync">
-                                                    <DataAnnotationsValidator />
-                                                    <div class="workspace-form-grid">
-                                                        <label class="workspace-field workspace-wide">
-                                                            <span>Round</span>
-                                                            <InputNumber @bind-Value="interviewForm.Round" min="1" max="100" />
-                                                        </label>
-                                                        <label class="workspace-field workspace-wide">
-                                                            <span>Date &amp; time (Vietnam time, UTC+7, future)</span>
-                                                            <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="interviewForm.InterviewDate" />
-                                                        </label>
-                                                        <label class="workspace-field workspace-wide">
-                                                            <span>Type</span>
-                                                            <InputSelect @bind-Value="interviewForm.InterviewType">
-                                                                <option value="">—</option>
-                                                                @foreach (var t in Enum.GetValues<InterviewType>())
-                                                                {
-                                                                    <option value="@t">@t</option>
-                                                                }
-                                                            </InputSelect>
-                                                        </label>
-                                                        <label class="workspace-field workspace-wide">
-                                                            <span>Location or link</span>
-                                                            <InputText @bind-Value="interviewForm.LocationOrLink" placeholder="Room, address, or meeting URL" />
-                                                        </label>
-                                                        <label class="workspace-field workspace-wide">
-                                                            <span>Notes</span>
-                                                            <InputTextArea @bind-Value="interviewForm.Notes" rows="2" />
-                                                        </label>
-                                                    </div>
-                                                    <div class="workspace-form-actions">
-                                                        <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isActing">Schedule interview</button>
-                                                    </div>
-                                                </EditForm>
-                                            </div>
-                                        </details>
+                                        @if (selected is not null && AllowedStatuses(selected.CurrentStatus).Length > 0)
+                                        {
+                                            <details class="workspace-details ei-schedule">
+                                                <summary>Schedule an interview</summary>
+                                                <div class="workspace-details-body">
+                                                    <EditForm Model="interviewForm" OnValidSubmit="ScheduleAsync">
+                                                        <DataAnnotationsValidator />
+                                                        <div class="workspace-form-grid">
+                                                            <label class="workspace-field workspace-wide">
+                                                                <span>Round</span>
+                                                                <InputNumber @bind-Value="interviewForm.Round" min="1" max="100" />
+                                                            </label>
+                                                            <label class="workspace-field workspace-wide">
+                                                                <span>Date &amp; time (Vietnam time, UTC+7, future)</span>
+                                                                <InputDate Type="InputDateType.DateTimeLocal" @bind-Value="interviewForm.InterviewDate" />
+                                                            </label>
+                                                            <label class="workspace-field workspace-wide">
+                                                                <span>Type</span>
+                                                                <InputSelect @bind-Value="interviewForm.InterviewType">
+                                                                    <option value="">—</option>
+                                                                    @foreach (var t in Enum.GetValues<InterviewType>())
+                                                                    {
+                                                                        <option value="@t">@t</option>
+                                                                    }
+                                                                </InputSelect>
+                                                            </label>
+                                                            <label class="workspace-field workspace-wide">
+                                                                <span>Location or link</span>
+                                                                <InputText @bind-Value="interviewForm.LocationOrLink" placeholder="Room, address, or meeting URL" />
+                                                            </label>
+                                                            <label class="workspace-field workspace-wide">
+                                                                <span>Notes</span>
+                                                                <InputTextArea @bind-Value="interviewForm.Notes" rows="2" />
+                                                            </label>
+                                                        </div>
+                                                        <div class="workspace-form-actions">
+                                                            <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isActing">Schedule interview</button>
+                                                        </div>
+                                                    </EditForm>
+                                                </div>
+                                                </details>
+                                        }
+                                        else
+                                        {
+                                            <p class="workspace-hint">This application is terminal; interviews cannot be scheduled.</p>
+                                        }
                                     </section>
 
                                     <details class="workspace-card ei-message">
@@ -675,20 +685,30 @@
         if (selected is null) return;
         actionMessage = actionError = null;
         isActing = true;
-        var userId = await GetUserIdAsync();
+        try
+        {
+            var userId = await GetUserIdAsync();
             var result = await CircuitDbGate.RunAsync(() => ApplicantService.UpdateStatusAsync(userId, selected.ApplicationId, statusForm));
-        isActing = false;
-        if (result.Success && result.Data is not null)
-        {
-            selected = result.Data;
-            statusForm.Status = NextStatusFor(selected.CurrentStatus);
-            statusForm.Notes = null;
-            actionMessage = $"Status updated to {selected.CurrentStatus}; candidate notified.";
-            await LoadAsync();
+            if (result.Success && result.Data is not null)
+            {
+                selected = result.Data;
+                statusForm.Status = NextStatusFor(selected.CurrentStatus);
+                statusForm.Notes = null;
+                actionMessage = $"Status updated to {selected.CurrentStatus}; candidate notified.";
+                await LoadAsync();
+            }
+            else
+            {
+                actionError = result.Errors.FirstOrDefault() ?? "Illegal transition — move one step forward or Reject from an open state.";
+            }
         }
-        else
+        catch (Exception exception)
         {
-            actionError = result.Errors.FirstOrDefault() ?? "Illegal transition — move one step forward or Reject from an open state.";
+            actionError = exception.Message;
+        }
+        finally
+        {
+            isActing = false;
         }
     }
 
@@ -697,27 +717,37 @@
         if (selected is null) return;
         actionMessage = actionError = null;
         isActing = true;
-        var userId = await GetUserIdAsync();
-        // The picker holds a Vietnam wall-clock reading; the service/API stay UTC.
-        var request = new CreateInterviewRequest
+        try
         {
-            Round = interviewForm.Round,
-            InterviewDate = VietnamTime.FromVietnam(interviewForm.InterviewDate),
-            LocationOrLink = interviewForm.LocationOrLink,
-            InterviewType = interviewForm.InterviewType,
-            Notes = interviewForm.Notes
-        };
+            var userId = await GetUserIdAsync();
+            // The picker holds a Vietnam wall-clock reading; the service/API stay UTC.
+            var request = new CreateInterviewRequest
+            {
+                Round = interviewForm.Round,
+                InterviewDate = VietnamTime.FromVietnam(interviewForm.InterviewDate),
+                LocationOrLink = interviewForm.LocationOrLink,
+                InterviewType = interviewForm.InterviewType,
+                Notes = interviewForm.Notes
+            };
             var result = await CircuitDbGate.RunAsync(() => InterviewService.CreateAsync(userId, selected.ApplicationId, request));
-        isActing = false;
-        if (result.Success && result.Data is not null)
-        {
-            interviews.Add(result.Data);
-            actionMessage = "Interview scheduled and candidate notified. Shortlisted applications auto-advance to Interviewing — reloading detail.";
-            await SelectAsync(selected.ApplicationId);
+            if (result.Success && result.Data is not null)
+            {
+                interviews.Add(result.Data);
+                actionMessage = "Interview scheduled and candidate notified. Shortlisted applications auto-advance to Interviewing — reloading detail.";
+                await SelectAsync(selected.ApplicationId);
+            }
+            else
+            {
+                actionError = result.Errors.FirstOrDefault() ?? "Could not schedule — date must be future and application non-terminal.";
+            }
         }
-        else
+        catch (Exception exception)
         {
-            actionError = result.Errors.FirstOrDefault() ?? "Could not schedule — date must be future and application non-terminal.";
+            actionError = exception.Message;
+        }
+        finally
+        {
+            isActing = false;
         }
     }
 
@@ -780,32 +810,41 @@
         if (editingInterviewId is not { } interviewId) return;
         actionMessage = actionError = null;
         isActing = true;
-        var userId = await GetUserIdAsync();
-        // The picker holds a Vietnam wall-clock reading; the service/API stay UTC.
-        var request = new UpdateInterviewRequest
+        try
         {
-            Round = editInterviewForm.Round,
-            InterviewDate = editInterviewForm.InterviewDate is { } wallTime
-                ? VietnamTime.FromVietnam(wallTime)
-                : null,
-            LocationOrLink = editInterviewForm.LocationOrLink,
-            InterviewType = editInterviewForm.InterviewType,
-            Notes = editInterviewForm.Notes,
-            Status = editInterviewForm.Status
-        };
-        var result = await CircuitDbGate.RunAsync(
-            () => InterviewService.UpdateAsync(userId, interviewId, request));
-        isActing = false;
-        if (result.Success && result.Data is not null)
-        {
-            var index = interviews.FindIndex(i => i.Id == interviewId);
-            if (index >= 0) interviews[index] = result.Data;
-            StopEditInterview();
-            actionMessage = "Interview updated.";
+            var userId = await GetUserIdAsync();
+            var request = new UpdateInterviewRequest
+            {
+                Round = editInterviewForm.Round,
+                InterviewDate = editInterviewForm.InterviewDate is { } wallTime
+                    ? VietnamTime.FromVietnam(wallTime)
+                    : null,
+                LocationOrLink = editInterviewForm.LocationOrLink,
+                InterviewType = editInterviewForm.InterviewType,
+                Notes = editInterviewForm.Notes,
+                Status = editInterviewForm.Status
+            };
+            var result = await CircuitDbGate.RunAsync(
+                () => InterviewService.UpdateAsync(userId, interviewId, request));
+            if (result.Success && result.Data is not null)
+            {
+                var index = interviews.FindIndex(i => i.Id == interviewId);
+                if (index >= 0) interviews[index] = result.Data;
+                StopEditInterview();
+                actionMessage = "Interview updated.";
+            }
+            else
+            {
+                actionError = result.Errors.FirstOrDefault() ?? "Could not update this interview.";
+            }
         }
-        else
+        catch (Exception exception)
         {
-            actionError = result.Errors.FirstOrDefault() ?? "Could not update this interview.";
+            actionError = exception.Message;
+        }
+        finally
+        {
+            isActing = false;
         }
     }
 
