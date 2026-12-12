@@ -26,11 +26,11 @@ public sealed class InterviewService(
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (VietnamTime.NormalizeToUtc(request.InterviewDate) <= now)
-            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "InterviewDate must be in the future.");
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview date and time must be in the future.");
         if (!request.InterviewType.HasValue || !Enum.IsDefined(request.InterviewType.Value))
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "A valid interview type is required.");
         if (request.Round is < 1 or > 100)
-            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Round must be between 1 and 100.");
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview round must be between 1 and 100.");
 
         Interview? addedInterview = null;
         ApplicationStatusHistory? addedHistory = null;
@@ -205,9 +205,9 @@ public sealed class InterviewService(
         if (request.Status.HasValue && !Enum.IsDefined(request.Status.Value))
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Invalid interview status.");
         if (request.InterviewDate.HasValue && VietnamTime.NormalizeToUtc(request.InterviewDate.Value) <= now)
-            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "InterviewDate must be in the future.");
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview date and time must be in the future.");
         if (request.Round is < 1 or > 100)
-            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Round must be between 1 and 100.");
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview round must be between 1 and 100.");
 
         var interview = await repo.GetOwnedInterviewForUpdateAsync(
             employerResult.Data!.CompanyProfileId, interviewId, cancellationToken);
