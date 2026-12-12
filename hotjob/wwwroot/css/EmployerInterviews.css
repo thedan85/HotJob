@@ -6,7 +6,7 @@
 
 .ei-layout {
     display: grid;
-    grid-template-columns: 360px minmax(0, 1fr);
+    grid-template-columns: 420px minmax(0, 1fr);
     gap: 16px;
     align-items: start;
 }
@@ -21,6 +21,7 @@
 
 .ei-applicant-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
 }
 
@@ -437,6 +438,7 @@
 
     .ei-applicant-meta {
         white-space: normal;
+        overflow-wrap: anywhere;
     }
 
     .ei-candidate-head {
