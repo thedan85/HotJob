@@ -28,8 +28,23 @@ window.hotjobAuth = {
       body: JSON.stringify({ email, password }),
     });
   },
-  me() {
-    return this.request("/api/auth/me", { method: "GET" });
+  // Probe the always-200 optional-session endpoint instead of /api/auth/me:
+  // a genuinely anonymous visitor must not produce an expected-401 console
+  // error on every page (defect D6). The response is normalized to the same
+  // { ok, status, data, errors } shape /me produced — including a synthesized
+  // 401 for anonymous — so every existing caller keeps working unchanged.
+  // /api/auth/me itself is untouched and keeps its 401 contract.
+  // JS-readable storage holds no token here; the HttpOnly refresh cookie is
+  // still the only session credential and is validated server-side per probe.
+  async me() {
+    const result = await this.request("/api/auth/session", { method: "GET" });
+    if (!result.ok) {
+      return result;
+    }
+    if (result.data?.authenticated && result.data.session) {
+      return { ok: true, status: 200, data: result.data.session, errors: [] };
+    }
+    return { ok: false, status: 401, data: null, errors: [] };
   },
   logout() {
     return this.request("/api/auth/logout", { method: "POST" });

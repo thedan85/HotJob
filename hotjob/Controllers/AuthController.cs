@@ -139,6 +139,27 @@ public sealed class AuthController(
         return Ok(ToResponse(result.Data!));
     }
 
+    /// <summary>Optional-session probe for the browser UI: always 200, never 401, so anonymous page loads don't log expected-401 console errors (D6). <c>GET /api/auth/me</c> keeps its 401 contract for API clients.</summary>
+    /// <response code="200"><c>authenticated:true</c> with a fresh access token, or <c>authenticated:false</c> when anonymous, expired, revoked, or disabled.</response>
+    [HttpGet("session")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(SessionResponse), StatusCodes.Status200OK)]
+    public async Task<IActionResult> Session(CancellationToken cancellationToken)
+    {
+        // A 200 carrying a fresh access token must never be cached; unlike the
+        // 401 from /me it would otherwise be heuristically cacheable.
+        Response.Headers["Cache-Control"] = "no-store";
+        var result = await authService.GetSessionAsync(Request.Cookies[RefreshCookieName], cancellationToken);
+        if (!result.Success)
+        {
+            // No failure reason is exposed: every unauthenticated outcome is the
+            // same anonymous answer, exactly like a missing cookie.
+            return Ok(new SessionResponse(false));
+        }
+
+        return Ok(new SessionResponse(true, ToResponse(result.Data!)));
+    }
+
     /// <summary>Logout everywhere: revokes ALL refresh sessions for the user and clears the cookie.</summary>
     /// <response code="204">Logged out.</response>
     /// <response code="401">Not authenticated (no user id or refresh token).</response>

@@ -364,6 +364,72 @@ public sealed class AuthControllerTests
         Assert.Null(stub.SeenSessionToken);
     }
 
+    [Fact]
+    public async Task Session_WithValidCookie_Returns200Authenticated_NoRefreshTokenInBody()
+    {
+        var stub = new StubAuthService();
+        var controller = CreateController(stub, cookie: "session-cookie");
+
+        var action = await controller.Session(CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(action);
+        Assert.Equal(StatusCodes.Status200OK, ok.StatusCode);
+        var body = Assert.IsType<SessionResponse>(ok.Value);
+        Assert.True(body.Authenticated);
+        Assert.Equal("session-cookie", stub.SeenSessionToken);
+        Assert.NotNull(body.Session);
+        Assert.Equal("access.jwt.token", body.Session.AccessToken);
+        Assert.Equal("user-1", body.Session.UserId);
+        Assert.Equal("user@example.com", body.Session.Email);
+        Assert.Equal("Display Name", body.Session.DisplayName);
+        // The refresh token must never leak into the JSON body (HttpOnly cookie only).
+        Assert.DoesNotContain("session-cookie", System.Text.Json.JsonSerializer.Serialize(body));
+        // A 200 carrying a fresh access token must not be cached by the browser.
+        Assert.Equal("no-store", controller.Response.Headers["Cache-Control"].ToString());
+    }
+
+    [Fact]
+    public async Task Session_WithoutCookie_Returns200Unauthenticated_ForwardsNull()
+    {
+        var stub = new StubAuthService
+        {
+            GetSessionResult = ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Not authenticated.")
+        };
+        var controller = CreateController(stub);
+
+        var action = await controller.Session(CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(action);
+        Assert.Equal(StatusCodes.Status200OK, ok.StatusCode);
+        var body = Assert.IsType<SessionResponse>(ok.Value);
+        Assert.False(body.Authenticated);
+        Assert.Null(body.Session);
+        Assert.Null(stub.SeenSessionToken);
+    }
+
+    [Fact]
+    public async Task Session_WithInvalidCookie_Returns200Unauthenticated_NoReasonExposed()
+    {
+        var stub = new StubAuthService
+        {
+            GetSessionResult = ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Invalid refresh token.")
+        };
+        var controller = CreateController(stub, cookie: "not-a-real-token");
+
+        var action = await controller.Session(CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(action);
+        Assert.Equal(StatusCodes.Status200OK, ok.StatusCode);
+        var body = Assert.IsType<SessionResponse>(ok.Value);
+        Assert.False(body.Authenticated);
+        Assert.Null(body.Session);
+        Assert.Equal("not-a-real-token", stub.SeenSessionToken);
+        // Failure reasons are not exposed to anonymous probes (no account/session enumeration).
+        var serialized = System.Text.Json.JsonSerializer.Serialize(body);
+        Assert.DoesNotContain("Invalid refresh token.", serialized);
+        Assert.DoesNotContain("not-a-real-token", serialized);
+    }
+
     private sealed class TokenCapturingAuthService(Action<CancellationToken> capture) : IAuthService
     {
         public Task<ServiceResult<AuthTokens>> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default)
