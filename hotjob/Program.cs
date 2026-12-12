@@ -91,6 +91,8 @@ builder.Services.AddSwaggerGen(options =>
         }
     });
     options.SchemaFilter<RequestExampleSchemaFilter>();
+    // Duplicate simple type names across namespaces need qualified schema ids.
+    options.CustomSchemaIds(SchemaIds.GetId);
     var xml = Path.Combine(AppContext.BaseDirectory, $"{System.Reflection.Assembly.GetExecutingAssembly().GetName().Name}.xml");
     if (File.Exists(xml))
     {
