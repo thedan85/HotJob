@@ -9,14 +9,17 @@ using hotjob.Models.ML;
 using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Repositories.Employer;
+using hotjob.Services.Billing;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Employer;
+using hotjob.Services.ML;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace hotjob.Tests;
 
@@ -29,7 +32,14 @@ namespace hotjob.Tests;
 public sealed class EmployerAtsTests
 {
     private static ApplicantService Applicants(TestFixture fx) =>
-        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
+        new(new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System, null,
+            new MatchScoreService(
+                fx.Db,
+                new FakeMatchModelStore(),
+                new CandidatePremiumService(fx.Db, TimeProvider.System),
+                Options.Create(new MatchScoreOptions()),
+                TimeProvider.System,
+                NullLogger<MatchScoreService>.Instance));
 
     private static InterviewService Interviews(TestFixture fx) =>
         new(new ApplicantRepository(fx.Db), TimeProvider.System, NullLogger<InterviewService>.Instance);
@@ -111,6 +121,37 @@ public sealed class EmployerAtsTests
         fx.Db.Applications.Add(application);
         await fx.Db.SaveChangesAsync();
         return (application.Id, candidateUser.Id, job.Id);
+    }
+
+    /// <summary>
+    /// Application whose job lists the given required skills and whose resume
+    /// carries the given skills, with deliberately NO stored MatchScore row —
+    /// the D2 precondition (applying/seed data never wrote one).
+    /// </summary>
+    private static async Task<int> SeedScorableApplicationAsync(
+        TestFixture fx,
+        int companyId,
+        string email,
+        string name,
+        (string Name, int Years)[] resumeSkills,
+        (string Name, double Weight)[] jobSkills)
+    {
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, email, resumeSkills);
+        candidate.FullName = name;
+        await fx.Db.SaveChangesAsync();
+
+        var required = new List<(int SkillId, double Weight)>();
+        foreach (var (skillName, weight) in jobSkills)
+        {
+            var skill = await MatchTestData.GetOrCreateSkillAsync(fx, skillName);
+            required.Add((skill.Id, weight));
+        }
+
+        var job = await MatchTestData.CreateJobAsync(
+            fx, companyId, required, experienceRequired: 1, title: $"Role {name} {Guid.NewGuid():N}");
+        var application = await MatchTestData.CreateApplicationAsync(
+            fx, job, resume, candidate, ApplicationStatus.Pending);
+        return application.Id;
     }
 
     private static async Task<int> SeedInterviewAsync(
@@ -227,6 +268,162 @@ public sealed class EmployerAtsTests
         Assert.Equal(1, result.Data!.TotalCount);
         Assert.Equal("Strong", result.Data.Items[0].CandidateFullName);
         Assert.Equal(82, result.Data.Items[0].MatchPercentage);
+    }
+
+    // D2: applicants with no stored MatchScores row must be scored (from real
+    // weighted coverage) before MinMatch filtering / match sorting, not dropped.
+
+    [Fact]
+    public async Task List_MinMatch_IncludesApplicantWithoutStoredScore_WhenRealCoverageMeetsThreshold()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        await SeedScorableApplicationAsync(
+            fx, companyId, "noscore-strong@example.com", "NoScoreStrong",
+            [("C#", 3), ("SQL", 2)], [("C#", 10), ("SQL", 10)]); // real coverage 100, no stored row
+        Assert.Empty(await fx.Db.MatchScores.AsNoTracking().ToListAsync());
+        Detach(fx);
+
+        var result = await Applicants(fx).ListAsync(owner, new ApplicantListQuery { MinMatch = 30 });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(1, result.Data!.TotalCount);
+        Assert.Equal("NoScoreStrong", result.Data.Items[0].CandidateFullName);
+        Assert.Equal(100, result.Data.Items[0].MatchPercentage!.Value, 6);
+        var stored = await fx.Db.MatchScores.AsNoTracking().SingleAsync();
+        Assert.Equal(100, stored.MatchPercentage, 6);
+        Assert.Equal(MatchScore.CoverageAlgorithm, stored.AlgorithmUsed);
+    }
+
+    [Fact]
+    public async Task List_MinMatch_ExcludesApplicantWithoutStoredScore_WhenRealCoverageBelowThreshold()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        await SeedScorableApplicationAsync(
+            fx, companyId, "noscore-partial@example.com", "NoScorePartial",
+            [("C#", 2)], [("C#", 9), ("SQL", 6)]); // real coverage 60 (9/15), below 70
+        Assert.Empty(await fx.Db.MatchScores.AsNoTracking().ToListAsync());
+        Detach(fx);
+
+        var result = await Applicants(fx).ListAsync(owner, new ApplicantListQuery { MinMatch = 70 });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(0, result.Data!.TotalCount);
+        Assert.Empty(result.Data.Items);
+        // Excluded because the computed 60% is below the threshold, not
+        // because no row existed: scoring persisted the real coverage.
+        var stored = await fx.Db.MatchScores.AsNoTracking().SingleAsync();
+        Assert.Equal(60, stored.MatchPercentage, 6);
+        Assert.Equal(MatchScore.CoverageAlgorithm, stored.AlgorithmUsed);
+    }
+
+    [Fact]
+    public async Task List_SortByMatch_OrdersByRealCoverage_NotMissingRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        await SeedScorableApplicationAsync(
+            fx, companyId, "noscore-high@example.com", "NoScoreHigh",
+            [("C#", 3), ("SQL", 2)], [("C#", 10), ("SQL", 10)]); // real 100, no stored row
+        var lowApp = await SeedScorableApplicationAsync(
+            fx, companyId, "stored-low@example.com", "StoredLow",
+            [("C#", 1)], [("C#", 4), ("SQL", 6)]); // real 40, stored below as current coverage
+        var lowKeys = await fx.Db.Applications.AsNoTracking()
+            .Where(application => application.Id == lowApp)
+            .Select(application => new { application.JobPostingId, application.ResumeId })
+            .SingleAsync();
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = lowKeys.JobPostingId,
+            ResumeId = lowKeys.ResumeId,
+            MatchPercentage = 40,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var result = await Applicants(fx).ListAsync(owner, new ApplicantListQuery { Sort = "match" });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(2, result.Data!.TotalCount);
+        Assert.Equal("NoScoreHigh", result.Data.Items[0].CandidateFullName);
+        Assert.Equal(100, result.Data.Items[0].MatchPercentage!.Value, 6);
+        Assert.Equal("StoredLow", result.Data.Items[1].CandidateFullName);
+        Assert.Equal(40, result.Data.Items[1].MatchPercentage!.Value, 6);
+    }
+
+    [Fact]
+    public async Task List_MinMatch_PagingAndTotalCount_AfterScoringMissingRows()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        await SeedScorableApplicationAsync(
+            fx, companyId, "page-hundred@example.com", "Hundred",
+            [("C#", 3), ("SQL", 2)], [("C#", 10), ("SQL", 10)]); // 100
+        await SeedScorableApplicationAsync(
+            fx, companyId, "page-sixty@example.com", "Sixty",
+            [("C#", 2)], [("C#", 9), ("SQL", 6)]); // 60
+        await SeedScorableApplicationAsync(
+            fx, companyId, "page-fifty@example.com", "Fifty",
+            [("C#", 2)], [("C#", 10), ("SQL", 10)]); // 50
+        await SeedScorableApplicationAsync(
+            fx, companyId, "page-zero@example.com", "Zero",
+            [("SQL", 2)], [("C#", 10)]); // real 0: below MinMatch, must not count
+        Detach(fx);
+
+        var page1 = await Applicants(fx).ListAsync(owner,
+            new ApplicantListQuery { MinMatch = 30, Sort = "match", Page = 1, PageSize = 2 });
+        var page2 = await Applicants(fx).ListAsync(owner,
+            new ApplicantListQuery { MinMatch = 30, Sort = "match", Page = 2, PageSize = 2 });
+
+        Assert.True(page1.Success, string.Join("; ", page1.Errors));
+        Assert.Equal(3, page1.Data!.TotalCount);
+        Assert.Equal(2, page1.Data.TotalPages);
+        Assert.Equal(["Hundred", "Sixty"],
+            page1.Data.Items.Select(item => item.CandidateFullName).ToArray());
+        Assert.True(page2.Success, string.Join("; ", page2.Errors));
+        Assert.Equal(3, page2.Data!.TotalCount);
+        Assert.Equal(2, page2.Data.TotalPages);
+        Assert.Equal(["Fifty"],
+            page2.Data.Items.Select(item => item.CandidateFullName).ToArray());
+    }
+
+    [Fact]
+    public async Task List_JobWithNoRequiredSkills_UnscorableStaysNullAndOutOfPositiveMinMatch()
+    {
+        // Documented D2 edge case: a job listing no required skills has no
+        // coverage denominator (Available=false, no row persisted). Such an
+        // applicant is NOT invented as 0%: they cannot meet a positive
+        // MinMatch, sink last under sort=match, and keep a null percentage.
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        await SeedScorableApplicationAsync(
+            fx, companyId, "scorable@example.com", "Scorable",
+            [("C#", 3)], [("C#", 10)]); // real 100
+        var noSkillsApp = await SeedScorableApplicationAsync(
+            fx, companyId, "noskills@example.com", "NoSkills",
+            [("C#", 3)], []); // job lists no required skills: unscorable
+        var noSkillsKeys = await fx.Db.Applications.AsNoTracking()
+            .Where(application => application.Id == noSkillsApp)
+            .Select(application => new { application.JobPostingId, application.ResumeId })
+            .SingleAsync();
+        Detach(fx);
+
+        var filtered = await Applicants(fx).ListAsync(owner, new ApplicantListQuery { MinMatch = 30 });
+        var sorted = await Applicants(fx).ListAsync(owner, new ApplicantListQuery { Sort = "match" });
+
+        Assert.True(filtered.Success, string.Join("; ", filtered.Errors));
+        Assert.Equal(1, filtered.Data!.TotalCount);
+        Assert.Equal("Scorable", filtered.Data.Items[0].CandidateFullName);
+        Assert.True(sorted.Success, string.Join("; ", sorted.Errors));
+        Assert.Equal(2, sorted.Data!.TotalCount);
+        Assert.Equal("Scorable", sorted.Data.Items[0].CandidateFullName);
+        Assert.Equal(100, sorted.Data.Items[0].MatchPercentage!.Value, 6);
+        Assert.Equal("NoSkills", sorted.Data.Items[1].CandidateFullName);
+        Assert.Null(sorted.Data.Items[1].MatchPercentage);
+        Assert.False(await fx.Db.MatchScores.AsNoTracking().AnyAsync(score =>
+            score.JobPostingId == noSkillsKeys.JobPostingId && score.ResumeId == noSkillsKeys.ResumeId));
     }
 
     [Fact]

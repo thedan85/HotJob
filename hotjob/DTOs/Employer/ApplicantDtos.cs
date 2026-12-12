@@ -10,9 +10,9 @@ public sealed class ApplicantListQuery
     public int? JobPostingId { get; set; }
     public ApplicationStatus? Status { get; set; }
     public string? Search { get; set; }
-    /// <summary>Null or "recent" = newest first; "match" = highest stored match percentage first.</summary>
+    /// <summary>Null or "recent" = newest first; "match" = highest skill coverage first (computed on demand when no current row is stored; unscorable applicants sink last).</summary>
     public string? Sort { get; set; }
-    /// <summary>Only applications whose stored match percentage is at least this value (0–100).</summary>
+    /// <summary>Only applications whose skill coverage is at least this value (0–100); coverage is computed on demand when no current row is stored. Applicants whose job lists no required skills have no coverage and cannot meet a positive threshold.</summary>
     public double? MinMatch { get; set; }
     public int Page { get; set; } = 1;
     public int PageSize { get; set; } = 20;

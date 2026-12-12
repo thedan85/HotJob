@@ -18,6 +18,22 @@ public interface IMatchScoreService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Computes (or reuses) weighted skill coverage for an explicit
+    /// candidate/resume/job triple, persisting the current coverage row when
+    /// missing or legacy-marked. This is the employer-side counterpart of
+    /// <see cref="GetAsync"/>: the caller is not the candidate, so the candidate
+    /// is identified directly instead of resolved from a user id. When the job
+    /// lists no required skills the result has <c>Available == false</c> and no
+    /// row is persisted — its <c>MatchPercentage</c> is then a placeholder, not
+    /// a real 0%, and callers must not treat it as one.
+    /// </summary>
+    Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
+        int candidateId,
+        int jobId,
+        int resumeId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns skill-coverage percentages for the caller's primary resume. Only rows
     /// with the current coverage marker are read; missing or legacy-marked rows are
     /// recomputed so list badges match the job detail page before the user opens it.

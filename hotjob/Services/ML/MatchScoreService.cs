@@ -69,6 +69,21 @@ public sealed class MatchScoreService(
             : ServiceResult<MatchScoreDto>.Fail(scored.ErrorType!.Value, scored.Errors);
     }
 
+    public async Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
+        int candidateId,
+        int jobId,
+        int resumeId,
+        CancellationToken cancellationToken = default)
+    {
+        // ScoreAsync already reuses a fresh coverage row and upserts a missing
+        // or legacy-marked one; when the job has no required skills it returns
+        // Available=false and persists nothing.
+        var scored = await ScoreAsync(candidateId, jobId, resumeId, cancellationToken);
+        return scored.Success
+            ? ServiceResult<MatchScoreDto>.Ok(scored.Data!.Score)
+            : ServiceResult<MatchScoreDto>.Fail(scored.ErrorType!.Value, scored.Errors);
+    }
+
     public async Task<ServiceResult<IReadOnlyDictionary<int, double>>> GetStoredForJobsAsync(
         string? userId,
         IReadOnlyList<int> jobIds,

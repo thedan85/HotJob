@@ -283,9 +283,16 @@ public sealed class MatchScoreSemanticsTests
     }
 
     [Fact]
-    public async Task EmployerFilterAndSort_IgnoreLegacyScores_AndUseCurrentCoverage()
+    public async Task EmployerFilterAndSort_RefreshLegacyScores_ToRealCoverage()
     {
+        // D2: employer match filtering/sorting must not trust a legacy-marked
+        // row (or sink/drop the applicant for lacking a current one) — it
+        // recomputes real coverage first, like the candidate-side paths. The
+        // legacy applicant's resume covers the job's only skill, so the
+        // refreshed percentage is 100, not the stored legacy 90.
         await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
         var owner = await fx.SeedUserAsync("task5-hr@example.com", "Str0ng!Pass", AppRoles.Employer);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         fx.Db.Employers.Add(new Employer
@@ -323,16 +330,20 @@ public sealed class MatchScoreSemanticsTests
         Detach(fx);
 
         var service = new ApplicantService(
-            new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System);
+            new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, TimeProvider.System,
+            matchScoreService: CreateScoreService(fx, temp, clock));
         var minMatch = await service.ListAsync(owner.Id, new ApplicantListQuery { MinMatch = 50 });
         var sorted = await service.ListAsync(owner.Id, new ApplicantListQuery { Sort = "match" });
 
         Assert.True(minMatch.Success, string.Join("; ", minMatch.Errors));
-        Assert.Equal(0, minMatch.Data!.TotalCount);
+        Assert.Equal(1, minMatch.Data!.TotalCount);
+        Assert.Equal("Legacy", minMatch.Data.Items[0].CandidateFullName);
+        Assert.Equal(100, minMatch.Data.Items[0].MatchPercentage!.Value, 6);
         Assert.True(sorted.Success, string.Join("; ", sorted.Errors));
-        Assert.Equal("Current", sorted.Data!.Items[0].CandidateFullName);
-        Assert.Equal(40, sorted.Data.Items[0].MatchPercentage!.Value, 6);
-        Assert.Null(sorted.Data.Items[1].MatchPercentage);
+        Assert.Equal("Legacy", sorted.Data!.Items[0].CandidateFullName);
+        Assert.Equal(100, sorted.Data.Items[0].MatchPercentage!.Value, 6);
+        Assert.Equal("Current", sorted.Data.Items[1].CandidateFullName);
+        Assert.Equal(40, sorted.Data.Items[1].MatchPercentage!.Value, 6);
     }
 
     [Fact]

@@ -40,6 +40,14 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             query = query.Where(a => a.JobPostingId == jobPostingId.Value);
         if (status.HasValue)
             query = query.Where(a => a.CurrentStatus == status.Value);
+        // Match filtering/sorting below can only see persisted coverage rows.
+        // ApplicantService.ListAsync therefore ensures a current row exists for
+        // every matching applicant before calling this: without that step an
+        // unscored applicant would be dropped here (filter) or coalesced to -1
+        // (sort) regardless of real coverage. Applicants a job genuinely
+        // cannot score (no required skills) keep no row: they cannot meet a
+        // positive threshold and sink last in match order, with a null
+        // percentage in the response — never an invented 0%.
         if (minMatch is > 0)
         {
             query = query.Where(a => db.MatchScores.Any(score =>
@@ -112,6 +120,35 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .ToDictionary(
                 row => (row.JobPostingId, row.ResumeId),
                 row => row.MatchPercentage);
+    }
+
+    public async Task<IReadOnlyList<ApplicantMatchCandidate>> ListMatchScoringCandidatesAsync(
+        int companyProfileId,
+        int? jobPostingId,
+        ApplicationStatus? status,
+        string? search,
+        CancellationToken cancellationToken = default)
+    {
+        var query = db.Applications
+            .AsNoTracking()
+            .Where(a => a.JobPosting.CompanyProfileId == companyProfileId);
+
+        if (jobPostingId.HasValue)
+            query = query.Where(a => a.JobPostingId == jobPostingId.Value);
+        if (status.HasValue)
+            query = query.Where(a => a.CurrentStatus == status.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = SqlLike.Contains(search);
+            query = query.Where(a =>
+                EF.Functions.Like(a.Candidate.FullName, term, SqlLike.EscapeCharacter) ||
+                (a.Candidate.User.Email != null && EF.Functions.Like(a.Candidate.User.Email, term, SqlLike.EscapeCharacter)));
+        }
+
+        return await query
+            .OrderBy(a => a.Id)
+            .Select(a => new ApplicantMatchCandidate(a.CandidateId, a.JobPostingId, a.ResumeId))
+            .ToListAsync(cancellationToken);
     }
 
     public Task<Application?> GetOwnedDetailAsync(

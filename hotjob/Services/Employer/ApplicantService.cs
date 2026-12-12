@@ -3,6 +3,7 @@ using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Repositories.Employer;
 using hotjob.Services.Common;
+using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using Microsoft.Extensions.Logging;
 
@@ -12,7 +13,11 @@ public sealed class ApplicantService(
     IApplicantRepository repo,
     ILogger<ApplicantService> logger,
     TimeProvider timeProvider,
-    INotificationBroadcaster? broadcaster = null) : IApplicantService
+    INotificationBroadcaster? broadcaster = null,
+    // Optional only so existing direct constructions (tests) keep compiling;
+    // DI registers IMatchScoreService, and ListAsync uses it whenever a
+    // match-filtered/sorted list needs rows that are not stored yet.
+    IMatchScoreService? matchScoreService = null) : IApplicantService
 {
     private readonly TimeProvider clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
@@ -31,6 +36,19 @@ public sealed class ApplicantService(
         if (query.MinMatch is < 0 or > 100)
             return ServiceResult<PagedResult<ApplicantListItemResponse>>.Fail(
                 ServiceErrorType.Validation, "Minimum match must be between 0 and 100.");
+
+        // Match filtering/sorting reads persisted coverage rows only, so score
+        // every matching applicant who lacks a current row first — otherwise
+        // applying never wrote a row and the applicant vanished under
+        // MinMatch (or sank to the end under sort=match) regardless of real
+        // coverage. This runs before paging, so TotalCount stays accurate.
+        var needsMatchScores = query.MinMatch is > 0
+            || string.Equals(query.Sort, "match", StringComparison.OrdinalIgnoreCase);
+        if (needsMatchScores && matchScoreService is not null)
+        {
+            await EnsureMatchScoresAsync(
+                employerResult.Data!.CompanyProfileId, query, cancellationToken);
+        }
 
         var (items, total) = await repo.ListOwnedAsync(
             employerResult.Data!.CompanyProfileId,
@@ -60,6 +78,58 @@ public sealed class ApplicantService(
             TotalCount = total,
             TotalPages = (int)Math.Ceiling(total / (double)query.PageSize)
         });
+    }
+
+    /// <summary>
+    /// Ensures a current coverage row for every owned application matching the
+    /// list's non-match filters. Rows already carrying the coverage marker are
+    /// trusted as-is (the same cache candidate lists reuse); missing or
+    /// legacy-marked rows are recomputed through <see cref="IMatchScoreService"/>
+    /// so the weighted-coverage formula lives in exactly one place.
+    /// A job with no required skills cannot be scored (<c>Available == false</c>,
+    /// no row persisted): such applicants stay score-less instead of becoming
+    /// 0%. They therefore cannot meet a positive MinMatch, sink to the end of
+    /// a match sort, and surface with a null percentage when no filter is set.
+    /// </summary>
+    private async Task EnsureMatchScoresAsync(
+        int companyProfileId,
+        ApplicantListQuery query,
+        CancellationToken cancellationToken)
+    {
+        var candidates = await repo.ListMatchScoringCandidatesAsync(
+            companyProfileId,
+            query.JobPostingId, query.Status,
+            string.IsNullOrWhiteSpace(query.Search) ? null : query.Search.Trim(),
+            cancellationToken);
+        if (candidates.Count == 0)
+            return;
+
+        var stored = await repo.ListMatchScoresAsync(
+            candidates.Select(candidate => (candidate.JobPostingId, candidate.ResumeId)).Distinct().ToList(),
+            cancellationToken);
+
+        foreach (var candidate in candidates.DistinctBy(
+                     candidate => (candidate.CandidateId, candidate.JobPostingId, candidate.ResumeId)))
+        {
+            if (stored.ContainsKey((candidate.JobPostingId, candidate.ResumeId)))
+                continue;
+
+            var scored = await matchScoreService!.EnsureCoverageAsync(
+                candidate.CandidateId, candidate.JobPostingId, candidate.ResumeId, cancellationToken);
+            if (!scored.Success)
+            {
+                // Not silently dropped by us — the SQL filter/sort still sees
+                // no row — but leave a trace: the applicant stays visible
+                // unscored outside a positive MinMatch instead of failing
+                // the whole list over one broken application.
+                logger.LogWarning(
+                    "Could not score applicant candidate {CandidateId} for job {JobPostingId} resume {ResumeId}: {Errors}",
+                    candidate.CandidateId, candidate.JobPostingId, candidate.ResumeId,
+                    string.Join("; ", scored.Errors));
+            }
+            // Available=false (job lists no required skills) is the documented
+            // unscorable case above, not a failure: no row, no invented 0%.
+        }
     }
 
     public async Task<ServiceResult<ApplicantDetailResponse>> GetDetailAsync(

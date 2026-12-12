@@ -617,6 +617,14 @@ public sealed class CompanyVisibilityRegressionTests
             Task.FromResult(ServiceResult<MatchScoreDto>.Ok(
                 new MatchScoreDto(true, jobId, resumeId ?? 0, 100, "test", null, null)));
 
+        public Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
+            int candidateId,
+            int jobId,
+            int resumeId,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(ServiceResult<MatchScoreDto>.Ok(
+                new MatchScoreDto(true, jobId, resumeId, 100, "test", null, null)));
+
         public Task<ServiceResult<IReadOnlyDictionary<int, double>>> GetStoredForJobsAsync(
             string? userId,
             IReadOnlyList<int> jobIds,

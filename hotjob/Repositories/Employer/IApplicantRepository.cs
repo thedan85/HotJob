@@ -20,6 +20,9 @@ public sealed record ApplicationStatusSync(
 /// <summary>Result of <see cref="IApplicantRepository.TryUpdateApplicationStatusAsync"/>.</summary>
 public sealed record ApplicationStatusCasResult(int Affected, ApplicationStatusSync? Sync);
 
+/// <summary>One owned application reduced to the ids needed to (re)compute its skill-coverage score.</summary>
+public sealed record ApplicantMatchCandidate(int CandidateId, int JobPostingId, int ResumeId);
+
 /// <summary>
 /// Pre-sync tracked values of an interview whose Status/Revision were synced
 /// by <see cref="IApplicantRepository.CancelScheduledInterviewsAsync"/>.
@@ -51,6 +54,20 @@ public interface IApplicantRepository
 
     Task<IReadOnlyDictionary<(int JobPostingId, int ResumeId), double>> ListMatchScoresAsync(
         IReadOnlyCollection<(int JobPostingId, int ResumeId)> keys,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Every owned application matching the non-match filters (company, job,
+    /// status, search), unpaged, reduced to scoring ids. The caller scores the
+    /// ones without a current coverage row before a match-filtered or
+    /// match-sorted <see cref="ListOwnedAsync"/>, so filtering/paging see real
+    /// coverage for all of them rather than only for previously scored rows.
+    /// </summary>
+    Task<IReadOnlyList<ApplicantMatchCandidate>> ListMatchScoringCandidatesAsync(
+        int companyProfileId,
+        int? jobPostingId,
+        ApplicationStatus? status,
+        string? search,
         CancellationToken cancellationToken = default);
 
     Task<Application?> GetOwnedDetailAsync(
