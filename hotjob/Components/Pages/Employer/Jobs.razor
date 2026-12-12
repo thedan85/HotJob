@@ -246,7 +246,7 @@
                                     <span id="ej-category-label">Categories</span>
                                     <label class="ej-taxonomy-search">
                                         <span>Search categories</span>
-                                        <InputText @bind-Value="categorySearch" @bind-Value:event="oninput" placeholder="Search by category name" aria-describedby="ej-category-hint" />
+                                        <input type="text" @bind="categorySearch" @bind:event="oninput" placeholder="Search by category name" aria-describedby="ej-category-hint" />
                                     </label>
                                     @if (!string.IsNullOrWhiteSpace(catalogueError))
                                     {
@@ -280,7 +280,7 @@
                                     <span id="ej-skills-label">Required skills</span>
                                     <label class="ej-taxonomy-search">
                                         <span>Search skills</span>
-                                        <InputText @bind-Value="skillSearch" @bind-Value:event="oninput" placeholder="Search by skill name" aria-describedby="ej-skills-hint" />
+                                        <input type="text" @bind="skillSearch" @bind:event="oninput" placeholder="Search by skill name" aria-describedby="ej-skills-hint" />
                                     </label>
                                     <span class="workspace-hint" id="ej-skills-hint">
                                         Add each required skill once. Importance is 0–10 (higher means more important for matching). Minimum years is 0–50; 0 means the skill is enough on its own, with no years required.

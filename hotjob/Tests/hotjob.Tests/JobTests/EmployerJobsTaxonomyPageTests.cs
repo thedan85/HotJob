@@ -11,6 +11,7 @@ using hotjob.Services.Job;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
+using Microsoft.AspNetCore.Components.RenderTree;
 using Microsoft.AspNetCore.Components.Web.HtmlRendering;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -119,6 +120,42 @@ public sealed class EmployerJobsTaxonomyPageTests
         Assert.Equal(
             [(21, 8.0, 3), (22, 6.0, 2)],
             ui.JobService.CreatedSkills!.Select(skill => (skill.SkillId, skill.ImportanceWeight, skill.MinYears)));
+    }
+
+    [Fact]
+    public async Task TaxonomySearches_AcceptPlainInputEvents_AndFilterAsYouType()
+    {
+        await using var ui = await EmployerJobsPage.CreateAsync(new StubJobService(), new StubResumeService());
+        await ui.SettleAsync();
+        await ui.InvokeAsync("OpenCreateForm");
+
+        // Regression (D1): typing must dispatch a real oninput event through the
+        // renderer as a Blazor Server circuit does for a keystroke. With the old
+        // <InputText @bind-Value:event="oninput"> markup that event carried a
+        // ChangeEventArgs into a string binding and crashed the circuit; the
+        // plain <input @bind @bind:event="oninput"> markup must update the bound
+        // search field and filter as the user types instead.
+        await ui.TypeIntoSearchAsync("Search by category name", "front");
+        Assert.Equal("front", ui.GetField<string>("categorySearch"));
+        Assert.Equal(["Frontend"], ui.FilteredCategoryNames());
+        var html = await ui.HtmlAsync();
+        Assert.Contains("Frontend", html);
+        Assert.DoesNotContain("Backend", html);
+
+        await ui.TypeIntoSearchAsync("Search by category name", string.Empty);
+        Assert.Equal(string.Empty, ui.GetField<string>("categorySearch"));
+        Assert.Equal(["Backend", "Frontend", "Data"], ui.FilteredCategoryNames());
+
+        await ui.InvokeAsync("AddSkill");
+        ui.JobForm().Skills[0].SkillId = 21;
+
+        await ui.TypeIntoSearchAsync("Search by skill name", "sql");
+        Assert.Equal("sql", ui.GetField<string>("skillSearch"));
+        Assert.Equal([21, 22], ui.AvailableSkillIdsForRow(0));
+
+        await ui.TypeIntoSearchAsync("Search by skill name", string.Empty);
+        Assert.Equal(string.Empty, ui.GetField<string>("skillSearch"));
+        Assert.Equal([21, 22, 23], ui.AvailableSkillIdsForRow(0));
     }
 
     [Fact]
@@ -484,6 +521,88 @@ public sealed class EmployerJobsTaxonomyPageTests
                 .Select(category => category.Name)
                 .ToList();
         }
+
+        /// <summary>
+        /// Types into a search box by dispatching a real oninput event through the
+        /// renderer, the same path a Blazor Server circuit uses for a keystroke. The
+        /// handler id is read from the current render-tree frames of the page and its
+        /// descendant components (the taxonomy inputs live in the EditForm child's
+        /// tree), skipping any input rendered inside an Input* component: the search
+        /// box must be a plain element owned by the form, not an InputText.
+        /// </summary>
+        public Task TypeIntoSearchAsync(string placeholder, string value) =>
+            renderer.Dispatcher.InvokeAsync(async () =>
+            {
+                var rootComponentId = (int)typeof(HtmlRootComponent)
+                    .GetField("_componentId", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .GetValue(root)!;
+                var getFrames = typeof(Renderer).GetMethod(
+                    "GetCurrentRenderTreeFrames",
+                    BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                Assert.NotNull(getFrames);
+
+                var visited = new HashSet<int> { rootComponentId };
+                var queue = new Queue<(int ComponentId, Type ComponentType)>();
+                queue.Enqueue((rootComponentId, typeof(EmployerJobsPageComponent)));
+                ulong? handlerId = null;
+                while (queue.Count > 0 && handlerId is null)
+                {
+                    var (componentId, componentType) = queue.Dequeue();
+                    var range = (ArrayRange<RenderTreeFrame>)getFrames.Invoke(renderer, [componentId])!;
+                    var frames = range.Array;
+                    var skipInputs = componentType.Name.StartsWith("Input", StringComparison.Ordinal);
+
+                    for (var index = 0; index < range.Count; index++)
+                    {
+                        var frame = frames[index];
+                        if (frame.FrameType == RenderTreeFrameType.Component)
+                        {
+                            if (frame.ComponentId != 0 && visited.Add(frame.ComponentId))
+                            {
+                                queue.Enqueue((frame.ComponentId, frame.ComponentType));
+                            }
+
+                            continue;
+                        }
+
+                        if (skipInputs
+                            || frame.FrameType != RenderTreeFrameType.Element
+                            || frame.ElementName != "input")
+                        {
+                            continue;
+                        }
+
+                        string? elementPlaceholder = null;
+                        ulong? elementHandlerId = null;
+                        for (var attributeIndex = index + 1;
+                            attributeIndex < range.Count
+                            && frames[attributeIndex].FrameType == RenderTreeFrameType.Attribute;
+                            attributeIndex++)
+                        {
+                            var attribute = frames[attributeIndex];
+                            if (attribute.AttributeName == "placeholder")
+                            {
+                                elementPlaceholder = attribute.AttributeValue?.ToString();
+                            }
+                            else if (attribute.AttributeName == "oninput")
+                            {
+                                elementHandlerId = attribute.AttributeEventHandlerId;
+                            }
+                        }
+
+                        if (elementPlaceholder == placeholder)
+                        {
+                            handlerId = elementHandlerId;
+                            break;
+                        }
+                    }
+                }
+
+                Assert.True(handlerId is not null,
+                    $"No plain <input> with placeholder '{placeholder}' and an oninput handler was rendered by the page.");
+                await renderer.DispatchEventAsync(
+                    handlerId!.Value, null, new ChangeEventArgs { Value = value });
+            });
 
         public IReadOnlyList<int> AvailableSkillIdsForRow(int index)
         {
