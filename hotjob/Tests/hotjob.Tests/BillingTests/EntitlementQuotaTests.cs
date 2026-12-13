@@ -290,4 +290,79 @@ public sealed class EntitlementQuotaTests
         Assert.Equal("Featured", items[0].Title);
         Assert.Equal("Plain", items[1].Title);
     }
+
+    [Fact]
+    public async Task CreateAsync_TooManyCategoriesAndSkills_ReturnsValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+        var (userId, skillId, categoryId, _) = await SeedEmployerAsync(fx);
+        var svc = CreateService(fx);
+
+        var manyCategories = NewRequest(skillId, categoryId, JobStatus.Draft);
+        manyCategories.CategoryIds = Enumerable.Range(1, 101).ToList();
+        var categoryResult = await svc.CreateAsync(userId, manyCategories);
+        Assert.False(categoryResult.Success);
+        Assert.Equal(ServiceErrorType.Validation, categoryResult.ErrorType);
+        Assert.Contains(categoryResult.Errors, e => e.Contains("100 categories"));
+
+        var manySkills = NewRequest(skillId, categoryId, JobStatus.Draft);
+        manySkills.Skills = Enumerable.Range(1, 101).Select(id => new JobSkillInput { SkillId = id, ImportanceWeight = 5 }).ToList();
+        var skillResult = await svc.CreateAsync(userId, manySkills);
+        Assert.False(skillResult.Success);
+        Assert.Equal(ServiceErrorType.Validation, skillResult.ErrorType);
+        Assert.Contains(skillResult.Errors, e => e.Contains("100 skills"));
+    }
+
+    [Fact]
+    public async Task CreateAsync_UnspecifiedExpiry_StoredAsEndOfVietnamDay()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+        var (userId, skillId, categoryId, _) = await SeedEmployerAsync(fx);
+        var svc = CreateService(fx);
+        var picked = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(7), DateTimeKind.Unspecified);
+        var request = NewRequest(skillId, categoryId, JobStatus.Draft);
+        request.ExpiryDate = picked;
+
+        var created = await svc.CreateAsync(userId, request);
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var stored = fx.Db.JobPostings.AsNoTracking().Single(j => j.Id == created.Data!.Id);
+        Assert.Equal(VietnamTime.FromVietnam(picked.Date.AddDays(1)), stored.ExpiryDate);
+    }
+
+    [Fact]
+    public async Task ParallelCreates_FreeQuotaOne_ExactlyOneSucceeds()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hotjob-quota-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+        try
+        {
+            string userId;
+            int skillId;
+            int categoryId;
+            await using (var fx1 = await TestFixture.CreateAsync(sqliteConnectionString: connectionString))
+            {
+                await DatabaseSeeder.SeedAsync(fx1.Db, NullLogger.Instance);
+                (userId, skillId, categoryId, _) = await SeedEmployerAsync(fx1);
+                await using var fx2 = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+
+                var results = await Task.WhenAll(
+                    CreateService(fx1).CreateAsync(userId, NewRequest(skillId, categoryId)),
+                    CreateService(fx2).CreateAsync(userId, NewRequest(skillId, categoryId)));
+
+                Assert.Single(results, r => r.Success);
+                Assert.Single(results, r => !r.Success && r.ErrorType == ServiceErrorType.Conflict);
+                Assert.Equal(1, await fx1.Db.JobPostings.AsNoTracking().CountAsync());
+            }
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+            {
+                try { File.Delete(dbPath + suffix); } catch { /* best-effort temp cleanup */ }
+            }
+        }
+    }
 }

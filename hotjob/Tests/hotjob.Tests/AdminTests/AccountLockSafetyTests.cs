@@ -202,6 +202,36 @@ public sealed class AccountLockSafetyTests
         Assert.True(session.IsAuthenticated);
     }
 
+    [Fact]
+    public async Task Circuit_SignsOutEmployerWhoseMembershipWasRejected()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("boss@example.com", role: AppRoles.Employer);
+        var company = new CompanyProfile { CompanyName = "Boss Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        var employer = new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Boss",
+            MembershipStatus = MembershipStatus.Active
+        };
+        fx.Db.Employers.Add(employer);
+        await fx.Db.SaveChangesAsync();
+
+        var (handler, session, provider) = CreateCircuit(fx);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
+
+        employer.MembershipStatus = MembershipStatus.Rejected;
+        await fx.Db.SaveChangesAsync();
+
+        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.False(session.IsAuthenticated);
+    }
+
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)
     {
         var claims = new List<Claim>();

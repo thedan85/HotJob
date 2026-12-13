@@ -41,9 +41,11 @@ public sealed class CompanyService(
         {
             Company = ToDetail(company),
             Members = company.Employers
+                .Where(e => e.MembershipStatus != MembershipStatus.Rejected
+                    && (callerData.IsOwner || e.MembershipStatus == MembershipStatus.Active))
                 .OrderByDescending(e => e.IsOwner)
                 .ThenBy(e => e.FullName)
-                .Select(ToMember)
+                .Select(e => ToMember(e, includeEmail: callerData.IsOwner || e.MembershipStatus == MembershipStatus.Active))
                 .ToArray(),
             IsOwner = callerData.IsOwner
         });
@@ -67,11 +69,17 @@ public sealed class CompanyService(
         if (company is null)
             return ServiceResult<CompanyDetailResponse>.Fail(ServiceErrorType.NotFound, "Company not found.");
 
+        var originalProfile = (company.Website, company.Industry, company.Location, company.Scale, company.Description);
         if (request.Website is not null) company.Website = NullIfWhiteSpace(request.Website);
         if (request.Industry is not null) company.Industry = NullIfWhiteSpace(request.Industry);
         if (request.Location is not null) company.Location = NullIfWhiteSpace(request.Location);
         if (request.Scale.HasValue) company.Scale = request.Scale;
         if (request.Description is not null) company.Description = NullIfWhiteSpace(request.Description);
+
+        // Content an admin approved needs a fresh review once the owner changes it.
+        if (company.Status == CompanyStatus.Approved
+            && originalProfile != (company.Website, company.Industry, company.Location, company.Scale, company.Description))
+            company.Status = CompanyStatus.Pending;
 
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Company owner {UserId} updated company {CompanyId}.", userId, company.Id);
@@ -330,6 +338,9 @@ public sealed class CompanyService(
         if (member.MembershipStatus != MembershipStatus.Pending)
             return ServiceResult<CompanyMemberDto>.Fail(
                 ServiceErrorType.Conflict, "Only pending members can be approved/rejected.");
+        if (target == MembershipStatus.Active && !member.IsActive)
+            return ServiceResult<CompanyMemberDto>.Fail(
+                ServiceErrorType.Conflict, "Member is deactivated; reactivate before approving.");
 
         var originalStatus = member.MembershipStatus;
         var originalActive = member.IsActive;
@@ -416,8 +427,13 @@ public sealed class CompanyService(
 
         var employer = await db.Employers
             .AsNoTracking()
+            .Include(e => e.Company)
             .SingleOrDefaultAsync(e => e.UserId == userId, cancellationToken);
-        if (employer is null || employer.MembershipStatus != MembershipStatus.Active)
+        if (employer is null
+            || employer.MembershipStatus != MembershipStatus.Active
+            || !employer.IsActive
+            || employer.Company?.IsActive != true
+            || employer.Company?.Status != CompanyStatus.Approved)
             return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Unauthorized, "Employer membership is not active.");
 
         return ServiceResult<global::hotjob.Models.Users.Employer>.Ok(employer);
@@ -433,10 +449,16 @@ public sealed class CompanyService(
         CancellationToken cancellationToken,
         bool addingMember = false)
     {
-        var active = await RequireActiveAsync(userId, cancellationToken);
-        if (!active.Success)
-            return active;
-        var owner = active.Data!;
+        // Writes keep the narrower gate above: a Pending/Rejected company owner may still fix the
+        // profile (and a Pending one may queue members), so approval is not required here.
+        if (string.IsNullOrWhiteSpace(userId))
+            return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Unauthorized, "Authentication required.");
+
+        var owner = await db.Employers
+            .AsNoTracking()
+            .SingleOrDefaultAsync(e => e.UserId == userId, cancellationToken);
+        if (owner is null || owner.MembershipStatus != MembershipStatus.Active)
+            return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Unauthorized, "Employer membership is not active.");
         if (!owner.IsOwner)
             return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Unauthorized, "Only the company owner can do this.");
 
@@ -454,7 +476,7 @@ public sealed class CompanyService(
         if (addingMember && company.Status == CompanyStatus.Rejected)
             return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(ServiceErrorType.Conflict, "A rejected company cannot add members.");
 
-        return active;
+        return ServiceResult<global::hotjob.Models.Users.Employer>.Ok(owner);
     }
 
     private static IReadOnlyList<string> Validate(UpdateCompanyRequest? request)
@@ -487,12 +509,12 @@ public sealed class CompanyService(
         Status = company.Status
     };
 
-    private static CompanyMemberDto ToMember(global::hotjob.Models.Users.Employer employer) => new()
+    private static CompanyMemberDto ToMember(global::hotjob.Models.Users.Employer employer, bool includeEmail = true) => new()
     {
         Id = employer.Id,
         FullName = employer.FullName,
         Position = employer.Position,
-        Email = employer.User?.Email,
+        Email = includeEmail ? employer.User?.Email : null,
         IsOwner = employer.IsOwner,
         MembershipStatus = employer.MembershipStatus
     };

@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.ComponentModel.DataAnnotations;
 using hotjob.Data;
 using hotjob.DTOs.Job;
@@ -10,6 +12,7 @@ using hotjob.Repositories.Job;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using hotjob.Services.JobAlerts;
+using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
@@ -24,7 +27,8 @@ public sealed class JobService(
     IJobAlertService jobAlertService,
     ILogger<JobService> logger,
     TimeProvider timeProvider,
-    INotificationBroadcaster? broadcaster = null) : IJobService
+    INotificationBroadcaster? broadcaster = null,
+    IMatchScoreService? matchScoreService = null) : IJobService
 {
     private readonly TimeProvider clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
@@ -96,11 +100,39 @@ public sealed class JobService(
                 .ToList()
         };
 
-        await jobRepository.AddAsync(job, cancellationToken);
-        await jobRepository.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Employer {EmployerId} created job {JobId} with status {Status}.", employer.Id, job.Id, actualStatus);
+        ServiceResult<JobDetailResponse> detail;
+        try
+        {
+            await using var tx = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            // Re-read inside the transaction so parallel creates cannot both pass on a stale count.
+            var currentEntitlement = await entitlementService.GetForCompanyAsync(
+                employer.CompanyProfileId, employer.IsOwner, cancellationToken) ?? entitlement;
+            if (!currentEntitlement.CanAddJob)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<JobDetailResponse>.Fail(
+                    ServiceErrorType.Conflict, JobSlotLimitMessage(currentEntitlement));
+            }
 
-        var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            entitlement = currentEntitlement;
+            await jobRepository.AddAsync(job, cancellationToken);
+            await jobRepository.SaveChangesAsync(cancellationToken);
+            detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            if (!detail.Success)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return detail;
+            }
+
+            await tx.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (IsQuotaRace(ex))
+        {
+            return ServiceResult<JobDetailResponse>.Fail(
+                ServiceErrorType.Conflict, JobSlotLimitMessage(entitlement));
+        }
+
+        logger.LogInformation("Employer {EmployerId} created job {JobId} with status {Status}.", employer.Id, job.Id, actualStatus);
         if (job.Status == JobStatus.Published)
         {
             await TryNotifyPublishedAsync(job.Id, cancellationToken);
@@ -163,65 +195,91 @@ public sealed class JobService(
                 "This job was removed by an administrator and cannot be reopened.");
         }
 
-        if (reopening)
+        // Save, match-score invalidation and the detail read share one transaction: a failure
+        // after the save must not leave the new skills live with stale scores.
+        EmployerEntitlement? reopenEntitlement = null;
+        ServiceResult<JobDetailResponse> detail;
+        try
         {
-            var entitlement = await entitlementService.GetForCompanyAsync(
-                employer.CompanyProfileId, employer.IsOwner, cancellationToken);
-            if (entitlement is null)
+            await using var tx = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+
+            if (reopening)
             {
-                return ServiceResult<JobDetailResponse>.Fail(
-                    ServiceErrorType.Unauthorized, "Employer membership is not active or the company is not approved.");
+                reopenEntitlement = await entitlementService.GetForCompanyAsync(
+                    employer.CompanyProfileId, employer.IsOwner, cancellationToken);
+                if (reopenEntitlement is null)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return ServiceResult<JobDetailResponse>.Fail(
+                        ServiceErrorType.Unauthorized, "Employer membership is not active or the company is not approved.");
+                }
+
+                if (!reopenEntitlement.CanAddJob)
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return ServiceResult<JobDetailResponse>.Fail(
+                        ServiceErrorType.Conflict, JobSlotLimitMessage(reopenEntitlement));
+                }
             }
 
-            if (!entitlement.CanAddJob)
+            // Only an admin-approved (or already live) job can go Published. Asking to publish anything
+            // else - a Draft, a Rejected job, or reopening a Closed/Expired one - submits it for (re)review,
+            // mirroring CreateAsync.
+            var submittingForApproval = requestedStatus == JobStatus.Published
+                && job.Status is not (JobStatus.Approved or JobStatus.Published);
+            // The approval covers the text and pay the admin read. Changing them on an approved or live job
+            // sends it back for review (hidden until approved again) so a vetted posting cannot be swapped
+            // for different content; skills, categories and the deadline come from fixed inputs and do not.
+            var editedAfterReview = job.Status is JobStatus.Approved or JobStatus.Published
+                && requestedStatus is JobStatus.Approved or JobStatus.Published
+                && ReviewedContentChanged(job, request);
+            if (submittingForApproval || editedAfterReview)
             {
-                return ServiceResult<JobDetailResponse>.Fail(
-                    ServiceErrorType.Conflict, JobSlotLimitMessage(entitlement));
+                requestedStatus = JobStatus.PendingApproval;
+                job.SubmittedForApprovalAt = DateTime.UtcNow;
+                job.ReviewedAt = null;
+                job.ReviewedByAdminId = null;
+                job.RejectionReason = null;
             }
+
+            job.Title = request.Title.Trim();
+            job.Description = request.Description.Trim();
+            job.SalaryMin = request.SalaryMin;
+            job.SalaryMax = request.SalaryMax;
+            var experienceChanged = job.ExperienceRequired != request.ExperienceRequired;
+            job.ExperienceRequired = request.ExperienceRequired;
+            job.JobType = request.JobType;
+            job.ExpiryDate = request.ExpiryDate;
+            job.Status = requestedStatus;
+
+            var skillsChanged = ReplaceSkills(job, request.Skills);
+            ReplaceCategories(job, request.CategoryIds);
+
+            await jobRepository.SaveChangesAsync(cancellationToken);
+            if (skillsChanged || experienceChanged)
+            {
+                await InvalidateMatchScoresAsync(job.Id, cancellationToken);
+            }
+
+            detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            if (!detail.Success)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return detail;
+            }
+
+            await tx.CommitAsync(cancellationToken);
         }
-
-        // Only an admin-approved (or already live) job can go Published. Asking to publish anything
-        // else - a Draft, a Rejected job, or reopening a Closed/Expired one - submits it for (re)review,
-        // mirroring CreateAsync.
-        var submittingForApproval = requestedStatus == JobStatus.Published
-            && job.Status is not (JobStatus.Approved or JobStatus.Published);
-        // The approval covers the text and pay the admin read. Changing them on an approved or live job
-        // sends it back for review (hidden until approved again) so a vetted posting cannot be swapped
-        // for different content; skills, categories and the deadline come from fixed inputs and do not.
-        var editedAfterReview = job.Status is JobStatus.Approved or JobStatus.Published
-            && requestedStatus is JobStatus.Approved or JobStatus.Published
-            && ReviewedContentChanged(job, request);
-        if (submittingForApproval || editedAfterReview)
+        catch (Exception ex) when (reopening && IsQuotaRace(ex))
         {
-            requestedStatus = JobStatus.PendingApproval;
-            job.SubmittedForApprovalAt = DateTime.UtcNow;
-            job.ReviewedAt = null;
-            job.ReviewedByAdminId = null;
-            job.RejectionReason = null;
-        }
-
-        job.Title = request.Title.Trim();
-        job.Description = request.Description.Trim();
-        job.SalaryMin = request.SalaryMin;
-        job.SalaryMax = request.SalaryMax;
-        var experienceChanged = job.ExperienceRequired != request.ExperienceRequired;
-        job.ExperienceRequired = request.ExperienceRequired;
-        job.JobType = request.JobType;
-        job.ExpiryDate = request.ExpiryDate;
-        job.Status = requestedStatus;
-
-        var skillsChanged = ReplaceSkills(job, request.Skills);
-        ReplaceCategories(job, request.CategoryIds);
-
-        await jobRepository.SaveChangesAsync(cancellationToken);
-        if (skillsChanged || experienceChanged)
-        {
-            await InvalidateMatchScoresAsync(job.Id, cancellationToken);
+            return ServiceResult<JobDetailResponse>.Fail(
+                ServiceErrorType.Conflict,
+                reopenEntitlement is null
+                    ? "You have used all your job slots on your plan. Upgrade to post more."
+                    : JobSlotLimitMessage(reopenEntitlement));
         }
 
         logger.LogInformation("Employer {EmployerId} updated job {JobId}.", employer.Id, job.Id);
-
-        var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
         if (!wasPublished && job.Status == JobStatus.Published)
         {
             await TryNotifyPublishedAsync(job.Id, cancellationToken);
@@ -610,6 +668,8 @@ public sealed class JobService(
             return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
 
+        // Skills, score invalidation and the detail read commit together or not at all.
+        await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         var skillsChanged = ReplaceSkills(job, skills);
         await jobRepository.SaveChangesAsync(cancellationToken);
         if (skillsChanged)
@@ -617,7 +677,15 @@ public sealed class JobService(
             await InvalidateMatchScoresAsync(job.Id, cancellationToken);
         }
 
-        return await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+        var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+        if (!detail.Success)
+        {
+            await tx.RollbackAsync(cancellationToken);
+            return detail;
+        }
+
+        await tx.CommitAsync(cancellationToken);
+        return detail;
     }
 
     public async Task<ServiceResult<IReadOnlyDictionary<JobStatus, int>>> GetStatusCountsAsync(
@@ -772,10 +840,10 @@ public sealed class JobService(
                 ServiceErrorType.Unauthorized, "Candidate profile not found.");
         }
 
+        var now = clock.GetUtcNow().UtcDateTime;
         IQueryable<int> visibleJobIds = dbContext.JobPostings
             .AsNoTracking()
-            .WhereCompanyApproved()
-            .Where(job => job.Company.IsActive)
+            .Where(JobVisibility.OpenToCandidates(now))
             .Select(job => job.Id);
 
         var baseQuery = dbContext.SavedJobs
@@ -783,10 +851,13 @@ public sealed class JobService(
             .Where(saved => saved.CandidateId == candidateId && visibleJobIds.Contains(saved.JobPostingId));
 
         var total = await baseQuery.CountAsync(cancellationToken);
-        var items = await baseQuery
+        var offset = (long)(page - 1) * pageSize;
+        var items = offset >= total
+            ? new List<SavedJobDto>()
+            : await baseQuery
             .OrderByDescending(saved => saved.SavedAt)
             .ThenByDescending(saved => saved.JobPostingId)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .Select(saved => new SavedJobDto(
                 saved.JobPostingId,
@@ -979,6 +1050,13 @@ public sealed class JobService(
         request.Description = request.Description?.Trim() ?? string.Empty;
         request.CategoryIds = request.CategoryIds?.Distinct().ToList() ?? new List<int>();
         request.Skills = DistinctSkills(request.Skills ?? new List<JobSkillInput>());
+        if (request.ExpiryDate.HasValue)
+        {
+            // A date picked in the Vietnam UI means that whole Vietnam day; an instant from the API keeps its exact time.
+            request.ExpiryDate = request.ExpiryDate.Value.Kind == DateTimeKind.Unspecified
+                ? VietnamTime.FromVietnam(request.ExpiryDate.Value.Date.AddDays(1))
+                : VietnamTime.NormalizeToUtc(request.ExpiryDate.Value);
+        }
     }
 
     private static List<JobSkillInput> DistinctSkills(List<JobSkillInput> skills) =>
@@ -1028,6 +1106,16 @@ public sealed class JobService(
         if (status is not JobStatus.Draft and not JobStatus.Published)
         {
             errors.Add("Only Draft or Published status is allowed. Close a job via DELETE.");
+        }
+
+        if (request.Skills.Count > 100)
+        {
+            errors.Add("At most 100 skills are allowed.");
+        }
+
+        if (request.CategoryIds.Count > 100)
+        {
+            errors.Add("At most 100 categories are allowed.");
         }
 
         errors.AddRange(ValidateSkillRequirements(request.Skills));
@@ -1142,6 +1230,26 @@ public sealed class JobService(
         await dbContext.MatchScores
             .Where(score => score.JobPostingId == jobId)
             .ExecuteDeleteAsync(cancellationToken);
+    }
+
+    // A parallel quota winner surfaces as a serialization/deadlock/lock failure, never as a second job.
+    private static bool IsQuotaRace(Exception exception)
+    {
+        if (exception is not (DbUpdateException or DbException))
+        {
+            return false;
+        }
+
+        string[] markers = ["deadlock", "lock wait", "database is locked", "busy", "serializ", "1213", "1205"];
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (markers.Any(marker => current.Message.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static string JobSlotLimitMessage(EmployerEntitlement entitlement) =>
@@ -1275,6 +1383,27 @@ public sealed class JobService(
                 job.FeaturedUntil
             })
             .Where(row => row.MatchedSkillCount >= minSkillMatches);
+
+        if (matchScoreService is not null)
+        {
+            // Rank on the same recomputed coverage the Jobs list badges show, not only on rows a detail view happened to write.
+            var matchingJobIds = await projected.Select(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+            if (matchingJobIds.Count > 0)
+            {
+                var scoredJobIds = await dbContext.MatchScores
+                    .AsNoTracking()
+                    .Where(score => score.ResumeId == resumeId
+                        && matchingJobIds.Contains(score.JobPostingId)
+                        && score.AlgorithmUsed == MatchScore.CoverageAlgorithm)
+                    .Select(score => score.JobPostingId)
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var jobId in matchingJobIds.Except(scoredJobIds))
+                {
+                    await matchScoreService.EnsureCoverageAsync(resume.CandidateId, jobId, resumeId, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
 
         var total = await projected.CountAsync(cancellationToken).ConfigureAwait(false);
         var offset = (long)(page - 1) * pageSize;

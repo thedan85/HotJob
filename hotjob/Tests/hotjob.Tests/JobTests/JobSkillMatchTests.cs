@@ -1,3 +1,5 @@
+using hotjob.Data;
+using hotjob.DTOs.ML;
 using hotjob.Models;
 using hotjob.Models.Job;
 using hotjob.Models.ML;
@@ -7,7 +9,9 @@ using hotjob.Repositories.Job;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
+using hotjob.Services.ML;
 using hotjob.Tests.Support;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.JobTests;
@@ -276,5 +280,65 @@ public sealed class JobSkillMatchTests
         Assert.Equal(1, result.Data!.TotalCount);
         Assert.Equal(page, result.Data.Page);
         Assert.Empty(result.Data.Items);
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResumeAsync_UnscoredJob_RanksByRecomputedCoverage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#");
+        var viewedId = await SeedJobAsync(fx, "Viewed 30", ["C#"], resumeId: resumeId, score: 30);
+        var unseenId = await SeedJobAsync(fx, "Unseen 90", ["C#"]);
+        var svc = new JobService(
+            fx.Db,
+            new JobPostingRepository(fx.Db),
+            new EntitlementService(fx.Db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System,
+            broadcaster: null,
+            matchScoreService: new EnsuringMatchScoreService(fx.Db, new Dictionary<int, double> { [unseenId] = 90 }));
+
+        var result = await svc.GetJobsMatchingResumeAsync(userId, resumeId, null, null, 1, 1, 20);
+
+        Assert.True(result.Success);
+        Assert.Equal(new[] { unseenId, viewedId }, result.Data!.Items.Select(item => item.Id).ToArray());
+        Assert.Equal(90d, result.Data.Items[0].MatchPercentage!.Value);
+    }
+
+    private sealed class EnsuringMatchScoreService(ApplicationDbContext db, IReadOnlyDictionary<int, double> scores) : IMatchScoreService
+    {
+        public async Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
+            int candidateId,
+            int jobId,
+            int resumeId,
+            CancellationToken cancellationToken = default)
+        {
+            var percentage = scores.GetValueOrDefault(jobId, 0);
+            var row = await db.MatchScores.FirstOrDefaultAsync(score => score.JobPostingId == jobId && score.ResumeId == resumeId, cancellationToken);
+            if (row is null)
+            {
+                db.MatchScores.Add(new MatchScore
+                {
+                    JobPostingId = jobId,
+                    ResumeId = resumeId,
+                    MatchPercentage = percentage,
+                    AlgorithmUsed = MatchScore.CoverageAlgorithm
+                });
+            }
+            else
+            {
+                row.MatchPercentage = percentage;
+                row.AlgorithmUsed = MatchScore.CoverageAlgorithm;
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+            return ServiceResult<MatchScoreDto>.Ok(new MatchScoreDto(true, jobId, resumeId, percentage, MatchScore.CoverageAlgorithm, DateTime.UtcNow, null));
+        }
+
+        public Task<ServiceResult<MatchScoreDto>> GetAsync(string? userId, int jobId, int? resumeId = null, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<ServiceResult<IReadOnlyDictionary<int, double>>> GetStoredForJobsAsync(string? userId, IReadOnlyList<int> jobIds, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<ServiceResult<AdvancedMatchScoreDto>> GetAdvancedAsync(string? userId, int jobId, int resumeId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
+        public Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(string? trainedByUserId, CancellationToken cancellationToken = default) => throw new NotImplementedException();
     }
 }

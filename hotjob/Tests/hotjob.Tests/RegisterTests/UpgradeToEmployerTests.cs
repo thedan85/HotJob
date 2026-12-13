@@ -135,6 +135,29 @@ public sealed class UpgradeToEmployerTests
         Assert.Equal(0, await fx.Db.Employers.CountAsync(e => e.UserId == user.Id));
     }
 
+    [Theory]
+    [InlineData(CompanyStatus.Pending, true)]
+    [InlineData(CompanyStatus.Approved, false)]
+    [InlineData(CompanyStatus.Rejected, true)]
+    public async Task Upgrade_JoinUnavailableCompany_ReturnsConflict(CompanyStatus status, bool isActive)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        fx.Db.CompanyProfiles.Add(new CompanyProfile { CompanyName = "Unavailable Co", Status = status, IsActive = isActive });
+        await fx.Db.SaveChangesAsync();
+        var company = await fx.Db.CompanyProfiles.SingleAsync();
+        var user = await SeedCandidateAsync(fx);
+
+        var result = await fx.Service.UpgradeToEmployerAsync(user.Id, new UpgradeToEmployerRequest
+        {
+            FullName = "Candidate Person",
+            CompanyProfileId = company.Id
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(0, await fx.Db.Employers.CountAsync(e => e.UserId == user.Id));
+    }
+
     [Fact]
     public async Task Upgrade_UnknownUser_ReturnsNotFound()
     {

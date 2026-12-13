@@ -23,10 +23,16 @@ public sealed class ReviewRepository(ApplicationDbContext dbContext) : IReviewRe
         }
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<Models.Review>(), total);
+        }
+
         var items = await query
             .OrderByDescending(review => review.CreatedAt)
             .ThenByDescending(review => review.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
 
@@ -46,19 +52,20 @@ public sealed class ReviewRepository(ApplicationDbContext dbContext) : IReviewRe
         int companyId,
         CancellationToken cancellationToken = default)
     {
-        var reviews = await dbContext.Reviews
+        var groups = await dbContext.Reviews
             .AsNoTracking()
             .Where(review => review.CompanyProfileId == companyId && !review.IsDeleted)
-            .Select(review => review.RatingScore)
+            .GroupBy(review => review.RatingScore)
+            .Select(group => new { Score = group.Key, Count = group.Count() })
             .ToListAsync(cancellationToken);
 
-        if (reviews.Count == 0)
+        var total = groups.Sum(group => group.Count);
+        if (total == 0)
         {
             return (0.0, 0);
         }
 
-        var average = reviews.Average();
-        return (average, reviews.Count);
+        return (groups.Sum(group => group.Score * group.Count) / (double)total, total);
     }
 
     private IQueryable<Models.Review> DetailsQuery() =>

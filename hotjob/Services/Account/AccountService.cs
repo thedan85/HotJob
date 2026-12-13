@@ -425,11 +425,11 @@ public sealed class AccountService(
                 return ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Company not found.");
             }
 
-            if (company.Status == CompanyStatus.Rejected)
+            if (company.Status != CompanyStatus.Approved || !company.IsActive)
             {
                 return ServiceResult<int>.Fail(
                     ServiceErrorType.Conflict,
-                    "You cannot join a rejected company.");
+                    "The company is not available to join.");
             }
         }
         else if (!string.IsNullOrWhiteSpace(companyName))

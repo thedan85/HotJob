@@ -1,8 +1,10 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Job;
 using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
+using hotjob.Models.ML;
 using hotjob.Models.Users;
 using hotjob.Repositories.Job;
 using hotjob.Services.Common;
@@ -11,6 +13,7 @@ using hotjob.Services.Job;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.JobTests;
@@ -333,4 +336,71 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(candidate.UserId, Assert.Single(broadcaster.UserIds));
     }
 
+    [Fact]
+    public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        var (_, resume) = await MatchTestData.CreateCandidateAsync(fx, $"score-{Guid.NewGuid():N}@example.com");
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = jobId,
+            ResumeId = resume.Id,
+            MatchPercentage = 50,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(new FailMatchScoreDeleteInterceptor())
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var failingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingSvc.AssignSkillsAsync(
+            userId,
+            jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] }));
+
+        fx.Db.ChangeTracker.Clear();
+        var storedSkillIds = await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId)
+            .Select(skill => skill.SkillId)
+            .ToListAsync();
+        Assert.Equal([skillId], storedSkillIds);
+        Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+    }
+
+    private sealed class FailMatchScoreDeleteInterceptor : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("MatchScores", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Injected match-score delete failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 }
