@@ -177,14 +177,21 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
             {
-                await LoadAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit.
         }
     }
 

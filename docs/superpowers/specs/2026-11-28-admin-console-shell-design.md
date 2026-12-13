@@ -21,7 +21,7 @@ The goal is a dedicated, management-only navigation and layout for admins, with 
 
 - No changes to roles, claims, Identity seeding, or `AuthorizeView Roles="Admin"` guards.
 - No changes to admin service behavior (approve/reject, toggle active, delete, train, moderate).
-- No admin billing UI (explicitly excluded in the project guide).
+- Admin billing UI is in scope: plans and payments are managed at `/admin/plans` and `/admin/payments`.
 - No new color palette, font, or icon library; reuse existing `--hj-*` tokens and inline SVGs.
 - No destructive-action confirmation dialogs or other new behavior flows.
 - No changes to the public job-seeker nav except removing its Admin block.

@@ -102,7 +102,6 @@ builder.Services.AddSwaggerGen(options =>
     }
 });
 builder.Services.AddAuthorization();
-builder.Services.AddAuthorizationCore();
 builder.Services.AddAuthRateLimiter();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddHttpContextAccessor();

@@ -6,8 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Repositories.Job;
 
-public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobPostingRepository
+public sealed class JobPostingRepository(ApplicationDbContext dbContext, TimeProvider? timeProvider = null) : IJobPostingRepository
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
     public Task<JobPosting?> GetByIdOwnedAsync(
         int id,
         int companyId,
@@ -28,7 +30,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         int id,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         return DetailsQuery()
             .Where(JobVisibility.OpenToCandidates(now))
             .Where(job => job.Id == id)
@@ -120,7 +122,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var query = dbContext.JobPostings
             .AsNoTracking()
             .Where(JobVisibility.OpenToCandidates(now));

@@ -18,6 +18,9 @@ public sealed class ApiExceptionHandler(ILogger<ApiExceptionHandler> logger) : I
         if (!httpContext.Request.Path.StartsWithSegments("/api"))
             return false;
 
+        if (httpContext.Response.HasStarted)
+            return false;
+
         logger.LogError(exception, "Unhandled API exception for {Path}.", httpContext.Request.Path);
         var payload = new ApiResponse<object>
         {

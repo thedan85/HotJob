@@ -47,13 +47,16 @@ public sealed class AdminReportTests
         }
 
         var payer = (await fx.Db.Users.FirstAsync()).Id;
+        var plan = new Plan { Code = Plan.StarterCode, Name = "Starter", Price = 500_000m, DurationDays = 30 };
+        fx.Db.Plans.Add(plan);
+        await fx.Db.SaveChangesAsync();
         fx.Db.Payments.AddRange(
-            new Payment { PayerUserId = payer, VnpTxnRef = "p1", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Paid, PaidAt = Utc(5, 20) },
-            new Payment { PayerUserId = payer, VnpTxnRef = "p2", Purpose = PaymentPurpose.CandidatePremium, Amount = 99_000m, Status = PaymentStatus.Paid, PaidAt = Utc(6, 2) },
-            new Payment { PayerUserId = payer, VnpTxnRef = "p3", Purpose = PaymentPurpose.EmployerFeatured, Amount = 150_000m, Status = PaymentStatus.Paid, PaidAt = Utc(6, 3) },
-            new Payment { PayerUserId = payer, VnpTxnRef = "p4", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Pending },
-            new Payment { PayerUserId = payer, VnpTxnRef = "p5", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Failed },
-            new Payment { PayerUserId = payer, VnpTxnRef = "p6", Purpose = PaymentPurpose.EmployerPlan, Amount = 900_000m, Status = PaymentStatus.Paid, PaidAt = Utc(2, 1) });
+            new Payment { PayerUserId = payer, CompanyProfileId = acme.Id, PlanId = plan.Id, VnpTxnRef = "p1", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Paid, PaidAt = Utc(5, 20) },
+            new Payment { PayerUserId = payer, CandidateId = c1.Id, PlanId = plan.Id, VnpTxnRef = "p2", Purpose = PaymentPurpose.CandidatePremium, Amount = 99_000m, Status = PaymentStatus.Paid, PaidAt = Utc(6, 2) },
+            new Payment { PayerUserId = payer, CompanyProfileId = acme.Id, JobPostingId = backend.Id, VnpTxnRef = "p3", Purpose = PaymentPurpose.EmployerFeatured, Amount = 150_000m, Status = PaymentStatus.Paid, PaidAt = Utc(6, 3) },
+            new Payment { PayerUserId = payer, CompanyProfileId = acme.Id, PlanId = plan.Id, VnpTxnRef = "p4", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Pending },
+            new Payment { PayerUserId = payer, CompanyProfileId = acme.Id, PlanId = plan.Id, VnpTxnRef = "p5", Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000m, Status = PaymentStatus.Failed },
+            new Payment { PayerUserId = payer, CompanyProfileId = acme.Id, PlanId = plan.Id, VnpTxnRef = "p6", Purpose = PaymentPurpose.EmployerPlan, Amount = 900_000m, Status = PaymentStatus.Paid, PaidAt = Utc(2, 1) });
         await fx.Db.SaveChangesAsync();
         return payer;
     }

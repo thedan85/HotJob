@@ -592,17 +592,24 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated != true || (isLoading && hasLoadedOnce))
+        try
         {
-            return;
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated != true || (isLoading && hasLoadedOnce))
+            {
+                return;
+            }
+            await InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                await LoadJobsAsync();
+                StateHasChanged();
+            });
         }
-        await InvokeAsync(async () =>
+        catch (Exception)
         {
-            await LoadAsync();
-            await LoadJobsAsync();
-            StateHasChanged();
-        });
+            // A faulted auth-state task or load must not tear down the circuit.
+        }
     }
 
     public void Dispose() =>

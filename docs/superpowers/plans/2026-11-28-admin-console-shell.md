@@ -22,7 +22,7 @@
 - Blazor pages use `@rendermode InteractiveServer` and call services directly through DI.
 - Keep secrets in `.env.local`/user-secrets, never `appsettings.json`.
 - Do not hand-edit generated migrations or `ApplicationDbContextModelSnapshot.cs`.
-- No admin billing UI.
+- Admin billing UI lives at `/admin/payments` and `/admin/plans`.
 - New CSS: every selector prefixed `admin-` or scoped under `.admin-shell`, use existing `--hj-*` tokens, add a `prefers-reduced-motion` reset, load `css/AdminConsole.css` **before** `css/Theme.css` in `App.razor`.
 - `NavMenu.razor` changes only by deleting its `<AuthorizeView Roles="Admin">` block; its sign-out methods and markup stay intact.
 

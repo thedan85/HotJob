@@ -71,6 +71,25 @@ public sealed class JobVisibilityTests
     }
 
     [Fact]
+    public async Task Repository_UsesInjectedClock_ForPublishedVisibility()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Timed");
+        job.ExpiryDate = new DateTime(2026, 6, 1);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var repo = new JobPostingRepository(fx.Db, new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var detail = await repo.GetPublishedByIdAsync(job.Id);
+        var (items, total) = await repo.BrowsePublishedAsync(null, null, null, null, null, null, null, null, 1, 50);
+
+        Assert.NotNull(detail);
+        Assert.Equal(job.Id, Assert.Single(items).Id);
+        Assert.Equal(1, total);
+    }
+
+    [Fact]
     public async Task EmployerStatusCounts_CountOnlyTheirCompany_IncludingApprovalStates()
     {
         await using var fx = await TestFixture.CreateAsync();

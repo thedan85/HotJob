@@ -89,7 +89,7 @@ public sealed class JobService(
             JobType = request.JobType,
             ExpiryDate = request.ExpiryDate,
             Status = actualStatus,
-            SubmittedForApprovalAt = actualStatus == JobStatus.PendingApproval ? DateTime.UtcNow : null,
+            SubmittedForApprovalAt = actualStatus == JobStatus.PendingApproval ? clock.GetUtcNow().UtcDateTime : null,
             JobSkills = request.Skills
                 .Select(skill => new JobSkill
                 {
@@ -254,7 +254,7 @@ public sealed class JobService(
             if (submittingForApproval || editedAfterReview)
             {
                 requestedStatus = JobStatus.PendingApproval;
-                job.SubmittedForApprovalAt = DateTime.UtcNow;
+                job.SubmittedForApprovalAt = clock.GetUtcNow().UtcDateTime;
                 job.ReviewedAt = null;
                 job.ReviewedByAdminId = null;
                 job.RejectionReason = null;
@@ -979,7 +979,7 @@ public sealed class JobService(
             return ServiceResult<bool>.Fail(ServiceErrorType.Unauthorized, "Candidate profile not found.");
         }
 
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var isOpen = await dbContext.JobPostings
             .AsNoTracking()
             .Where(JobVisibility.OpenToCandidates(now))
@@ -1188,7 +1188,7 @@ public sealed class JobService(
             errors.Add("SalaryMax must be greater than or equal to SalaryMin.");
         }
 
-        if (request.ExpiryDate.HasValue && request.ExpiryDate.Value <= DateTime.UtcNow)
+        if (request.ExpiryDate.HasValue && request.ExpiryDate.Value <= clock.GetUtcNow().UtcDateTime)
         {
             errors.Add("ExpiryDate must be in the future.");
         }
@@ -1444,7 +1444,7 @@ public sealed class JobService(
                 "Resume not found.");
         }
 
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var resumeSkillIds = await dbContext.ResumeSkills
             .AsNoTracking()
             .Where(resumeSkill => resumeSkill.ResumeId == resumeId)

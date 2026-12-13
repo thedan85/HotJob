@@ -196,9 +196,9 @@
                 }
             });
         }
-        catch (Exception exception) when (disposed && (exception is ObjectDisposedException or InvalidOperationException))
+        catch (Exception)
         {
-            // The circuit is gone; there is nothing left to update.
+            // The circuit is gone or the auth-state read faulted; there is nothing left to update.
         }
     }
 
