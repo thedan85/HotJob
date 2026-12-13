@@ -8,6 +8,7 @@ using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
+using Microsoft.AspNetCore.Components;
 
 namespace hotjob.Tests;
 
@@ -248,6 +249,86 @@ public sealed class JobAlertsSettingsUiTests
         Assert.True(
             stub.GetAlertsCalls - callsAfterInitialLoad <= 3,
             $"Expected coalesced reloads, saw {stub.GetAlertsCalls - callsAfterInitialLoad} for 5 signals.");
+    }
+
+
+    [Fact]
+    public async Task ToggleDuringFreshPrincipalRecheck_AfterIdentitySwitch_DoesNotWriteForPreviousUser()
+    {
+        var stub = new StubJobAlertService
+        {
+            FeedForUser = userId => userId == "candidate-1"
+                ? FeedWith(Alert("Private alert title", new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc)))
+                : EmptyFeed()
+        };
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Candidate"],
+            UserId = "candidate-1",
+            JobAlertService = stub,
+            Inbox = new StubInbox(),
+            GateAuthStateReads = true
+        });
+        await ui.RenderAsync(typeof(JobAlerts));
+        Assert.Contains("Private alert title", await ui.HtmlAsync());
+        Assert.Contains("Receive job alerts", await ui.HtmlAsync());
+
+        var gated = Assert.IsType<GatedAuthStateProvider>(ui.GatedAuthProvider);
+        gated.Arm();
+        var toggling = ui.InvokeAsync(
+            ui.Single<JobAlerts>(), "ToggleJobAlertsAsync", new ChangeEventArgs { Value = false });
+        await gated.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await ui.Fixture.SeedUserAsync("toggle-second@example.test", role: AppRoles.Candidate);
+        var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, ["Candidate"]));
+        gated.Release.TrySetResult();
+        await toggling;
+
+        Assert.Equal(0, stub.SetEnabledCalls);
+        await ui.WaitForHtmlAsync(html =>
+            !html.Contains("Private alert title") && html.Contains("No alerts yet"));
+        Assert.DoesNotContain("Job alerts turned off.", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task MarkAllReadDuringFreshPrincipalRecheck_AfterIdentitySwitch_DoesNotWriteForPreviousUser()
+    {
+        var stub = new StubJobAlertService
+        {
+            FeedForUser = userId => userId == "candidate-1"
+                ? FeedWith(Alert("Private alert title", new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc)))
+                : EmptyFeed()
+        };
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Candidate"],
+            UserId = "candidate-1",
+            JobAlertService = stub,
+            Inbox = new StubInbox(),
+            GateAuthStateReads = true
+        });
+        await ui.RenderAsync(typeof(JobAlerts));
+        Assert.Contains("Private alert title", await ui.HtmlAsync());
+        Assert.Contains("Mark all as read", await ui.HtmlAsync());
+
+        var gated = Assert.IsType<GatedAuthStateProvider>(ui.GatedAuthProvider);
+        gated.Arm();
+        var marking = ui.InvokeAsync(ui.Single<JobAlerts>(), "MarkAllReadAsync");
+        await gated.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await ui.Fixture.SeedUserAsync("markread-second@example.test", role: AppRoles.Candidate);
+        var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, ["Candidate"]));
+        gated.Release.TrySetResult();
+        await marking;
+
+        Assert.Equal(0, stub.MarkAllReadCalls);
+        await ui.WaitForHtmlAsync(html =>
+            !html.Contains("Private alert title") && html.Contains("No alerts yet"));
+        Assert.DoesNotContain("marked as read", await ui.HtmlAsync());
     }
 
     private sealed class StubInbox : INotificationInboxService

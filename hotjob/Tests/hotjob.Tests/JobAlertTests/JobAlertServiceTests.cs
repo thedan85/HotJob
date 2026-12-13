@@ -843,17 +843,32 @@ public sealed class JobAlertServiceTests
 
 
     [Fact]
-    public async Task MatchScoreSaveFailureForOneCandidate_DoesNotPoisonRemainingCandidates()
+    public async Task MatchScoreSaveFailureForOneCandidate_DoesNotPoisonRemainingCandidates_AndSweepRetriesIt()
     {
         var interceptor = new FailMatchScoreSaveInterceptor();
-        await using var fx = await TestFixture.CreateAsync(
-            services => services.AddDbContext<ApplicationDbContext>(
-                options => options.AddInterceptors(interceptor)));
-        using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
+        await using var fx = await TestFixture.CreateAsync(services =>
+        {
+            services.AddDbContext<ApplicationDbContext>(
+                options => options.AddInterceptors(interceptor));
+            services.AddScoped<IJobAlertService>(sp => new JobAlertService(
+                sp.GetRequiredService<ApplicationDbContext>(),
+                new OkMatchScores(),
+                Options.Create(new JobAlertsOptions { MinMatchPercent = 60 }),
+                clock,
+                NullLogger<JobAlertService>.Instance));
+        });
+        using var temp = new TempModelDirectory();
 
-        var poisoned = await MatchTestData.CreateCandidateAsync(fx, "poisoned@example.com", ("C#", 3));
-        var healthy = await MatchTestData.CreateCandidateAsync(fx, "healthy@example.com", ("C#", 3));
+        var firstCandidate = await MatchTestData.CreateCandidateAsync(fx, "poison-first@example.com", ("C#", 3));
+        var secondCandidate = await MatchTestData.CreateCandidateAsync(fx, "poison-second@example.com", ("C#", 3));
+        // Fan-out enumerates candidates OrderBy(UserId): poison the first-enumerated
+        // candidate deterministically, whatever order the provider would choose.
+        var poisoned = string.CompareOrdinal(firstCandidate.Candidate.UserId, secondCandidate.Candidate.UserId) <= 0
+            ? firstCandidate
+            : secondCandidate;
+        var healthy = poisoned.Candidate.Id == firstCandidate.Candidate.Id ? secondCandidate : firstCandidate;
+        Assert.True(string.CompareOrdinal(poisoned.Candidate.UserId, healthy.Candidate.UserId) < 0);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var job = await MatchTestData.CreateJobAsync(
@@ -872,6 +887,30 @@ public sealed class JobAlertServiceTests
         Assert.Equal(healthy.Candidate.UserId, alert.UserId);
         Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking()
             .CountAsync(score => score.JobPostingId == job.Id));
+
+        // Partial failure leaves the completion marker unset, so the sweep retries
+        // the failed candidate (and only that one) on its next pass.
+        Assert.Null(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+
+        var sweep = new JobAlertFanOutSweepService(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<JobAlertFanOutSweepService>.Instance);
+        Assert.Equal(1, await sweep.ReconcileOnceAsync());
+
+        var allAlerts = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, allAlerts.Count);
+        Assert.Contains(allAlerts, row => row.UserId == poisoned.Candidate.UserId);
+        Assert.Contains(allAlerts, row => row.UserId == healthy.Candidate.UserId);
+        Assert.NotNull(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+        Assert.Equal(0, await sweep.ReconcileOnceAsync());
+        Assert.Equal(2, await fx.Db.Notifications.AsNoTracking().CountAsync());
     }
 
     [Fact]
@@ -907,6 +946,49 @@ public sealed class JobAlertServiceTests
 
         Assert.Equal(0, await sweep.ReconcileOnceAsync());
         Assert.Equal(1, await fx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+
+    [Fact]
+    public async Task FanOutSweep_SkipsJobsWhoseCompanyIsNotApproved_UntilReactivated()
+    {
+        var clock = new FakeTimeProvider(Start);
+        await using var fx = await TestFixture.CreateAsync(services =>
+            services.AddScoped<IJobAlertService>(sp => new JobAlertService(
+                sp.GetRequiredService<ApplicationDbContext>(),
+                new OkMatchScores(),
+                Options.Create(new JobAlertsOptions { MinMatchPercent = 60 }),
+                clock,
+                NullLogger<JobAlertService>.Instance)));
+        var candidate = await MatchTestData.CreateCandidateAsync(fx, "sweep-hidden@example.com", ("C#", 3));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        company.Status = CompanyStatus.Pending;
+        await fx.Db.SaveChangesAsync();
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], title: "Backend engineer");
+        fx.Db.ChangeTracker.Clear();
+
+        var sweep = new JobAlertFanOutSweepService(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<JobAlertFanOutSweepService>.Instance);
+
+        Assert.Equal(0, await sweep.ReconcileOnceAsync());
+        Assert.Equal(0, await fx.Db.Notifications.AsNoTracking().CountAsync());
+        Assert.Null(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+
+        var trackedCompany = await fx.Db.CompanyProfiles.SingleAsync(row => row.Id == company.Id);
+        trackedCompany.Status = CompanyStatus.Approved;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        Assert.Equal(1, await sweep.ReconcileOnceAsync());
+        var alert = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(candidate.Candidate.UserId, alert.UserId);
     }
 
     private sealed class OkMatchScores : IMatchScoreService

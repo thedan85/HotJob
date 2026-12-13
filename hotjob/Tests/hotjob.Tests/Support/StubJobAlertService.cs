@@ -20,6 +20,10 @@ public sealed class StubJobAlertService : IJobAlertService
 
     public int GetAlertsCalls { get; private set; }
 
+    public int SetEnabledCalls { get; private set; }
+
+    public int MarkAllReadCalls { get; private set; }
+
     public TaskCompletionSource? GetAlertsStarted { get; set; }
 
     public TaskCompletionSource? GetAlertsRelease { get; set; }
@@ -67,11 +71,17 @@ public sealed class StubJobAlertService : IJobAlertService
     public Task<ServiceResult<bool>> SetJobAlertsEnabledAsync(
         string? userId,
         bool enabled,
-        CancellationToken cancellationToken = default) =>
-        Task.FromResult(ServiceResult<bool>.Ok(enabled));
+        CancellationToken cancellationToken = default)
+    {
+        SetEnabledCalls++;
+        return Task.FromResult(ServiceResult<bool>.Ok(enabled));
+    }
 
     public Task<ServiceResult<int>> MarkAllReadAsync(
         string? userId,
-        CancellationToken cancellationToken = default) =>
-        Task.FromResult(ServiceResult<int>.Ok(0));
+        CancellationToken cancellationToken = default)
+    {
+        MarkAllReadCalls++;
+        return Task.FromResult(ServiceResult<int>.Ok(0));
+    }
 }

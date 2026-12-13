@@ -1,5 +1,6 @@
 using hotjob.Data;
 using hotjob.Models.Job;
+using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.JobAlerts;
@@ -63,6 +64,8 @@ public sealed class JobAlertFanOutSweepService(
             .Where(job => job.Status == JobStatus.Published
                 && job.AlertsFanOutCompletedAt == null
                 && (job.ExpiryDate == null || job.ExpiryDate > now))
+            .WhereCompanyApproved()
+            .Where(job => job.Company.IsActive)
             .OrderBy(job => job.Id)
             .Take(BatchSize)
             .Select(job => job.Id)

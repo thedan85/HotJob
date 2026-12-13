@@ -62,6 +62,7 @@ public sealed class JobAlertService(
             .AsNoTracking()
             .Where(candidate => candidate.User.IsActive && candidate.JobAlertsEnabled)
             .Select(candidate => candidate.UserId)
+            .OrderBy(userId => userId)
             .ToListAsync(cancellationToken);
 
         if (candidateUserIds.Count == 0)
@@ -93,6 +94,7 @@ public sealed class JobAlertService(
         var created = 0;
         var scored = 0;
         var unavailable = 0;
+        var failures = 0;
         var cancelled = false;
 
         foreach (var userId in candidateUserIds)
@@ -140,6 +142,7 @@ public sealed class JobAlertService(
                     // ponytail: a concurrent publish can win the unique (UserId, Kind,
                     // RelatedJobPostingId) race; keep the other candidates' alerts and move on.
                     dbContext.Entry(notification).State = EntityState.Detached;
+                    failures++;
                     logger.LogWarning(
                         exception,
                         "Job alert for user {UserId} and job {JobId} already exists; skipped the duplicate.",
@@ -186,6 +189,7 @@ public sealed class JobAlertService(
                 // SaveChanges. Lists above are materialized and committed alerts are
                 // already saved, so clearing the tracker is safe here.
                 dbContext.ChangeTracker.Clear();
+                failures++;
                 logger.LogWarning(
                     exception,
                     "Job alert generation failed for user {UserId} on job {JobId}; continuing with the remaining candidates.",
@@ -200,7 +204,10 @@ public sealed class JobAlertService(
                 job.Id, unavailable);
         }
 
-        if (!cancelled)
+        // Only a fully successful fan-out earns the marker: any caught per-candidate
+        // failure (duplicate race included) leaves it null so the sweep retries,
+        // where alreadyNotified dedupe makes the retry create only the missing alerts.
+        if (!cancelled && failures == 0)
         {
             await MarkFanOutCompletedAsync(job.Id, now, cancellationToken);
         }
