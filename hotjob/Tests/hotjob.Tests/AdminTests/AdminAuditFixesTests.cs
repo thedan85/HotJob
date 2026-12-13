@@ -178,13 +178,13 @@ public sealed class AdminAuditFixesTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var admin = new ApplicationUser { UserName = "seed-admin@example.com", Email = "seed-admin@example.com", EmailConfirmed = true };
-        Assert.True((await fx.UserManager.CreateAsync(admin, "Admin123!")).Succeeded);
+        Assert.True((await fx.UserManager.CreateAsync(admin, "Admin123!Pass")).Succeeded);
         var candidateUser = new ApplicationUser { UserName = "seed-cand@example.com", Email = "seed-cand@example.com", EmailConfirmed = true };
         Assert.True((await fx.UserManager.CreateAsync(candidateUser, "Candidate123!")).Succeeded);
 
         var seed = new SeedOptions
         {
-            Admins = [new SeedAdminAccount { Email = "seed-admin@example.com", Password = "Admin123!" }],
+            Admins = [new SeedAdminAccount { Email = "seed-admin@example.com", Password = "Admin123!Pass" }],
             CandidateEmail = "seed-cand@example.com",
             CandidatePassword = "Candidate123!"
         };
@@ -307,7 +307,7 @@ public sealed class AdminAuditFixesTests
         var adminId = await SignInAdminAsync(fx);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "rev4@example.com");
-        var reporter = await fx.SeedUserAsync("reporter4@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var reporter = await fx.SeedUserAsync("reporter4@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var review = new Review { CompanyProfileId = company.Id, CandidateId = candidate.Id, RatingScore = 1, ReviewText = "Abuse" };
         fx.Db.Reviews.Add(review);
         await fx.Db.SaveChangesAsync();
@@ -518,7 +518,7 @@ public sealed class AdminAuditFixesTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var adminId = await SignInAdminAsync(fx);
-        var user = await fx.SeedUserAsync("alice44@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("alice44@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Alice Nguyen", Address = "12 Le Loi" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -564,7 +564,7 @@ public sealed class AdminAuditFixesTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
         await SignInAdminAsync(fx);
-        var user = await fx.SeedUserAsync("alice45@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("alice45@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Alice Nguyen" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -646,7 +646,7 @@ public sealed class AdminAuditFixesTests
     public async Task Resume_SecondPrimary_ViolatesGeneratedColumnUniqueIndex()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("prim25@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("prim25@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Prim" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -671,7 +671,7 @@ public sealed class AdminAuditFixesTests
     {
         var cs = NamedCs();
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
-        var user = await fx.SeedUserAsync("cap25@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("cap25@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Cap" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();

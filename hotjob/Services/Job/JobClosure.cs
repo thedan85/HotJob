@@ -50,6 +50,16 @@ internal static class JobClosure
     {
         var rejected = 0;
         var candidateUserIds = new List<string>();
+        var openUserIds = applications
+            .Where(row => OpenStatuses.Contains(row.CurrentStatus))
+            .Select(row => row.Candidate.UserId)
+            .Distinct()
+            .ToList();
+        var activeUserIds = (await dbContext.Users
+            .AsNoTracking()
+            .Where(user => openUserIds.Contains(user.Id) && user.IsActive)
+            .Select(user => user.Id)
+            .ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
         foreach (var application in applications.Where(row => OpenStatuses.Contains(row.CurrentStatus)))
         {
             var expectedStatus = application.CurrentStatus;
@@ -72,19 +82,22 @@ internal static class JobClosure
                 Notes = historyNote,
                 ChangedAt = now
             });
-            dbContext.Notifications.Add(new Notification
+            if (activeUserIds.Contains(application.Candidate.UserId))
             {
-                UserId = application.Candidate.UserId,
-                Title = "Application closed",
-                Content = cancelledInterviews > 0
-                    ? $"The job \"{job.Title}\" is no longer open, so your application was closed and your scheduled interview was cancelled."
-                    : $"The job \"{job.Title}\" is no longer open, so your application was closed.",
-                RelatedJobPostingId = job.Id,
-                IsRead = false,
-                CreatedAt = now
-            });
+                dbContext.Notifications.Add(new Notification
+                {
+                    UserId = application.Candidate.UserId,
+                    Title = "Application closed",
+                    Content = cancelledInterviews > 0
+                        ? $"The job \"{job.Title}\" is no longer open, so your application was closed and your scheduled interview was cancelled."
+                        : $"The job \"{job.Title}\" is no longer open, so your application was closed.",
+                    RelatedJobPostingId = job.Id,
+                    IsRead = false,
+                    CreatedAt = now
+                });
+                candidateUserIds.Add(application.Candidate.UserId);
+            }
             rejected++;
-            candidateUserIds.Add(application.Candidate.UserId);
         }
 
         return (rejected, candidateUserIds.Distinct().ToList());

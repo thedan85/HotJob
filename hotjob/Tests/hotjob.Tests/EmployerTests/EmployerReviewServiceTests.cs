@@ -19,7 +19,7 @@ public sealed class EmployerReviewServiceTests
 
     private static async Task<string> SeedEmployerAsync(TestFixture fx, int companyId)
     {
-        var user = await fx.SeedUserAsync("hr@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("hr@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = user.Id,
@@ -45,7 +45,7 @@ public sealed class EmployerReviewServiceTests
         var baseTime = DateTime.UtcNow.AddDays(-1);
         for (var i = 0; i < scores.Length; i++)
         {
-            var user = await fx.SeedUserAsync($"reviewer{i}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            var user = await fx.SeedUserAsync($"reviewer{i}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
             var candidate = new Candidate { UserId = user.Id, FullName = $"Reviewer {i}" };
             fx.Db.Candidates.Add(candidate);
             await fx.Db.SaveChangesAsync();
@@ -71,7 +71,7 @@ public sealed class EmployerReviewServiceTests
         var ownerId = await SeedEmployerAsync(fx, companyId);
         await SeedReviewsAsync(fx, companyId, 5, 4, 4, 1);
         // A deleted 5 must not count anywhere.
-        var spyUser = await fx.SeedUserAsync("reviewer-spam@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var spyUser = await fx.SeedUserAsync("reviewer-spam@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var deletedCandidate = new Candidate { UserId = spyUser.Id, FullName = "Spam" };
         fx.Db.Candidates.Add(deletedCandidate);
         await fx.Db.SaveChangesAsync();

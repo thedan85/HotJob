@@ -19,7 +19,7 @@ public sealed class PaymentResultPageTests
     public async Task PendingPayment_SpoofedSuccessQuery_RendersFailureWithStoredAmount()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("payer@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("payer@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Payments.Add(new Payment
         {
             PayerUserId = user.Id,
@@ -47,7 +47,7 @@ public sealed class PaymentResultPageTests
     public async Task PaidPayment_RendersSuccessFromStoredStatus()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("paid@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("paid@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Payments.Add(new Payment
         {
             PayerUserId = user.Id,

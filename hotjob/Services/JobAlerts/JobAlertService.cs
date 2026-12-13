@@ -109,7 +109,13 @@ public sealed class JobAlertService(
             scored++;
             try
             {
-                var best = await BestScoreAsync(userId, job.Id, resumeIds, cancellationToken);
+                var (best, scoreFailed) = await BestScoreAsync(userId, job.Id, resumeIds, cancellationToken);
+                if (scoreFailed)
+                {
+                    // A scorer error is retryable: leave the fan-out marker unset so the
+                    // sweep re-scores instead of completing with a missing/understated alert.
+                    failures++;
+                }
                 if (best is null)
                 {
                     unavailable++;
@@ -363,23 +369,33 @@ public sealed class JobAlertService(
         return ServiceResult<int>.Ok(updated);
     }
 
-    private async Task<MatchScoreDto?> BestScoreAsync(
+    private async Task<(MatchScoreDto? Best, bool Failed)> BestScoreAsync(
         string userId,
         int jobId,
         IReadOnlyList<int> resumeIds,
         CancellationToken cancellationToken)
     {
         MatchScoreDto? best = null;
+        var failed = false;
         foreach (var resumeId in resumeIds)
         {
             var result = await matchScoreService.GetAsync(
                 userId, jobId, resumeId, cancellationToken);
-            if (!result.Success || result.Data is not { Available: true } score)
+            if (!result.Success)
+            {
+                // Only a transient scorer conflict is worth a sweep retry; a permanent
+                // validation/not-found failure must not keep the fan-out marker unset forever.
+                failed |= result.ErrorType == ServiceErrorType.Conflict;
+                logger.LogWarning(
+                    "Match score lookup failed for user {UserId} on job {JobId} resume {ResumeId}: {Errors}",
+                    userId, jobId, resumeId, string.Join("; ", result.Errors));
+                continue;
+            }
+            if (result.Data is not { Available: true } score)
             {
                 logger.LogWarning(
-                    "Match score unavailable for user {UserId} on job {JobId} resume {ResumeId}: {Errors} {Message}",
-                    userId, jobId, resumeId,
-                    string.Join("; ", result.Errors), result.Data?.Message);
+                    "Match score unavailable for user {UserId} on job {JobId} resume {ResumeId}: {Message}",
+                    userId, jobId, resumeId, result.Data?.Message);
                 continue;
             }
 
@@ -389,7 +405,7 @@ public sealed class JobAlertService(
             }
         }
 
-        return best;
+        return (best, failed);
     }
 
     private Task MarkFanOutCompletedAsync(int jobId, DateTime now, CancellationToken cancellationToken) =>

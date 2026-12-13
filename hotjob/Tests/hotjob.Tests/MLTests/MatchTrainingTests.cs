@@ -101,7 +101,7 @@ public sealed class MatchTrainingTests
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 5);
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 5);
-        var trainer = await fx.SeedUserAsync("trainer-guard@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-guard@example.com", "Str0ng!Pass1", AppRoles.Admin);
 
         var service = CreateService(fx, temp, clock);
         var result = await service.TrainAsync(trainer.Id);
@@ -133,7 +133,7 @@ public sealed class MatchTrainingTests
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 4);
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 46);
-        var trainer = await fx.SeedUserAsync("trainer-class@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-class@example.com", "Str0ng!Pass1", AppRoles.Admin);
 
         var service = CreateService(fx, temp, clock);
         var result = await service.TrainAsync(trainer.Id);
@@ -223,7 +223,7 @@ public sealed class MatchTrainingTests
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 25);
-        var trainer = await fx.SeedUserAsync("trainer-promote@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-promote@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var service = CreateService(fx, temp, clock);
 
         var first = await service.TrainAsync(trainer.Id);
@@ -294,7 +294,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "audit-train@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-audit@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-audit@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -317,7 +317,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "real-train@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-synthetic@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-synthetic@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -353,7 +353,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "deactivated-train@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-deactivated@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-deactivated@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -389,7 +389,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "snapshot-train@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-snapshot@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-snapshot@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -425,7 +425,7 @@ public sealed class MatchTrainingTests
             var clock = new FakeTimeProvider(Start);
             var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "concurrent-train@example.com", ("C#", 5));
             var company = await MatchTestData.CreateCompanyAsync(fx);
-            var trainer = await fx.SeedUserAsync("trainer-concurrent@example.com", "Str0ng!Pass", AppRoles.Admin);
+            var trainer = await fx.SeedUserAsync("trainer-concurrent@example.com", "Str0ng!Pass1", AppRoles.Admin);
             var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
             var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
             await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -513,7 +513,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "legacy-model@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-legacy@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-legacy@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -560,7 +560,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "orphan-file@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-orphan@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-orphan@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -590,7 +590,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "missing-file@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-missing-file@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-missing-file@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -619,7 +619,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "force-promote@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-force@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-force@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -657,7 +657,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "force-retire@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-retire@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-retire@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -691,7 +691,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "force-nonadmin@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-force-nonadmin@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-force-nonadmin@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -721,7 +721,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "copied-file@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-copied@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-copied@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -746,7 +746,7 @@ public sealed class MatchTrainingTests
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-single@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-single@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
 
@@ -800,7 +800,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "null-skills@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-null@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-null@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
@@ -831,7 +831,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "erasure-victim-train@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer-erasure@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer-erasure@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);

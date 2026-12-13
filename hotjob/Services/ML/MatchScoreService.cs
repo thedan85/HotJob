@@ -1198,6 +1198,9 @@ public sealed class MatchScoreService(
             }
             catch (DbUpdateException exception)
             {
+                // Detach the failed insert before returning: leaving it Added poisons
+                // every later SaveChanges on this shared context (job-alert fan-out).
+                dbContext.Entry(existing).State = EntityState.Detached;
                 if (!IsDuplicateKeyFailure(exception) || attempt >= 2)
                 {
                     return ServiceResult<ScoredMatch>.Fail(
@@ -1205,7 +1208,6 @@ public sealed class MatchScoreService(
                         "Your match score could not be calculated right now. Please try again.");
                 }
 
-                dbContext.Entry(existing).State = EntityState.Detached;
                 var winner = await dbContext.MatchScores.FirstOrDefaultAsync(
                     row => row.JobPostingId == jobId && row.ResumeId == resolvedResumeId.Value,
                     cancellationToken);

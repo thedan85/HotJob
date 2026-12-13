@@ -765,9 +765,9 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, companyId, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
-        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer { UserId = memberUser.Id, CompanyProfileId = companyId, FullName = "Member", MembershipStatus = MembershipStatus.Active });
-        var rejectedUser = await fx.SeedUserAsync("rejected@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var rejectedUser = await fx.SeedUserAsync("rejected@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer { UserId = rejectedUser.Id, CompanyProfileId = companyId, FullName = "Rejected", MembershipStatus = MembershipStatus.Rejected });
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
