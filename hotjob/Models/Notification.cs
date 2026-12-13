@@ -56,6 +56,14 @@ public class Notification
     /// <summary>Job this notification refers to, when it is about a specific posting.</summary>
     public int? RelatedJobPostingId { get; set; }
 
+    /// <summary>
+    /// Database-generated key: the related job for JobAlert rows, null otherwise.
+    /// Backs the portable unique (UserId, JobAlertJobKey) index — MySQL has no
+    /// partial indexes, so a filtered index would be silently dropped by Pomelo.
+    /// Never set by application code.
+    /// </summary>
+    public int? JobAlertJobKey { get; set; }
+
     public bool IsRead { get; set; }
 
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

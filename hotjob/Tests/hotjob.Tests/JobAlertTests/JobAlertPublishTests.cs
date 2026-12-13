@@ -318,6 +318,92 @@ public sealed class JobAlertPublishTests
     }
 
 
+
+    [Fact]
+    public async Task PublishedUpdate_FanOutFailure_RetriesThreeAttemptsAndLogsEach()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var alerts = new FailingJobAlertService();
+        var logger = new CapturingLogger<JobService>();
+        using var provider = new ServiceCollection()
+            .AddSingleton<hotjob.Services.JobAlerts.IJobAlertService>(alerts)
+            .BuildServiceProvider();
+        var service = new JobService(
+            fx.Db,
+            new JobPostingRepository(fx.Db),
+            new EntitlementService(fx.Db, TimeProvider.System),
+            alerts,
+            logger,
+            TimeProvider.System,
+            scopeFactory: provider.GetRequiredService<IServiceScopeFactory>());
+        var create = NewRequest(skillId, categoryId, JobStatus.Published);
+        var created = await service.CreateAsync(userId, create);
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        await fx.ApproveJobAsync(created.Data!.Id);
+
+        var published = await service.UpdateAsync(
+            userId, created.Data.Id, UpdateRequest(create, JobStatus.Published));
+
+        Assert.True(published.Success, string.Join("; ", published.Errors));
+        Assert.Equal(JobStatus.Published, published.Data!.Status);
+        await alerts.ThirdCall.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (logger.Entries.Count(entry => entry.Level == LogLevel.Error) < 3
+            && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        Assert.Equal(3, alerts.Calls);
+        var errors = logger.Entries.Where(entry => entry.Level == LogLevel.Error).ToList();
+        Assert.Equal(3, errors.Count);
+        Assert.All(errors, entry =>
+        {
+            Assert.Contains(created.Data.Id.ToString(), entry.Message, StringComparison.Ordinal);
+            Assert.Contains("attempt", entry.Message, StringComparison.OrdinalIgnoreCase);
+        });
+    }
+
+    private sealed class FailingJobAlertService : hotjob.Services.JobAlerts.IJobAlertService
+    {
+        private int calls;
+
+        public int Calls => Volatile.Read(ref calls);
+
+        public TaskCompletionSource ThirdCall { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<int> NotifyForPublishedJobAsync(
+            int jobPostingId, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref calls) >= 3)
+            {
+                ThirdCall.TrySetResult();
+            }
+
+            throw new InvalidOperationException("alert backend unavailable");
+        }
+
+        public Task<hotjob.Services.Common.ServiceResult<hotjob.DTOs.JobAlerts.JobAlertsPageDto>> GetAlertsAsync(
+            string? userId, int page, int pageSize, CancellationToken cancellationToken = default) =>
+            Task.FromResult(hotjob.Services.Common.ServiceResult<hotjob.DTOs.JobAlerts.JobAlertsPageDto>.Ok(
+                new hotjob.DTOs.JobAlerts.JobAlertsPageDto(Array.Empty<hotjob.DTOs.JobAlerts.JobAlertDto>(), 0, 0, page, pageSize)));
+
+        public Task<hotjob.Services.Common.ServiceResult<bool>> GetJobAlertsEnabledAsync(
+            string? userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(hotjob.Services.Common.ServiceResult<bool>.Ok(true));
+
+        public Task<hotjob.Services.Common.ServiceResult<bool>> SetJobAlertsEnabledAsync(
+            string? userId, bool enabled, CancellationToken cancellationToken = default) =>
+            Task.FromResult(hotjob.Services.Common.ServiceResult<bool>.Ok(enabled));
+
+        public Task<hotjob.Services.Common.ServiceResult<int>> MarkAllReadAsync(
+            string? userId, CancellationToken cancellationToken = default) =>
+            Task.FromResult(hotjob.Services.Common.ServiceResult<int>.Ok(0));
+    }
+
     private sealed class CapturingLogger<T> : ILogger<T>
     {
         public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = new();

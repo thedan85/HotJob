@@ -1,5 +1,7 @@
+using hotjob.Data;
 using hotjob.DTOs.ML;
 using hotjob.Models;
+using hotjob.Models.ML;
 using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Services.Billing;
@@ -9,6 +11,7 @@ using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -836,6 +839,125 @@ public sealed class JobAlertServiceTests
         public Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
             string? trainedByUserId, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
+    }
+
+
+    [Fact]
+    public async Task MatchScoreSaveFailureForOneCandidate_DoesNotPoisonRemainingCandidates()
+    {
+        var interceptor = new FailMatchScoreSaveInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(
+                options => options.AddInterceptors(interceptor)));
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+
+        var poisoned = await MatchTestData.CreateCandidateAsync(fx, "poisoned@example.com", ("C#", 3));
+        var healthy = await MatchTestData.CreateCandidateAsync(fx, "healthy@example.com", ("C#", 3));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], title: "Backend engineer");
+        interceptor.PoisonResumeId = await fx.Db.Resumes.AsNoTracking()
+            .Where(resume => resume.CandidateId == poisoned.Candidate.Id)
+            .Select(resume => resume.Id)
+            .SingleAsync();
+        fx.Db.ChangeTracker.Clear();
+        interceptor.Arm();
+
+        var created = await CreateService(fx, temp, clock).NotifyForPublishedJobAsync(job.Id);
+
+        Assert.Equal(1, created);
+        var alert = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(healthy.Candidate.UserId, alert.UserId);
+        Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking()
+            .CountAsync(score => score.JobPostingId == job.Id));
+    }
+
+    [Fact]
+    public async Task FanOutSweep_RerunsJobsWithoutCompletionMarker_ThenSkipsCompleted()
+    {
+        var clock = new FakeTimeProvider(Start);
+        await using var fx = await TestFixture.CreateAsync(services =>
+            services.AddScoped<IJobAlertService>(sp => new JobAlertService(
+                sp.GetRequiredService<ApplicationDbContext>(),
+                new OkMatchScores(),
+                Options.Create(new JobAlertsOptions { MinMatchPercent = 60 }),
+                clock,
+                NullLogger<JobAlertService>.Instance)));
+        var candidate = await MatchTestData.CreateCandidateAsync(fx, "swept@example.com", ("C#", 3));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], title: "Backend engineer");
+        fx.Db.ChangeTracker.Clear();
+
+        var sweep = new JobAlertFanOutSweepService(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<JobAlertFanOutSweepService>.Instance);
+
+        Assert.Equal(1, await sweep.ReconcileOnceAsync());
+        var alert = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(candidate.Candidate.UserId, alert.UserId);
+        Assert.NotNull(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+
+        Assert.Equal(0, await sweep.ReconcileOnceAsync());
+        Assert.Equal(1, await fx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    private sealed class OkMatchScores : IMatchScoreService
+    {
+        public Task<ServiceResult<MatchScoreDto>> GetAsync(
+            string? userId, int jobId, int? resumeId = null, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ServiceResult<MatchScoreDto>.Ok(
+                new MatchScoreDto(true, jobId, resumeId ?? 0, 100, "test", null, null)));
+
+        public Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
+            int candidateId, int jobId, int resumeId, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<ServiceResult<IReadOnlyDictionary<int, double>>> GetStoredForJobsAsync(
+            string? userId, IReadOnlyList<int> jobIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult(ServiceResult<IReadOnlyDictionary<int, double>>.Ok(new Dictionary<int, double>()));
+
+        public Task<ServiceResult<AdvancedMatchScoreDto>> GetAdvancedAsync(
+            string? userId, int jobId, int resumeId, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
+            string? trainedByUserId, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+    }
+
+    private sealed class FailMatchScoreSaveInterceptor : SaveChangesInterceptor
+    {
+        private int armed;
+
+        public int PoisonResumeId { get; set; } = -1;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            // Fails every save attempt that includes the poisoned resume's staged
+            // MatchScore: without tracker clearing that entry would poison all
+            // later candidates' saves in the same fan-out.
+            if (Volatile.Read(ref armed) == 1
+                && eventData.Context!.ChangeTracker.Entries<MatchScore>()
+                    .Any(entry => entry.State == EntityState.Added && entry.Entity.ResumeId == PoisonResumeId))
+            {
+                throw new DbUpdateException("Simulated match-score save failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class CapturingLogger<T> : ILogger<T>

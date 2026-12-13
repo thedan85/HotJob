@@ -132,12 +132,21 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.IsRead });
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.Kind, x.CreatedAt });
-        // ponytail: filtered to JobAlert rows only, so other kinds may repeat for the same job.
-        // Job alerts have both values set, making (candidate, job) unique; the service also checks first.
+        // Portable JobAlert-only uniqueness: a stored generated column carries the job id
+        // for JobAlert rows and NULL for every other kind (NULLs stay distinct), so other
+        // kinds may repeat for the same job on MySQL and SQLite alike. The service also
+        // checks first. Migration DDL (MySQL): ADD COLUMN JobAlertJobKey int NULL
+        // GENERATED ALWAYS AS (CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId
+        // ELSE NULL END) STORED, drop the old (UserId, Kind, RelatedJobPostingId) unique
+        // index, then CREATE UNIQUE INDEX on (UserId, JobAlertJobKey).
         modelBuilder.Entity<Notification>()
-            .HasIndex(x => new { x.UserId, x.Kind, x.RelatedJobPostingId })
-            .IsUnique()
-            .HasFilter("Kind = 'JobAlert'");
+            .Property(x => x.JobAlertJobKey)
+            .HasComputedColumnSql(
+                "CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END",
+                stored: true);
+        modelBuilder.Entity<Notification>()
+            .HasIndex(x => new { x.UserId, x.JobAlertJobKey })
+            .IsUnique();
         modelBuilder.Entity<Notification>()
             .HasOne(x => x.RelatedJob).WithMany().HasForeignKey(x => x.RelatedJobPostingId)
             .OnDelete(DeleteBehavior.SetNull);

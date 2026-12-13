@@ -66,6 +66,7 @@ public sealed class JobAlertService(
 
         if (candidateUserIds.Count == 0)
         {
+            await MarkFanOutCompletedAsync(job.Id, now, cancellationToken);
             return 0;
         }
 
@@ -92,6 +93,7 @@ public sealed class JobAlertService(
         var created = 0;
         var scored = 0;
         var unavailable = 0;
+        var cancelled = false;
 
         foreach (var userId in candidateUserIds)
         {
@@ -174,11 +176,16 @@ public sealed class JobAlertService(
                 logger.LogWarning(
                     "Job alert generation for job {JobId} cancelled at user {UserId}; a re-invocation resumes the remaining candidates.",
                     job.Id, userId);
+                cancelled = true;
                 break;
             }
             catch (Exception exception)
             {
-                DetachStagedAlerts(userId, job.Id);
+                // Scoring may have staged MatchScore rows on this shared context before
+                // failing; detaching only the Notification would poison every later
+                // SaveChanges. Lists above are materialized and committed alerts are
+                // already saved, so clearing the tracker is safe here.
+                dbContext.ChangeTracker.Clear();
                 logger.LogWarning(
                     exception,
                     "Job alert generation failed for user {UserId} on job {JobId}; continuing with the remaining candidates.",
@@ -191,6 +198,11 @@ public sealed class JobAlertService(
             logger.LogWarning(
                 "Job alerts unavailable for every candidate on job {JobId}: {Count} candidate(s) had no available score.",
                 job.Id, unavailable);
+        }
+
+        if (!cancelled)
+        {
+            await MarkFanOutCompletedAsync(job.Id, now, cancellationToken);
         }
 
         return created;
@@ -373,22 +385,17 @@ public sealed class JobAlertService(
         return best;
     }
 
+    private Task MarkFanOutCompletedAsync(int jobId, DateTime now, CancellationToken cancellationToken) =>
+        dbContext.JobPostings
+            .Where(job => job.Id == jobId && job.AlertsFanOutCompletedAt == null)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(job => job.AlertsFanOutCompletedAt, now),
+                cancellationToken);
+
     private Task<bool> IsActiveUserAsync(string userId, CancellationToken cancellationToken) =>
         dbContext.Users
             .AsNoTracking()
             .AnyAsync(user => user.Id == userId && user.IsActive, cancellationToken);
-
-    private void DetachStagedAlerts(string userId, int jobId)
-    {
-        foreach (var entry in dbContext.ChangeTracker.Entries<Notification>()
-                     .Where(entry => entry.State == EntityState.Added
-                         && entry.Entity.UserId == userId
-                         && entry.Entity.RelatedJobPostingId == jobId)
-                     .ToList())
-        {
-            entry.State = EntityState.Detached;
-        }
-    }
 
     private static string BuildTitle(string jobTitle) =>
         NotificationText.Title(TitlePrefix + jobTitle);

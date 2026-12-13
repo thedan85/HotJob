@@ -219,9 +219,12 @@ public sealed class NotificationBroadcastModelTests
         Assert.NotNull(notification.GetIndexes().Single(i =>
             i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "CreatedAt", "Id"])));
         var jobAlertIndex = notification.GetIndexes().Single(i =>
-            i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "Kind", "RelatedJobPostingId"]));
+            i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "JobAlertJobKey"]));
         Assert.True(jobAlertIndex.IsUnique);
-        Assert.Contains("JobAlert", jobAlertIndex.GetFilter() ?? string.Empty, StringComparison.Ordinal);
+        var jobAlertKey = notification.FindProperty(nameof(Notification.JobAlertJobKey))!;
+        Assert.True(jobAlertKey.IsNullable);
+        var computedSql = jobAlertKey.GetComputedColumnSql() ?? string.Empty;
+        Assert.Contains("CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END", computedSql, StringComparison.Ordinal);
         Assert.Equal(DeleteBehavior.Restrict, notification.GetForeignKeys().Single(
             fk => fk.PrincipalEntityType.ClrType == typeof(NotificationBroadcast)).DeleteBehavior);
         Assert.Equal(DeleteBehavior.Cascade, notification.GetForeignKeys().Single(

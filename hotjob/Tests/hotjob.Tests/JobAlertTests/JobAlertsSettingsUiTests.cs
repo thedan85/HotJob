@@ -171,6 +171,85 @@ public sealed class JobAlertsSettingsUiTests
         Assert.Contains("We could not load your job alerts. Please retry.", html);
     }
 
+
+    [Fact]
+    public async Task IdentitySwitchDuringInFlightLoad_DiscardsPreviousUsersFeed()
+    {
+        var stub = new StubJobAlertService
+        {
+            FeedForUser = userId => userId == "candidate-1"
+                ? FeedWith(Alert("Private alert title", new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc)))
+                : EmptyFeed(),
+            GetAlertsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            GetAlertsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Candidate"],
+            UserId = "candidate-1",
+            JobAlertService = stub,
+            Inbox = new StubInbox()
+        });
+
+        var rendering = ui.RenderAsync(typeof(JobAlerts));
+        await stub.GetAlertsStarted!.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var second = await ui.Fixture.SeedUserAsync("mid-load-second@example.test", role: AppRoles.Candidate);
+        var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
+        ui.Provider.SignIn(new AuthTokens(accessToken, accessExpires, "", DateTime.UtcNow,
+            second.Id, second.Email!, ["Candidate"]));
+        stub.GetAlertsRelease!.TrySetResult();
+        await rendering;
+
+        await ui.WaitForHtmlAsync(html =>
+            !html.Contains("Private alert title") && html.Contains("No alerts yet"));
+        Assert.DoesNotContain("Private alert title", await ui.HtmlAsync());
+    }
+
+    [Fact]
+    public async Task RealtimeBurst_CoalescesReloads()
+    {
+        var showFresh = false;
+        var stub = new StubJobAlertService
+        {
+            FeedForUser = _ => showFresh
+                ? FeedWith(Alert("Fresh alert", new DateTime(2026, 1, 1, 2, 0, 0, DateTimeKind.Utc)))
+                : EmptyFeed()
+        };
+        await using var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions
+        {
+            Roles = ["Candidate"],
+            UserId = "candidate-1",
+            JobAlertService = stub,
+            Inbox = new StubInbox()
+        });
+        await ui.RenderAsync(typeof(JobAlerts));
+        Assert.Contains("No alerts yet", await ui.HtmlAsync());
+        var callsAfterInitialLoad = stub.GetAlertsCalls;
+
+        // Hold the first burst reload in flight, then signal twice more: both extra
+        // signals must collapse into a single trailing reload.
+        stub.GetAlertsStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        stub.GetAlertsRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        stub.GateOnGetAlertsCall = callsAfterInitialLoad + 1;
+        showFresh = true;
+        await ui.Realtime.PublishAsync("candidate-1");
+        await stub.GetAlertsStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await ui.Realtime.PublishAsync("candidate-1");
+        await ui.Realtime.PublishAsync("candidate-1");
+        await ui.Realtime.PublishAsync("candidate-1");
+        await ui.Realtime.PublishAsync("candidate-1");
+        await Task.Delay(200);
+        stub.GetAlertsRelease.TrySetResult();
+
+        await ui.WaitForHtmlAsync(html => html.Contains("Fresh alert"));
+        // Five signals total: one gated load plus coalesced trailing reload(s) only —
+        // never one load per signal.
+        Assert.True(
+            stub.GetAlertsCalls - callsAfterInitialLoad <= 3,
+            $"Expected coalesced reloads, saw {stub.GetAlertsCalls - callsAfterInitialLoad} for 5 signals.");
+    }
+
     private sealed class StubInbox : INotificationInboxService
     {
         public Task<ServiceResult<PagedResponse<NotificationDto>>> ListAsync(

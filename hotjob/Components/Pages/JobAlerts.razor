@@ -196,6 +196,9 @@
     private long circuitGeneration;
     private int requestVersion;
     private int actionVersion;
+    private string? feedUserId;
+    private bool reloadInFlight;
+    private bool reloadPending;
 
     private int MinMatchPercent => JobAlertOptions.Value.MinMatchPercent;
 
@@ -211,26 +214,43 @@
 
     // Changed is synchronous and serialized with disposal: queue renderer work, clear
     // personal rows before any new query, and fence every write after an await.
+    // Reloads coalesce: signals arriving during a load collapse into at most one
+    // trailing load, so burst signals (and the Changed raised beside each
+    // reconciliation drain) do not each run the two feed queries.
     private void OnCircuitChanged()
     {
         if (disposed) return;
-        var expected = CircuitState.Generation;
         _ = InvokeAsync(async () =>
         {
+            if (disposed || reloadInFlight)
+            {
+                reloadPending = true;
+                return;
+            }
+
+            reloadInFlight = true;
             try
             {
-                if (disposed || expected != CircuitState.Generation) return;
-                SyncGeneration();
-                await LoadAsync();
-                if (disposed || expected != CircuitState.Generation) return;
-                StateHasChanged();
+                while (!disposed)
+                {
+                    reloadPending = false;
+                    SyncGeneration();
+                    await LoadAsync();
+                    if (disposed) return;
+                    StateHasChanged();
+                    if (!reloadPending) break;
+                }
             }
             catch (Exception exception)
             {
                 Logger.LogWarning(exception, "Job alerts refresh failed.");
-                if (disposed || expected != CircuitState.Generation) return;
+                if (disposed) return;
                 loadError = "Could not refresh your job alerts. Please retry.";
                 StateHasChanged();
+            }
+            finally
+            {
+                reloadInFlight = false;
             }
         });
     }
@@ -246,6 +266,7 @@
     private void ClearPersonalData()
     {
         feed = null;
+        feedUserId = null;
         jobAlertsEnabled = null;
         loadError = null;
         actionMessage = null;
@@ -273,6 +294,25 @@
         return state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
     }
 
+    // CircuitState applies identity changes asynchronously, so its UserId can lag the
+    // auth provider during a switch. Re-read the fresh principal immediately before a
+    // service call and only proceed when it, the circuit user, and the generation all
+    // still name the captured user; otherwise the write/read is abandoned, never
+    // executed for the previous user.
+    private async Task<bool> IsStillCurrentUserAsync(string? expectedUserId, long expectedGeneration)
+    {
+        if (disposed || string.IsNullOrWhiteSpace(expectedUserId)
+            || expectedGeneration != CircuitState.Generation
+            || !string.Equals(expectedUserId, CircuitState.UserId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var freshUserId = await GetUserIdAsync();
+        return !disposed && expectedGeneration == CircuitState.Generation
+            && string.Equals(freshUserId, expectedUserId, StringComparison.Ordinal);
+    }
+
     private async Task LoadAsync(int requestedPage = 0)
     {
         SyncGeneration();
@@ -293,7 +333,7 @@
         try
         {
             var page = requestedPage > 0 ? requestedPage : feed?.Page ?? 1;
-            capturedUserId = CircuitState.UserId ?? await GetUserIdAsync();
+            capturedUserId = await GetUserIdAsync();
             if (Stale())
             {
                 return;
@@ -302,6 +342,11 @@
             if (string.IsNullOrWhiteSpace(capturedUserId))
             {
                 ClearPersonalData();
+                return;
+            }
+
+            if (!await IsStillCurrentUserAsync(capturedUserId, expected))
+            {
                 return;
             }
 
@@ -316,17 +361,25 @@
             if (!result.Success || result.Data is null)
             {
                 feed = null;
+                feedUserId = null;
                 jobAlertsEnabled = null;
                 loadError = result.Errors.FirstOrDefault() ?? "We could not load your job alerts.";
                 return;
             }
 
             feed = result.Data;
+            feedUserId = userId;
 
             settingsError = null;
             jobAlertsEnabled = null;
             try
             {
+                if (!await IsStillCurrentUserAsync(userId, expected))
+                {
+                    ClearPersonalData();
+                    return;
+                }
+
                 var enabledResult = await CircuitDbGate.RunAsync(
                     () => JobAlertService.GetJobAlertsEnabledAsync(userId));
                 if (Stale())
@@ -363,6 +416,7 @@
             }
 
             feed = null;
+            feedUserId = null;
             jobAlertsEnabled = null;
             loadError = "We could not load your job alerts. Please retry.";
         }
@@ -389,8 +443,9 @@
         var expected = circuitGeneration;
         try
         {
-            var userId = CircuitState.UserId ?? await GetUserIdAsync();
-            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId))
+            var userId = feedUserId;
+            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId)
+                || !await IsStillCurrentUserAsync(userId, expected))
             {
                 return;
             }
@@ -442,8 +497,9 @@
         var expected = circuitGeneration;
         try
         {
-            var userId = CircuitState.UserId ?? await GetUserIdAsync();
-            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId))
+            var userId = feedUserId;
+            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId)
+                || !await IsStillCurrentUserAsync(userId, expected))
             {
                 return;
             }

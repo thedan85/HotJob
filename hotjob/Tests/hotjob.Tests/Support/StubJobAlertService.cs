@@ -20,6 +20,12 @@ public sealed class StubJobAlertService : IJobAlertService
 
     public int GetAlertsCalls { get; private set; }
 
+    public TaskCompletionSource? GetAlertsStarted { get; set; }
+
+    public TaskCompletionSource? GetAlertsRelease { get; set; }
+
+    public int GateOnGetAlertsCall { get; set; } = 1;
+
     public Task<int> NotifyForPublishedJobAsync(
         int jobPostingId,
         CancellationToken cancellationToken = default)
@@ -30,7 +36,7 @@ public sealed class StubJobAlertService : IJobAlertService
             : Task.FromException<int>(PublishFailure);
     }
 
-    public Task<ServiceResult<JobAlertsPageDto>> GetAlertsAsync(
+    public async Task<ServiceResult<JobAlertsPageDto>> GetAlertsAsync(
         string? userId,
         int page,
         int pageSize,
@@ -42,9 +48,15 @@ public sealed class StubJobAlertService : IJobAlertService
             throw GetAlertsFailure;
         }
 
+        if (GetAlertsRelease is not null && GetAlertsCalls == GateOnGetAlertsCall)
+        {
+            GetAlertsStarted?.TrySetResult();
+            await GetAlertsRelease.Task.WaitAsync(cancellationToken);
+        }
+
         var feed = FeedForUser?.Invoke(userId)
             ?? new JobAlertsPageDto(Array.Empty<JobAlertDto>(), 0, 0, page, pageSize);
-        return Task.FromResult(ServiceResult<JobAlertsPageDto>.Ok(feed));
+        return ServiceResult<JobAlertsPageDto>.Ok(feed);
     }
 
     public Task<ServiceResult<bool>> GetJobAlertsEnabledAsync(
