@@ -121,7 +121,7 @@ public static class IdentitySeeder
                 else if (!await userManager.IsInRoleAsync(existingAdmin, AppRoles.Admin).ConfigureAwait(false))
                 {
                     // Repair a crash between CreateAsync and AddToRoleAsync.
-                    await EnsureRoleAsync(userManager, existingAdmin, AppRoles.Admin, logger, adminSeed.Email).ConfigureAwait(false);
+                    await EnsureRoleAsync(userManager, dbContext, existingAdmin, AppRoles.Admin, logger, adminSeed.Email).ConfigureAwait(false);
                     logger.LogInformation("Repaired missing Admin role for {Email}.", adminSeed.Email);
                 }
             }
@@ -159,7 +159,7 @@ public static class IdentitySeeder
                 // Repair a crash between CreateAsync, AddToRoleAsync and the profile insert.
                 if (!await userManager.IsInRoleAsync(candidateUser, AppRoles.Candidate).ConfigureAwait(false))
                 {
-                    await EnsureRoleAsync(userManager, candidateUser, AppRoles.Candidate, logger, seed.CandidateEmail).ConfigureAwait(false);
+                    await EnsureRoleAsync(userManager, dbContext, candidateUser, AppRoles.Candidate, logger, seed.CandidateEmail).ConfigureAwait(false);
                 }
                 if (!await dbContext.Candidates.AnyAsync(c => c.UserId == candidateUser.Id, cancellationToken).ConfigureAwait(false))
                 {
@@ -192,7 +192,7 @@ public static class IdentitySeeder
     // Multi-instance startup: a rival instance may add the role between our check and insert.
     // Duplicate-role results and unique violations there are success-equivalent, not startup failures.
     private static async Task EnsureRoleAsync(
-        UserManager<ApplicationUser> userManager, ApplicationUser user, string role, ILogger logger, string email)
+        UserManager<ApplicationUser> userManager, ApplicationDbContext dbContext, ApplicationUser user, string role, ILogger logger, string email)
     {
         try
         {
@@ -208,6 +208,8 @@ public static class IdentitySeeder
         }
         catch (DbUpdateException)
         {
+            // A failed role insert can leave a poisoned tracked user that poisons the next SaveChanges.
+            dbContext.ChangeTracker.Clear();
             logger.LogWarning("Role repair for {Email} raced another instance; continuing.", email);
         }
     }

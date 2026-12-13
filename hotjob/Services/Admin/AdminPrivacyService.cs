@@ -43,7 +43,13 @@ public sealed class AdminPrivacyService(
     private const string ScrubbedText = "[deleted user]";
     private const int MaxReasonLength = 300;
     private static readonly Regex EmailPattern = new("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", RegexOptions.Compiled);
-    private static readonly Regex PhonePattern = new("(?<!\\d)(?:\\+?84|0)(?:[\\s.\\-]?\\d){8,10}(?!\\d)", RegexOptions.Compiled);
+    // Covers VN forms (incl. parenthesized area codes), +84, and +<country> international forms.
+    // Bare international numbers without '+' and other separators can still pass; the reason
+    // field is admin-authored and labelled as a request/ticket reference in the UI.
+    private static readonly Regex PhonePattern = new(
+        "(?<![\\d(])\\(?\\+?(?:84|0)\\)?(?:[\\s.,\\-)]*\\(?\\d){8,10}(?!\\d)"
+        + "|(?<![\\d(])\\+\\d{1,3}[\\s.\\-]\\(?\\d{2,}\\)?(?:[\\s.\\-]?\\d){5,11}(?!\\d)",
+        RegexOptions.Compiled);
 
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
 
@@ -103,10 +109,6 @@ public sealed class AdminPrivacyService(
         var oldEmail = user.Email ?? string.Empty;
         var formerName = candidate.FullName;
         var formerAddress = candidate.Address;
-        var appliedJobs = await dbContext.Applications
-            .Where(application => application.CandidateId == candidateId)
-            .Select(application => new { application.JobPostingId, application.JobPosting.Title })
-            .ToListAsync(cancellationToken);
         var resumes = await dbContext.Resumes
             .Where(resume => resume.CandidateId == candidateId)
             .Select(resume => new { resume.Id, resume.FileUrl, Referenced = resume.Applications.Any() })
@@ -132,6 +134,12 @@ public sealed class AdminPrivacyService(
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
+
+            // Candidate row lock first (candidate before every other row below): writers that
+            // respect this lock cannot create rows after the in-tx re-queries that follow.
+            await dbContext.Candidates
+                .Where(row => row.Id == candidateId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
 
             // Rows/files created in the gap after the snapshot: re-read file URLs in-tx before scrubbing.
             var gapResumeFiles = await dbContext.Resumes
@@ -202,6 +210,11 @@ public sealed class AdminPrivacyService(
                     .SetProperty(interview => interview.Revision, interview => interview.Revision + 1), cancellationToken);
 
             // Employers were told "<name> applied for ..."; keep the notice, drop the name and resume title.
+            // Re-query in-tx (under the candidate lock) so gap-created applications are scrubbed too.
+            var appliedJobs = await dbContext.Applications
+                .Where(application => application.CandidateId == candidateId)
+                .Select(application => new { application.JobPostingId, application.JobPosting.Title })
+                .ToListAsync(cancellationToken);
             foreach (var job in appliedJobs.DistinctBy(job => job.JobPostingId))
             {
                 var jobId = job.JobPostingId;

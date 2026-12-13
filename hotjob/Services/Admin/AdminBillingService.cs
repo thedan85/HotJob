@@ -359,6 +359,12 @@ public sealed class AdminBillingService(
         {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            // Candidate row lock first (same touch lock erasure takes): erasure and grant serialize
+            // on this row, so the recheck below cannot be overtaken by a committing erasure.
+            await dbContext.Candidates
+                .Where(row => row.Id == candidate.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
             // Recheck inside the transaction: an erasure committed after the pre-check must win.
             var currentEmail = await dbContext.Users.AsNoTracking()
                 .Where(row => row.Id == userId)

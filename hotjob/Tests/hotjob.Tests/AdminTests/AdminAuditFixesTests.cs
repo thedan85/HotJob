@@ -16,6 +16,7 @@ using hotjob.Services.Admin;
 using hotjob.Services.Billing;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.Job;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.Sqlite;
@@ -374,6 +375,36 @@ public sealed class AdminAuditFixesTests
         Assert.False(await fx.Db.ApplicationStatusHistories.AnyAsync(h => h.ApplicationId == app1.Id && h.Status == ApplicationStatus.Rejected));
     }
 
+    [Fact]
+    public async Task JobClosureAdmin_WithdrawnSinceReload_IsSkipped()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "closurecond@example.com");
+        var app = await MatchTestData.CreateApplicationAsync(fx, job, resume, candidate, ApplicationStatus.Pending);
+
+        var trackedJob = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.Id);
+        var trackedApp = await fx.Db.Applications.Include(row => row.Candidate).SingleAsync(row => row.Id == app.Id);
+        // DB row withdrawn behind the tracked entity's back; the tracked copy still reads Pending.
+        await fx.Db.Applications.Where(row => row.Id == app.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Withdrawn));
+        Assert.Equal(ApplicationStatus.Pending, trackedApp.CurrentStatus);
+
+        var result = await JobClosure.RejectOpenApplicationsForAdminAsync(
+            fx.Db, trackedJob, [trackedApp], adminId, ApplicationHistoryNotes.JobRemovedByAdmin, DateTime.UtcNow, CancellationToken.None);
+        await fx.Db.SaveChangesAsync();
+
+        Assert.Equal(0, result.Rejected);
+        Assert.Empty(result.CandidateUserIds);
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == app.Id)).CurrentStatus);
+        Assert.False(await fx.Db.ApplicationStatusHistories.AnyAsync(history => history.ApplicationId == app.Id));
+        Assert.False(await fx.Db.Notifications.AnyAsync(notification => notification.UserId == candidate.UserId && notification.Title == "Application closed"));
+    }
+
     private sealed class RivalCategoryInterceptor : DbCommandInterceptor
     {
         private int done;
@@ -505,7 +536,7 @@ public sealed class AdminAuditFixesTests
         var privacy = new AdminPrivacyService(fx.Db, fx.CreateAuditService(),
             new StubStorage("/uploads/cv/1/a.pdf"), NullLogger<AdminPrivacyService>.Instance);
         var result = await privacy.AnonymizeCandidateAsync(user.Id,
-            "Ticket #42 from alice44@example.com (Alice Nguyen) at 12 Le Loi, call 0901234567", "alice44@example.com");
+            "Ticket #42 from alice44@example.com (Alice Nguyen) at 12 Le Loi, call 0901234567, alt (090) 123-4567 or +1 415 555 0132", "alice44@example.com");
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(1, result.Data!.FilesDeleted);
@@ -517,6 +548,8 @@ public sealed class AdminAuditFixesTests
             Assert.DoesNotContain("alice44@example.com", log.Detail ?? string.Empty);
             Assert.DoesNotContain("Alice Nguyen", log.Detail ?? string.Empty);
             Assert.DoesNotContain("0901234567", log.Detail ?? string.Empty);
+            Assert.DoesNotContain("123-4567", log.Detail ?? string.Empty);
+            Assert.DoesNotContain("415 555 0132", log.Detail ?? string.Empty);
             Assert.DoesNotContain("12 Le Loi", log.Detail ?? string.Empty);
             Assert.DoesNotContain("alice44@example.com", log.AdminEmail);
         });

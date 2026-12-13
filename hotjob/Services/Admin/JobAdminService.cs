@@ -310,6 +310,7 @@ public sealed class JobAdminService(
         var memberIds = new List<string>();
         var candidateIds = new List<string>();
         var lostRace = false;
+        var reloadLostRace = false;
         try
         {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
@@ -330,7 +331,15 @@ public sealed class JobAdminService(
                 lostRace = true;
                 throw new DbUpdateConcurrencyException("Job changed concurrently.");
             }
-            await ReloadTrackedJobAsync(jobId, cancellationToken);
+            try
+            {
+                await ReloadTrackedJobAsync(jobId, cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                reloadLostRace = true;
+                throw;
+            }
             // Re-query open applications by job id in-tx: the pre-tx collection misses gap-created
             // applications and can overwrite gap-withdrawn ones with stale tracked state.
             var openStatuses = JobClosure.OpenStatuses.ToList();
@@ -339,8 +348,17 @@ public sealed class JobAdminService(
                 .Where(application => application.JobPostingId == jobId
                     && openStatuses.Contains(application.CurrentStatus))
                 .ToListAsync(cancellationToken);
-            foreach (var application in freshApplications)
-                await dbContext.Entry(application).ReloadAsync(cancellationToken);
+            try
+            {
+                foreach (var application in freshApplications)
+                    await dbContext.Entry(application).ReloadAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Row deleted between the re-query and the reload: a conflict, not a 500.
+                reloadLostRace = true;
+                throw;
+            }
             var closureResult = await JobClosure.RejectOpenApplicationsForAdminAsync(
                 dbContext, job, freshApplications, adminUserId, ApplicationHistoryNotes.JobRemovedByAdmin, now, cancellationToken);
             rejected = closureResult.Rejected;
@@ -363,9 +381,10 @@ public sealed class JobAdminService(
                 $"Removed job '{job.Title}' at '{job.Company.CompanyName}' ({rejected} open application(s) closed): {trimmed}");
         }, cancellationToken);
         }
-        catch (DbUpdateConcurrencyException) when (lostRace)
+        catch (DbUpdateConcurrencyException) when (lostRace || reloadLostRace)
         {
-            return ServiceResult<int>.Fail(ServiceErrorType.Conflict, "This job was already removed by someone else.");
+            return ServiceResult<int>.Fail(ServiceErrorType.Conflict,
+                lostRace ? "This job was already removed by someone else." : "This job changed concurrently; try again.");
         }
         await NotifyRecipientsAsync(memberIds, "Job removed by admin", cancellationToken);
         await NotifyRecipientsAsync(candidateIds, "Application closed", cancellationToken);
