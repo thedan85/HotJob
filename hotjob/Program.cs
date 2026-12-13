@@ -41,7 +41,8 @@ builder.Services.AddSingleton<VerificationResendQueue>();
 builder.Services.AddSingleton(sp => new VerificationResendService(
     sp.GetRequiredService<VerificationResendQueue>(),
     new PasswordResetRateLimiter(sp.GetRequiredService<TimeProvider>()),
-    sp.GetRequiredService<PublicBaseUrlProvider>()));
+    sp.GetRequiredService<PublicBaseUrlProvider>(),
+    sp.GetRequiredService<ILogger<VerificationResendService>>()));
 builder.Services.AddHostedService<VerificationResendWorker>();
 
 builder.Services.AddRazorComponents()
@@ -101,6 +102,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 builder.Services.AddAuthorization();
 builder.Services.AddAuthorizationCore();
+builder.Services.AddAuthRateLimiter();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddHttpContextAccessor();
 builder.Services.Configure<SeedOptions>(
@@ -139,7 +141,7 @@ var jwtAudience = jwtSection["Audience"];
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     {
         options.User.RequireUniqueEmail = true;
-        options.Password.RequiredLength = 6;
+        options.Password.RequiredLength = 12;
         options.Password.RequireDigit = true;
         options.Password.RequireUppercase = true;
         options.Password.RequireLowercase = true;
@@ -291,23 +293,52 @@ await using (var scope = app.Services.CreateAsyncScope())
         db,
         logger,
         cancellationToken);
-    await IdentitySeeder.SeedAsync(
+    // Roles always seed so a fresh database is usable (registration self-creates
+    // Candidate/Employer, but nobody creates Admin). Admin USERS are gated:
+    // Development, or a one-off production bootstrap - run once with
+    // Seed:Enabled=true and Seed__Admins__0__Email/__Password supplied from the
+    // environment, then restart with Seed:Enabled=false. The demo dataset
+    // (configured demo users fall back to known dev defaults if copied) seeds
+    // ONLY in Development: keep Seed:Demo passwords empty outside Development.
+    await IdentitySeeder.SeedRolesAsync(
         services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
+        logger,
+        cancellationToken);
+    var seedOptions = services.GetRequiredService<IOptions<SeedOptions>>().Value;
+    if (app.Environment.IsDevelopment() || seedOptions.Enabled)
+    {
+        await IdentitySeeder.SeedAsync(
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+                db,
+            seedOptions,
+            logger,
+            cancellationToken);
+    }
+    else
+    {
+        logger.LogInformation("Admin user seeding skipped: not Development and Seed:Enabled is false. For first-admin bootstrap, run once with Seed:Enabled=true.");
+    }
+
+    if (app.Environment.IsDevelopment())
+    {
+        await DemoSeeder.SeedAsync(
             db,
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
-    await DemoSeeder.SeedAsync(
-        db,
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
-        services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            seedOptions,
+            logger,
+            cancellationToken,
+            seedCatalog: true);
+    }
 }
 
 // Configure the HTTP request pipeline.
+// Opt-in trusted-proxy handling (default off): enable ForwardedHeaders with
+// KnownProxies/KnownNetworks naming the actual proxy hops before any
+// proxied deploy. Never trust-all. Runs first so RemoteIpAddress is the
+// real client IP when rate limiting partitions by IP.
+app.UseAuthForwardedHeaders(builder.Configuration);
 if (!app.Environment.IsDevelopment())
 {
     app.UseWhen(
@@ -338,6 +369,8 @@ app.UseExceptionHandler();
 app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseAuthEmailPartition();
+app.UseRateLimiter();
 app.UseAntiforgery();
 
 app.MapControllers();

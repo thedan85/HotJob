@@ -26,13 +26,14 @@ public interface ITokenService
     ClaimsPrincipal? ValidateAccessToken(string? accessToken);
 }
 
-public sealed class TokenService(IOptions<JwtOptions> options) : ITokenService
+public sealed class TokenService(IOptions<JwtOptions> options, TimeProvider? timeProvider = null) : ITokenService
 {
     private readonly JwtOptions _options = options.Value;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
 
     public string CreateAccessToken(ApplicationUser user, IList<string> roles, out DateTime expiresAtUtc)
     {
-        var now = DateTime.UtcNow;
+        var now = _timeProvider.GetUtcNow().UtcDateTime;
         expiresAtUtc = now.AddMinutes(_options.EffectiveAccessTokenMinutes);
 
         var claims = new List<Claim>

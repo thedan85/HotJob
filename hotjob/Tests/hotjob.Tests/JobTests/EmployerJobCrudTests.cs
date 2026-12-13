@@ -37,7 +37,7 @@ public sealed class EmployerJobCrudTests
     private static async Task<(string UserId, int SkillId, int CategoryId)> SeedEmployerAsync(
         TestFixture fx, string email = "owner@example.com")
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {Guid.NewGuid():N}", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();

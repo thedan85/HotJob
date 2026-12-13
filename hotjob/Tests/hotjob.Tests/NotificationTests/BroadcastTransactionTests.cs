@@ -286,8 +286,8 @@ public sealed class BroadcastTransactionTests
         await using var fx = await BroadcastTestSupport.CreateAsync(
             services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(switcher)));
         var staleEmail = $"stale-{Guid.NewGuid():N}@example.com";
-        var admin = await fx.SeedUserAsync($"admin-a-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Admin);
-        var otherAdmin = await fx.SeedUserAsync($"admin-b-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var admin = await fx.SeedUserAsync($"admin-a-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Admin);
+        var otherAdmin = await fx.SeedUserAsync($"admin-b-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Admin);
         fx.HttpContextAccessor.HttpContext = new DefaultHttpContext
         {
             User = BroadcastTestSupport.Principal(admin.Id, staleEmail, AppRoles.Admin)

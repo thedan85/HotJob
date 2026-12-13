@@ -18,7 +18,7 @@ public sealed class DisplayNameTests
         var result = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "cand-display@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
@@ -29,7 +29,7 @@ public sealed class DisplayNameTests
     public async Task Login_EmployerWithProfile_ReturnsEmployerFullName()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("emp-display@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("emp-display@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = "Display Co" };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -44,7 +44,7 @@ public sealed class DisplayNameTests
         var result = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "emp-display@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
@@ -60,7 +60,7 @@ public sealed class DisplayNameTests
         var result = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "bare-display@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
 
         Assert.True(result.Success, string.Join("; ", result.Errors));

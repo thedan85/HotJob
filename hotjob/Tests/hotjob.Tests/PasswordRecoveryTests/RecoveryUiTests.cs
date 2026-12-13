@@ -70,12 +70,12 @@ public sealed class RecoveryUiTests
         await using var ui = await ResetUi();
         ui.JavaScript.Fails = cleanupFails;
         ui.JavaScript.ReadHtml = () => ui.Root.ToHtmlString();
-        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass", ["reset-confirm-password"] = "New123!Pass" });
+        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass1", ["reset-confirm-password"] = "New123!Pass1" });
         await ui.SubmitAsync();
         Assert.Equal("/login?passwordReset=1", ui.Navigation.Destination);
         Assert.True(ui.Navigation.ForceLoad);
         Assert.False(ui.Session.IsAuthenticated);
-        Assert.DoesNotContain("New123!Pass", ui.JavaScript.HtmlAtLogout);
+        Assert.DoesNotContain("New123!Pass1", ui.JavaScript.HtmlAtLogout);
         var form = Assert.IsType<ResetPasswordForm>(ui.Activator.Components.OfType<EditForm>().Last().Model);
         Assert.Empty(form.NewPassword);
         Assert.Empty(form.ConfirmPassword);
@@ -99,7 +99,7 @@ public sealed class RecoveryUiTests
     {
         await using var ui = await ResetUi();
         ui.Service.ResetResult = ServiceResult.Fail(ServiceErrorType.Validation, PasswordResetService.InvalidLink);
-        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass", ["reset-confirm-password"] = "New123!Pass" });
+        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass1", ["reset-confirm-password"] = "New123!Pass1" });
         await ui.SubmitAsync();
         var html = await ui.HtmlAsync();
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, PasswordResetService.InvalidLink));
@@ -112,7 +112,7 @@ public sealed class RecoveryUiTests
     {
         await using var ui = await ResetUi();
         ui.Service.ResetResult = ServiceResult.Fail(ServiceErrorType.Validation, "previous-policy-error");
-        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass", ["reset-confirm-password"] = "New123!Pass" });
+        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass1", ["reset-confirm-password"] = "New123!Pass1" });
         await ui.SubmitAsync();
         await ui.Renderer.Dispatcher.InvokeAsync(() => ui.Activator.Components.OfType<ResetPasswordSection>().Single()
             .SetParametersAsync(ParameterView.FromDictionary(new Dictionary<string, object?>
@@ -120,7 +120,7 @@ public sealed class RecoveryUiTests
                 ["Email"] = "next@example.test", ["Token"] = "next-token"
             })));
         var html = await ui.HtmlAsync();
-        Assert.DoesNotContain("New123!Pass", html);
+        Assert.DoesNotContain("New123!Pass1", html);
         Assert.DoesNotContain("previous-policy-error", html);
     }
 
@@ -128,7 +128,7 @@ public sealed class RecoveryUiTests
     public async Task Reset_WaitsForCircuitGateDisablesControlsAndIgnoresDuplicateSubmit()
     {
         await using var ui = await ResetUi();
-        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass", ["reset-confirm-password"] = "New123!Pass" });
+        await ui.FillAsync(new() { ["reset-new-password"] = "New123!Pass1", ["reset-confirm-password"] = "New123!Pass1" });
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holding = ui.Gate.RunAsync(async () => { entered.SetResult(); await release.Task; });

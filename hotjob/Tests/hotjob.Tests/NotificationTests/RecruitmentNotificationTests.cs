@@ -50,7 +50,7 @@ public sealed class RecruitmentNotificationTests
         bool userActive = true,
         bool isOwner = false)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         if (!userActive)
         {
             user.IsActive = false;
@@ -89,7 +89,7 @@ public sealed class RecruitmentNotificationTests
         string fileUrl = "/uploads/cv/secret.pdf",
         string summary = "SECRET_SNAPSHOT")
     {
-        var user = await fx.SeedUserAsync($"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync($"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = fullName };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();

@@ -10,7 +10,7 @@ namespace hotjob.Tests;
 public sealed class LogoutTests
 {
     private const string Email = "logout@example.com";
-    private const string Password = "Str0ng!Pass";
+    private const string Password = "Str0ng!Pass1";
 
     [Fact]
     public async Task Logout_WithCookieSession_RevokesAllSessions()
@@ -63,6 +63,47 @@ public sealed class LogoutTests
 
         Assert.True(result.Success);
         Assert.Empty(await fx.Db.RefreshTokens.Where(t => t.RevokedAtUtc == null).ToListAsync());
+    }
+
+    [Fact]
+    public async Task Logout_RotatesSecurityStamp()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync(Email, Password);
+        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = Email, Password = Password });
+        Assert.True(login.Success);
+        var stampBefore = user.SecurityStamp;
+
+        var result = await fx.AuthService.LogoutAsync(login.Data!.RefreshToken, user.Id);
+
+        Assert.True(result.Success);
+        var reloaded = await fx.UserManager.FindByIdAsync(user.Id);
+        Assert.NotNull(reloaded);
+        Assert.NotEqual(stampBefore, reloaded!.SecurityStamp);
+    }
+
+    [Fact]
+    public async Task Logout_TokenOfAnotherUser_ReturnsUnauthorizedAndRevokesNothing()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var alice = await fx.SeedUserAsync("alice@example.com", Password);
+        var bob = await fx.SeedUserAsync("bob@example.com", Password);
+        var aliceLogin = await fx.AuthService.LoginAsync(new LoginRequest { Email = "alice@example.com", Password = Password });
+        var bobLogin = await fx.AuthService.LoginAsync(new LoginRequest { Email = "bob@example.com", Password = Password });
+        Assert.True(aliceLogin.Success);
+        Assert.True(bobLogin.Success);
+        var aliceStamp = alice.SecurityStamp;
+        var bobStamp = bob.SecurityStamp;
+
+        var result = await fx.AuthService.LogoutAsync(aliceLogin.Data!.RefreshToken, bob.Id);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.All(await fx.Db.RefreshTokens.ToListAsync(), t => Assert.Null(t.RevokedAtUtc));
+        Assert.Equal(aliceStamp, (await fx.UserManager.FindByIdAsync(alice.Id))!.SecurityStamp);
+        Assert.Equal(bobStamp, (await fx.UserManager.FindByIdAsync(bob.Id))!.SecurityStamp);
+        Assert.True((await fx.AuthService.RefreshAsync(aliceLogin.Data.RefreshToken)).Success);
+        Assert.True((await fx.AuthService.RefreshAsync(bobLogin.Data!.RefreshToken)).Success);
     }
 
     [Fact]

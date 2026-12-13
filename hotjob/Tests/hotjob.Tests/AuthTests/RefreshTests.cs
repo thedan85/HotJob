@@ -9,7 +9,7 @@ namespace hotjob.Tests;
 public sealed class RefreshTests
 {
     private const string Email = "refresh@example.com";
-    private const string Password = "Str0ng!Pass";
+    private const string Password = "Str0ng!Pass1";
 
     private static async Task<(TestFixture Fx, string RefreshToken)> LoginAsync()
     {
@@ -64,6 +64,25 @@ public sealed class RefreshTests
             // Even the rotated replacement is now dead.
             var dead = await fx.AuthService.RefreshAsync(rotated.Data!.RefreshToken);
             Assert.False(dead.Success);
+        }
+    }
+
+    [Fact]
+    public async Task Refresh_OldTokenAfterLogout_DoesNotKillNewSession()
+    {
+        var (fx, oldRefresh) = await LoginAsync();
+        await using (fx)
+        {
+            var user = await fx.UserManager.FindByEmailAsync(Email);
+            Assert.True((await fx.AuthService.LogoutAsync(oldRefresh, user!.Id)).Success);
+            var second = await fx.AuthService.LoginAsync(new LoginRequest { Email = Email, Password = Password });
+            Assert.True(second.Success);
+
+            var staleRetry = await fx.AuthService.RefreshAsync(oldRefresh);
+
+            Assert.False(staleRetry.Success);
+            Assert.Equal(ServiceErrorType.Unauthorized, staleRetry.ErrorType);
+            Assert.True((await fx.AuthService.RefreshAsync(second.Data!.RefreshToken)).Success);
         }
     }
 

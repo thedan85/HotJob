@@ -28,7 +28,7 @@ public sealed class VerificationDeliveryTests
             NullLogger<AccountService>.Instance, delivery);
         var result = await service.RegisterAsync(new RegisterAccountRequest
         {
-            Email = "new@example.test", Password = "Str0ng!Pass", FullName = "New User",
+            Email = "new@example.test", Password = "Str0ng!Pass1", FullName = "New User",
             AccountType = accountType, CompanyName = accountType == AccountType.Employer ? "Example Company" : null,
             Position = accountType == AccountType.Employer ? "Manager" : null
         });
@@ -51,7 +51,7 @@ public sealed class VerificationDeliveryTests
             NullLogger<AccountService>.Instance, delivery);
         var result = await service.RegisterAsync(new RegisterAccountRequest
         {
-            Email = "new@example.test", Password = "Str0ng!Pass", FullName = "New User",
+            Email = "new@example.test", Password = "Str0ng!Pass1", FullName = "New User",
             AccountType = AccountType.Candidate
         });
         Assert.True(result.Success);
@@ -72,15 +72,17 @@ public sealed class VerificationDeliveryTests
             NullLogger<AccountService>.Instance, delivery);
         var registered = await service.RegisterAsync(new RegisterAccountRequest
         {
-            Email = "person@example.test", Password = "Str0ng!Pass", FullName = "Person",
+            Email = "person@example.test", Password = "Str0ng!Pass1", FullName = "Person",
             AccountType = AccountType.Candidate
         });
         Assert.True(registered.Success);
-        var login = new LoginRequest { Email = "person@example.test", Password = "Str0ng!Pass" };
+        var login = new LoginRequest { Email = "person@example.test", Password = "Str0ng!Pass1" };
         Assert.False((await fx.AuthService.LoginAsync(login)).Success);
         var html = Assert.Single(sender.Messages).Body;
         var href = System.Text.RegularExpressions.Regex.Match(html, "href=\"([^\"]+)\"").Groups[1].Value;
-        var query = QueryHelpers.ParseQuery(new Uri(System.Net.WebUtility.HtmlDecode(href)).Query);
+        var uri = new Uri(System.Net.WebUtility.HtmlDecode(href));
+        Assert.Empty(uri.Query);
+        var query = QueryHelpers.ParseQuery(uri.Fragment.TrimStart('#'));
         var verification = new EmailVerificationService(fx.UserManager, fx.Db);
         Assert.True((await verification.ConfirmRegistrationAsync(query["userId"]!, query["token"]!)).Success);
         Assert.True((await fx.AuthService.LoginAsync(login)).Success);
@@ -103,9 +105,38 @@ public sealed class VerificationDeliveryTests
         Assert.True(await delivery.SendAsync(user.Id));
         var mail = Assert.Single(sender.Messages);
         Assert.Equal(user.Email, mail.To);
-        Assert.Contains("https://example.test/app/confirm-email?", mail.Body);
+        Assert.Contains("https://example.test/app/confirm-email#", mail.Body);
         Assert.Contains("30 minutes", mail.Body);
         Assert.DoesNotContain("attacker.test", mail.Body);
+    }
+
+    [Fact]
+    public async Task Resend_InvalidatesPreviousVerificationToken()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("candidate@example.test");
+        user.EmailConfirmed = false;
+        Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
+        var sender = new FakeEmailSender();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+
+        Assert.True(await delivery.SendAsync(user.Id));
+        Assert.True(await delivery.SendAsync(user.Id));
+
+        var tokens = sender.Messages.Select(mail =>
+        {
+            var href = System.Text.RegularExpressions.Regex.Match(mail.Body, "href=\"([^\"]+)\"").Groups[1].Value;
+            var uri = new Uri(System.Net.WebUtility.HtmlDecode(href));
+            Assert.Empty(uri.Query);
+            return QueryHelpers.ParseQuery(uri.Fragment.TrimStart('#'))["token"]!.ToString();
+        }).ToArray();
+        var verification = new EmailVerificationService(fx.UserManager, fx.Db);
+
+        Assert.False((await verification.ConfirmRegistrationAsync(user.Id, tokens[0])).Success);
+        Assert.True((await verification.ConfirmRegistrationAsync(user.Id, tokens[1])).Success);
     }
 
     [Fact]

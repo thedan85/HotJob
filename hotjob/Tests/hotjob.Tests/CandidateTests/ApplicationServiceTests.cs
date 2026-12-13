@@ -56,7 +56,7 @@ public sealed class ApplicationServiceTests
         var activeIds = new List<string>();
         for (var index = 0; index < 2; index++)
         {
-            var user = await fx.SeedUserAsync($"active{index}-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+            var user = await fx.SeedUserAsync($"active{index}-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
             fx.Db.Employers.Add(new Employer
             {
                 UserId = user.Id,
@@ -68,7 +68,7 @@ public sealed class ApplicationServiceTests
             activeIds.Add(user.Id);
         }
 
-        var pending = await fx.SeedUserAsync($"pending-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var pending = await fx.SeedUserAsync($"pending-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = pending.Id,
@@ -77,7 +77,7 @@ public sealed class ApplicationServiceTests
             MembershipStatus = MembershipStatus.Pending
         });
 
-        var inactive = await fx.SeedUserAsync($"inactive-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var inactive = await fx.SeedUserAsync($"inactive-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = inactive.Id,
@@ -87,7 +87,7 @@ public sealed class ApplicationServiceTests
             IsActive = false
         });
 
-        var disabled = await fx.SeedUserAsync($"disabled-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var disabled = await fx.SeedUserAsync($"disabled-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         disabled.IsActive = false;
         await fx.UserManager.UpdateAsync(disabled);
         fx.Db.Employers.Add(new Employer
@@ -104,7 +104,7 @@ public sealed class ApplicationServiceTests
             Status = companyStatus
         };
         fx.Db.CompanyProfiles.Add(otherCompany);
-        var otherUser = await fx.SeedUserAsync($"other-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var otherUser = await fx.SeedUserAsync($"other-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = otherUser.Id,
@@ -134,7 +134,7 @@ public sealed class ApplicationServiceTests
         string email = "candidate@example.com",
         string fullName = "Lan Nguyen")
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = fullName };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -398,7 +398,7 @@ public sealed class ApplicationServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var clock = new FakeTimeProvider(Start);
-        var ghost = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var ghost = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var job = await SeedJobAsync(fx);
 
         var result = await NewService(fx, clock).ApplyAsync(ghost.Id, job.JobId, 1, null);

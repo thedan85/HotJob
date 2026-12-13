@@ -129,6 +129,6 @@ public sealed class RequestInfrastructureTests
     public void Link_EncodesEmailAndTokenWithoutChangingApplicationPath()
     {
         var link = PasswordResetLink.Build("https://example.test/app/", "a+b&c@example.test", "token+&=");
-        Assert.Equal("https://example.test/app/reset-password?email=a%2Bb%26c%40example.test&token=token%2B%26%3D", link);
+        Assert.Equal("https://example.test/app/reset-password#email=a%2Bb%26c%40example.test&token=token%2B%26%3D", link);
     }
 }

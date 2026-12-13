@@ -20,12 +20,12 @@ public sealed class SessionIssuanceRaceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await EmailChangeServiceTests.CreateCandidate(fx);
-        var initial = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
+        var initial = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
         Assert.True(initial.Success);
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var change = EmailChangeServiceTests.CreateService(fx, sender);
-        var challenge = await change.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var challenge = await change.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var code = Regex.Match(sender.Messages[0].Body, @"\b\d{6}\b").Value;
         using var scope = fx.Services.CreateScope();
         using var blocker = new BlockingTokenService(fx.TokenService);
@@ -34,7 +34,7 @@ public sealed class SessionIssuanceRaceTests
             Options.Create(new JwtOptions { RefreshTokenDays = 7 }), TimeProvider.System, NullLogger<AuthService>.Instance);
         var issuing = Task.Run(() => refresh
             ? auth.RefreshAsync(initial.Data!.RefreshToken)
-            : auth.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" }));
+            : auth.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" }));
         Assert.True(blocker.Entered.Wait(TimeSpan.FromSeconds(10)));
         try
         {

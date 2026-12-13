@@ -26,7 +26,7 @@ public sealed class ChangePasswordSectionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await using var ui = await FormHarness.CreateAsync(fx, cleanup);
-        await ui.FillAsync("Str0ng!Pass", "New123!Pass");
+        await ui.FillAsync("Str0ng!Pass1", "New123!Pass1");
 
         await ui.SubmitAsync();
 
@@ -34,8 +34,8 @@ public sealed class ChangePasswordSectionTests
         Assert.Equal("/login?passwordChanged=1", ui.Navigation.Destination);
         Assert.True(ui.Navigation.ForceLoad);
         Assert.Equal(1, ui.JavaScript.LogoutCalls);
-        Assert.DoesNotContain("Str0ng!Pass", ui.JavaScript.HtmlAtLogout);
-        Assert.DoesNotContain("New123!Pass", ui.JavaScript.HtmlAtLogout);
+        Assert.DoesNotContain("Str0ng!Pass1", ui.JavaScript.HtmlAtLogout);
+        Assert.DoesNotContain("New123!Pass1", ui.JavaScript.HtmlAtLogout);
         Assert.All(ui.Activator.Components.OfType<EditForm>().TakeLast(1), editForm =>
         {
             var form = Assert.IsType<ChangePasswordForm>(editForm.Model);
@@ -46,8 +46,8 @@ public sealed class ChangePasswordSectionTests
     }
 
     [Theory]
-    [InlineData("Wrong123!", "New123!Pass", "Current password is incorrect.")]
-    [InlineData("Str0ng!Pass", "weak", "Password must contain an uppercase letter")]
+    [InlineData("Wrong123!", "New123!Pass1", "Current password is incorrect.")]
+    [InlineData("Str0ng!Pass1", "weak", "Password must contain an uppercase letter")]
     public async Task Submit_ServiceFailure_ShowsErrorsAndKeepsSession(
         string currentPassword, string newPassword, string expectedError)
     {
@@ -70,14 +70,14 @@ public sealed class ChangePasswordSectionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await using var ui = await FormHarness.CreateAsync(fx);
-        await ui.FillAsync("Str0ng!Pass", "New123!Pass");
+        await ui.FillAsync("Str0ng!Pass1", "New123!Pass1");
         await ui.SignOutAsync();
 
         await ui.SubmitAsync();
 
         Assert.Contains("Please sign in to change your password.", await ui.HtmlAsync());
         var user = await fx.UserManager.FindByEmailAsync("user@example.com");
-        Assert.True(await fx.UserManager.CheckPasswordAsync(user!, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync(user!, "Str0ng!Pass1"));
         Assert.Null(ui.Navigation.Destination);
         Assert.Equal(0, ui.JavaScript.LogoutCalls);
     }
@@ -87,7 +87,7 @@ public sealed class ChangePasswordSectionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await using var ui = await FormHarness.CreateAsync(fx);
-        await ui.FillAsync("Str0ng!Pass", "New123!Pass");
+        await ui.FillAsync("Str0ng!Pass1", "New123!Pass1");
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdingGate = ui.Gate.RunAsync(async () =>

@@ -18,7 +18,7 @@ public sealed class EmployerGuardTests
     private static async Task<(string UserId, int CompanyId)> SeedEmployerAsync(
         TestFixture fx, string email, CompanyStatus companyStatus)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {email}", Status = companyStatus };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -35,7 +35,7 @@ public sealed class EmployerGuardTests
 
     private static async Task<int> SeedApplicationAsync(TestFixture fx, int companyId)
     {
-        var candidateUser = await fx.SeedUserAsync("cand@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var candidateUser = await fx.SeedUserAsync("cand@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = candidateUser.Id, FullName = "Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -131,7 +131,7 @@ public sealed class EmployerGuardTests
     private static async Task<(string UserId, int AppId)> SeedGuardScenarioAsync(
         TestFixture fx, string email, MembershipStatus membership, CompanyStatus companyStatus, bool employerActive = true)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {email}", Status = companyStatus };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();

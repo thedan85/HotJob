@@ -4,6 +4,7 @@
 @using hotjob.Services.Account.EmailVerification
 @inject IEmailVerificationService Verification
 @inject Microsoft.Extensions.Options.IOptions<hotjob.Services.Account.PasswordRecovery.PasswordResetOptions> RecoveryOptions
+@inject IJSRuntime JS
 
 <PageTitle>Confirm email | HotJob</PageTitle>
 <HeadContent><meta name="referrer" content="no-referrer" /></HeadContent>
@@ -32,8 +33,25 @@
 </main>
 
 @code {
-    [SupplyParameterFromQuery(Name = "userId")] private string? UserId { get; set; }
-    [SupplyParameterFromQuery(Name = "token")] private string? Token { get; set; }
+    private string? UserId { get; set; }
+    private string? Token { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            var fragment = await JS.InvokeAsync<System.Collections.Generic.Dictionary<string, string>>("hotjobAuth.readFragmentParams");
+            if (fragment is null) return;
+            if (fragment.TryGetValue("userId", out var userId)) UserId = userId;
+            if (fragment.TryGetValue("token", out var token)) Token = token;
+            StateHasChanged();
+        }
+        catch (Exception exception) when (exception is JSException or InvalidOperationException)
+        {
+            // No JS interop (prerender/test host): confirming stays unavailable.
+        }
+    }
     private bool succeeded;
     private bool failed;
     private bool busy;

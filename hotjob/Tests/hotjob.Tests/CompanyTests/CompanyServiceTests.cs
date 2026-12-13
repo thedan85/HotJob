@@ -20,7 +20,7 @@ public sealed class CompanyServiceTests
 
     private static async Task<Candidate> SeedCandidateAsync(TestFixture fx, string email, string name)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = name };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -298,7 +298,7 @@ public sealed class CompanyServiceTests
         var company = new CompanyProfile { CompanyName = "Acme", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
-        var owner = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var owner = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = owner.Id,
@@ -393,7 +393,7 @@ public sealed class EmployerCompanyServiceTests
     private static async Task<(string OwnerId, int CompanyId, string OwnerUserId)> SeedCompanyAsync(
         TestFixture fx, string email, int? pendingCount = 0)
     {
-        var owner = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var owner = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {email}", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -408,7 +408,7 @@ public sealed class EmployerCompanyServiceTests
         fx.Db.Employers.Add(ownerRow);
         for (var i = 0; i < pendingCount; i++)
         {
-            var pending = await fx.SeedUserAsync($"pending{i}-{email}", "Str0ng!Pass", AppRoles.Employer);
+            var pending = await fx.SeedUserAsync($"pending{i}-{email}", "Str0ng!Pass1", AppRoles.Employer);
             fx.Db.Employers.Add(new Employer
             {
                 UserId = pending.Id,
@@ -442,7 +442,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (_, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
-        var pending = await fx.SeedUserAsync("late@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var pending = await fx.SeedUserAsync("late@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var companyId = fx.Db.CompanyProfiles.First().Id;
         fx.Db.Employers.Add(new Employer
         {
@@ -526,7 +526,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (_, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var member = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var member = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var companyId = fx.Db.CompanyProfiles.First().Id;
         fx.Db.Employers.Add(new Employer
         {
@@ -577,7 +577,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var companyId = fx.Db.CompanyProfiles.First().Id;
         var member = new Employer
         {
@@ -622,8 +622,8 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (_, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var member = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
-        var other = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var member = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass1", AppRoles.Employer);
+        var other = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var companyId = fx.Db.CompanyProfiles.First().Id;
         fx.Db.Employers.Add(new Employer
         {
@@ -648,7 +648,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var companyId = fx.Db.CompanyProfiles.First().Id;
         var member = new Employer
         {
@@ -709,7 +709,7 @@ public sealed class EmployerCompanyServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
-        var other = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var other = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var otherCompany = new CompanyProfile { CompanyName = "Other", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(otherCompany);
         await fx.Db.SaveChangesAsync();

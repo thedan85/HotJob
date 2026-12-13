@@ -53,7 +53,7 @@ public sealed class BillingServiceTests
         var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        var user = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile
         {
             CompanyName = $"Co {Guid.NewGuid():N}",
@@ -373,7 +373,7 @@ public sealed class BillingServiceTests
     public async Task CandidatePremiumCheckout_GrantsThirtyDaysAndBoost()
     {
         await using var h = await CreateHarnessAsync();
-        var user = await h.Fixture.SeedUserAsync("candidate@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await h.Fixture.SeedUserAsync("candidate@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Candidate" };
         h.Fixture.Db.Candidates.Add(candidate);
         await h.Fixture.Db.SaveChangesAsync();

@@ -9,7 +9,8 @@ public enum ServiceErrorType
     Validation,
     NotFound,
     Conflict,
-    Unauthorized
+    Unauthorized,
+    ServiceUnavailable
 }
 
 public class ServiceResult

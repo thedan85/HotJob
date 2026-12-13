@@ -11,9 +11,9 @@ public sealed class IdentitySeederTests
     {
         Admins =
         [
-            new SeedAdminAccount { Email = "admin1@example.com", Password = "Admin123!" },
-            new SeedAdminAccount { Email = "admin2@example.com", Password = "Admin123!" },
-            new SeedAdminAccount { Email = "admin3@example.com", Password = "Admin123!" },
+            new SeedAdminAccount { Email = "admin1@example.com", Password = "Admin123!Pass" },
+            new SeedAdminAccount { Email = "admin2@example.com", Password = "Admin123!Pass" },
+            new SeedAdminAccount { Email = "admin3@example.com", Password = "Admin123!Pass" },
         ]
     };
 
@@ -51,7 +51,7 @@ public sealed class IdentitySeederTests
     public async Task SeedAsync_LegacySingleAdmin_StillSeeds()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var seed = new SeedOptions { AdminEmail = "legacy@example.com", AdminPassword = "Admin123!" };
+        var seed = new SeedOptions { AdminEmail = "legacy@example.com", AdminPassword = "Admin123!Pass" };
 
         await IdentitySeeder.SeedAsync(fx.RoleManager, fx.UserManager, fx.Db, seed, NullLogger.Instance);
 
@@ -66,7 +66,7 @@ public sealed class IdentitySeederTests
         await using var fx = await TestFixture.CreateAsync();
         var seed = ThreeAdmins();
         seed.AdminEmail = "legacy@example.com";
-        seed.AdminPassword = "Admin123!";
+        seed.AdminPassword = "Admin123!Pass";
 
         await IdentitySeeder.SeedAsync(fx.RoleManager, fx.UserManager, fx.Db, seed, NullLogger.Instance);
 
@@ -76,6 +76,19 @@ public sealed class IdentitySeederTests
         var configured = await fx.UserManager.FindByEmailAsync("admin1@example.com");
         Assert.NotNull(configured);
         Assert.True(await fx.UserManager.IsInRoleAsync(configured, AppRoles.Admin));
+    }
+
+    [Fact]
+    public async Task SeedRolesAsync_CreatesAllRolesAndNoUsers()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+
+        await IdentitySeeder.SeedRolesAsync(fx.RoleManager, NullLogger.Instance);
+
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Admin));
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Candidate));
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Employer));
+        Assert.Equal(0, await fx.UserManager.Users.CountAsync());
     }
 
     [Fact]

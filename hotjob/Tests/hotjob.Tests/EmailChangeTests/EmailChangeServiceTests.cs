@@ -24,7 +24,7 @@ public sealed class EmailChangeServiceTests
         var sender = new CaptureSender();
         var service = CreateService(fx, sender, clock: clock);
         Assert.True((await service.GetStatusAsync()).Data!.Eligible);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var status = (await service.GetStatusAsync()).Data!;
         Assert.Equal(begin.Data, status.Challenge!.Id);
         Assert.Equal(now.AddMinutes(10), status.Challenge.ExpiresAt);
@@ -42,10 +42,10 @@ public sealed class EmailChangeServiceTests
         var user = await CreateCandidate(fx);
         var sender = new CaptureSender();
         var service = CreateService(fx, sender);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
         SignIn(fx, user.Id);
         Assert.False((await service.BeginAsync("wrong", "new@example.test", "new@example.test")).Success);
-        var result = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var result = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal("old@example.test", user.Email);
         Assert.Single(sender.Messages);
@@ -59,12 +59,12 @@ public sealed class EmailChangeServiceTests
         await fx.SeedUserAsync("taken@example.test");
         SignIn(fx, user.Id);
         var service = CreateService(fx, new CaptureSender());
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "bad", "bad")).Success);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "old@example.test", "old@example.test")).Success);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "different@example.test")).Success);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "taken@example.test", "taken@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "bad", "bad")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "old@example.test", "old@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "different@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "taken@example.test", "taken@example.test")).Success);
         Assert.True((await fx.UserManager.AddLoginAsync(user, new UserLoginInfo("Google", "key", "Google"))).Succeeded);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
     }
 
     [Fact]
@@ -76,11 +76,11 @@ public sealed class EmailChangeServiceTests
         var service = CreateService(fx, new CaptureSender());
         user.IsActive = false;
         Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
         user.IsActive = true;
         user.EmailConfirmed = false;
         Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
     }
 
     [Fact]
@@ -90,11 +90,11 @@ public sealed class EmailChangeServiceTests
         var user = await fx.SeedUserAsync("employer@example.test", role: AppRoles.Employer);
         SignIn(fx, user.Id);
         var service = CreateService(fx, new CaptureSender());
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
         var candidate = await CreateCandidate(fx);
         Assert.True((await fx.UserManager.RemovePasswordAsync(candidate)).Succeeded);
         SignIn(fx, candidate.Id);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
     }
 
     [Fact]
@@ -105,7 +105,7 @@ public sealed class EmailChangeServiceTests
         SignIn(fx, user.Id);
         var sender = new CaptureSender();
         var service = CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.True((await service.CancelAsync()).Success);
         var code = System.Text.RegularExpressions.Regex.Match(sender.Messages[0].Body, @"\b\d{6}\b").Value;
         Assert.False((await service.ConfirmAsync(begin.Data!, code)).Success);
@@ -119,7 +119,7 @@ public sealed class EmailChangeServiceTests
         SignIn(fx, user.Id);
         var sender = new CaptureSender { Fail = true };
         var service = CreateService(fx, sender);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test")).Success);
         Assert.Equal("old@example.test", user.Email);
     }
 

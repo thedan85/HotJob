@@ -49,4 +49,13 @@ window.hotjobAuth = {
   logout() {
     return this.request("/api/auth/logout", { method: "POST" });
   },
+  // Reset/verification credentials arrive in the URL fragment (never sent to
+  // the server). Read them once, then scrub them from the address bar.
+  readFragmentParams() {
+    const raw = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
+    if (raw) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
+    return Object.fromEntries(new URLSearchParams(raw));
+  },
 };

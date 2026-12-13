@@ -58,7 +58,7 @@ public sealed class EmployerAtsTests
     private static async Task<(string OwnerUserId, int CompanyId)> SeedEmployerAsync(
         TestFixture fx, string email)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {email}", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -81,7 +81,7 @@ public sealed class EmployerAtsTests
         ApplicationStatus status = ApplicationStatus.Pending,
         bool withResumeDetail = false)
     {
-        var candidateUser = await fx.SeedUserAsync(candidateEmail, "Str0ng!Pass", AppRoles.Candidate);
+        var candidateUser = await fx.SeedUserAsync(candidateEmail, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = candidateUser.Id, FullName = candidateName };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();

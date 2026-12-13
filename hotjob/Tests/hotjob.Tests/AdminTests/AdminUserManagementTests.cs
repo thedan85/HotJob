@@ -188,7 +188,7 @@ public sealed class AdminUserManagementTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await SignInAdminAsync(fx);
-        var target = await fx.SeedUserAsync("target@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var target = await fx.SeedUserAsync("target@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         fx.Db.RefreshTokens.Add(new RefreshToken { TokenHash = "hash-1", UserId = target.Id, ExpiresAtUtc = DateTime.UtcNow.AddDays(7) });
         await fx.Db.SaveChangesAsync();
 
@@ -198,7 +198,7 @@ public sealed class AdminUserManagementTests
         var temporary = result.Data!.TemporaryPassword;
         fx.Db.ChangeTracker.Clear();
         var reloaded = await fx.UserManager.FindByIdAsync(target.Id);
-        Assert.False(await fx.UserManager.CheckPasswordAsync(reloaded!, "Str0ng!Pass"));
+        Assert.False(await fx.UserManager.CheckPasswordAsync(reloaded!, "Str0ng!Pass1"));
         Assert.True(await fx.UserManager.CheckPasswordAsync(reloaded!, temporary));
 
         var token = await fx.Db.RefreshTokens.AsNoTracking().SingleAsync();
@@ -216,7 +216,7 @@ public sealed class AdminUserManagementTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var adminId = await SignInAdminAsync(fx);
-        var otherAdmin = await fx.SeedUserAsync("admin2@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var otherAdmin = await fx.SeedUserAsync("admin2@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var service = CreateUserService(fx);
 
         Assert.Equal(ServiceErrorType.Conflict, (await service.ResetPasswordAsync(adminId)).ErrorType);
@@ -229,12 +229,12 @@ public sealed class AdminUserManagementTests
     public async Task ResetPassword_WithoutSignedInAdmin_Throws()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var target = await fx.SeedUserAsync("target@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var target = await fx.SeedUserAsync("target@example.com", "Str0ng!Pass1", AppRoles.Candidate);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => CreateUserService(fx).ResetPasswordAsync(target.Id));
 
         fx.Db.ChangeTracker.Clear();
-        Assert.True(await fx.UserManager.CheckPasswordAsync((await fx.UserManager.FindByIdAsync(target.Id))!, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync((await fx.UserManager.FindByIdAsync(target.Id))!, "Str0ng!Pass1"));
     }
 
     [Fact]

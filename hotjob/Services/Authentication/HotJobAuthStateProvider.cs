@@ -43,6 +43,12 @@ public sealed class AuthSession
         lock (gate) return new AuthSessionSnapshot(tokens?.UserId, revision);
     }
 
+    // Tokens + snapshot in ONE locked read: no replacement can slip between them.
+    internal (AuthTokens? Tokens, AuthSessionSnapshot Snapshot) CaptureTokens()
+    {
+        lock (gate) return (tokens, new AuthSessionSnapshot(tokens?.UserId, revision));
+    }
+
     // Revision distinguishes a new session for the same user from the captured one.
     internal bool TryClear(AuthSessionSnapshot snapshot)
     {
@@ -117,6 +123,9 @@ public sealed class HotJobAuthStateProvider(AuthSession session, ITokenService t
 
     /// <summary>Captures the current session identity and revision before async work.</summary>
     public AuthSessionSnapshot CaptureSession() => session.Capture();
+
+    /// <summary>Atomically captures current tokens with their session snapshot.</summary>
+    public (AuthTokens? Tokens, AuthSessionSnapshot Snapshot) CaptureSessionTokens() => session.CaptureTokens();
 
     /// <summary>
     /// Clears only the exact captured session, so a late refresh cannot erase a replacement

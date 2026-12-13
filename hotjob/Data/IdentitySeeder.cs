@@ -18,6 +18,9 @@ public sealed class SeedOptions
 {
     public const string SectionName = "Seed";
 
+    /// <summary>Explicit opt-in to identity/demo seeding outside Development.</summary>
+    public bool Enabled { get; set; }
+
     public List<SeedAdminAccount> Admins { get; set; } = [];
 
     /// <summary>Admin email used for the initial admin account.</summary>
@@ -74,16 +77,7 @@ public static class IdentitySeeder
 
         try
         {
-            foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
-                {
-                    var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
-                    result.ThrowIfFailed();
-                    logger.LogInformation("Created role {Role}.", role);
-                }
-            }
+            await SeedRolesAsync(roleManager, logger, cancellationToken).ConfigureAwait(false);
 
             // The legacy single-admin settings are honoured alongside the Admins list
             // (they were previously shadowed whenever the list was non-empty).
@@ -211,6 +205,27 @@ public static class IdentitySeeder
             // A failed role insert can leave a poisoned tracked user that poisons the next SaveChanges.
             dbContext.ChangeTracker.Clear();
             logger.LogWarning("Role repair for {Email} raced another instance; continuing.", email);
+        }
+    }
+
+    /// <summary>Creates the application roles if missing. Safe to run in every environment.</summary>
+    public static async Task SeedRolesAsync(
+        RoleManager<IdentityRole> roleManager,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(roleManager);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
+            {
+                var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
+                result.ThrowIfFailed();
+                logger.LogInformation("Created role {Role}.", role);
+            }
         }
     }
 

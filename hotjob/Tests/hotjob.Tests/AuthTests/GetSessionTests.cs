@@ -14,7 +14,7 @@ public sealed class GetSessionTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "session@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         Assert.True(login.Success);
         var rawRefresh = login.Data!.RefreshToken;
@@ -65,12 +65,12 @@ public sealed class GetSessionTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "revoked-session@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         var second = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "revoked-session@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         var revokedRaw = login.Data!.RefreshToken;
         var keptRaw = second.Data!.RefreshToken;
@@ -98,7 +98,7 @@ public sealed class GetSessionTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "expired-session@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         var raw = login.Data!.RefreshToken;
 
@@ -120,7 +120,7 @@ public sealed class GetSessionTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "disabled-session@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         user.IsActive = false;
         await fx.Db.SaveChangesAsync();

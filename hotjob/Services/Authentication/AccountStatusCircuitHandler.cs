@@ -41,10 +41,18 @@ public sealed class AccountStatusCircuitHandler(
     /// </summary>
     public async Task<bool> RevalidateAsync(CancellationToken cancellationToken)
     {
-        var tokens = session.Tokens;
+        var (tokens, snapshot) = authStateProvider.CaptureSessionTokens();
         var userId = tokens?.UserId;
         if (string.IsNullOrEmpty(userId))
             return true;
+
+        if (timeProvider.GetUtcNow().UtcDateTime >= tokens!.AccessTokenExpiresAtUtc)
+        {
+            // Captured-snapshot path: never clear a session signed in after this tick began.
+            if (authStateProvider.TrySignOutSession(snapshot))
+                logger.LogInformation("Signing out circuit for user {UserId}: access token expired.", userId);
+            return false;
+        }
 
         // Own scope: the circuit's DbContext may be in use by a component right now.
         await using var scope = scopeFactory.CreateAsyncScope();
@@ -68,11 +76,11 @@ public sealed class AccountStatusCircuitHandler(
         if (account is { IsActive: true } && !employerBlocked && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 
-        // Only sign out if the same user is still on the circuit (they may have switched meanwhile).
-        if (session.Tokens?.UserId == userId)
+        // Snapshot-guarded: a session replaced during the DB read (even for the
+        // same user, revision differs) is never cleared by this stale tick.
+        if (authStateProvider.TrySignOutSession(snapshot))
         {
             logger.LogInformation("Signing out circuit for user {UserId}: account disabled or its sessions were ended.", userId);
-            authStateProvider.SignOut();
         }
 
         return false;

@@ -19,7 +19,8 @@ public static class DemoSeeder
         RoleManager<IdentityRole> roleManager,
         SeedOptions seed,
         ILogger logger,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool seedCatalog = false)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(userManager);
@@ -78,7 +79,10 @@ public static class DemoSeeder
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await SeedCompanyCatalogAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
+        // Catalog users use hard-coded demo passwords: Development only. The
+        // configured Seed:Demo employer/candidate below still seed from config.
+        if (seedCatalog)
+            await SeedCompanyCatalogAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
 
         var employerUser = await EnsureUserAsync(
             userManager, demo.EmployerEmail.Trim(), demo.EmployerPassword, AppRoles.Employer, logger).ConfigureAwait(false);
@@ -247,10 +251,12 @@ public static class DemoSeeder
         }
 
         await SeedAdditionalApplicationsAsync(db, company.Id, candidate.Id, resume.Id, logger, cancellationToken).ConfigureAwait(false);
-        await SeedCandidateCatalogAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
+        if (seedCatalog)
+        {
+            await SeedCandidateCatalogAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
+            await SeedReviewsAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
+        }
         await SeedCandidateApplicationsAsync(db, logger, cancellationToken).ConfigureAwait(false);
-
-        await SeedReviewsAsync(db, userManager, logger, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Extra postings so Swagger has list/search, draft and featured-ordering data.</summary>
@@ -899,7 +905,7 @@ public static class DemoSeeder
                     await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
             var ownerUser = await EnsureUserAsync(
-                userManager, $"owner.{slug}@example.com", "Owner123!", AppRoles.Employer, logger).ConfigureAwait(false);
+                userManager, $"owner.{slug}@example.com", "Owner123!Pass", AppRoles.Employer, logger).ConfigureAwait(false);
             var employer = await db.Employers
                 .FirstOrDefaultAsync(e => e.UserId == ownerUser.Id, cancellationToken)
                 .ConfigureAwait(false);

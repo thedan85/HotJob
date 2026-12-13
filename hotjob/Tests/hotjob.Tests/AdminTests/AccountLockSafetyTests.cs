@@ -105,7 +105,7 @@ public sealed class AccountLockSafetyTests
         var admin = await fx.SeedUserAsync("admin@example.com", role: AppRoles.Admin);
         var target = await fx.SeedUserAsync("target@example.com");
         var login = await fx.AuthService.LoginAsync(
-            new hotjob.DTOs.Authentication.LoginRequest { Email = "target@example.com", Password = "Str0ng!Pass" });
+            new hotjob.DTOs.Authentication.LoginRequest { Email = "target@example.com", Password = "Str0ng!Pass1" });
         Assert.True(login.Success);
         fx.SignInAdmin(admin.Id, admin.Email!);
         Assert.True((await fx.CreateAdminService().SetUserActiveAsync(target.Id, active: false)).Success);
@@ -233,12 +233,71 @@ public sealed class AccountLockSafetyTests
     }
 
     [Fact]
+    public async Task Circuit_SignsOutAfterAccessTokenExpiry()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+        Assert.True(session.IsAuthenticated);
+
+        clock.Advance(TimeSpan.FromMinutes(61));
+
+        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.False(session.IsAuthenticated);
+    }
+
+    [Fact]
     public async Task Circuit_KeepsPendingEmployerMember()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await SeedEmployerUserAsync(fx, "pending-boss@example.com", MembershipStatus.Pending);
         var (handler, session, provider) = CreateCircuit(fx);
         Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Circuit_KeepsReplacedSessionAfterOldTokenExpiryTime()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        // Replace the session with a fresh one expiring far in the future, then
+        // let the handler clock pass the OLD token's expiry: the new session
+        // (captured at tick start) must survive.
+        session.SetTokens(new AuthTokens(
+            "fresh-access",
+            clock.UtcNow.UtcDateTime.AddHours(2),
+            string.Empty,
+            clock.UtcNow.UtcDateTime.AddDays(1),
+            user.Id,
+            user.Email!,
+            [AppRoles.Candidate])
+        {
+            StampFingerprint = SessionStamp.Fingerprint(user.SecurityStamp)
+        });
+        clock.Advance(TimeSpan.FromMinutes(61));
 
         Assert.True(await handler.RevalidateAsync(CancellationToken.None));
         Assert.True(session.IsAuthenticated);
@@ -271,7 +330,7 @@ public sealed class AccountLockSafetyTests
     private static async Task<ApplicationUser> SeedEmployerUserAsync(
         TestFixture fx, string email, MembershipStatus membership, bool employerActive = true, bool companyActive = true)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile
         {
             CompanyName = $"Co {Guid.NewGuid():N}",
@@ -291,6 +350,66 @@ public sealed class AccountLockSafetyTests
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
         return user;
+    }
+
+    [Fact]
+    public async Task Circuit_DoesNotClearSessionReplacedDuringRevalidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        // Rotate the stamp so the captured session fails revalidation.
+        Assert.True((await fx.UserManager.UpdateSecurityStampAsync(user)).Succeeded);
+
+        var replaced = false;
+        var factory = new ReplacingScopeFactory(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            () =>
+            {
+                if (replaced) return;
+                replaced = true;
+                // Interleave: a fresh sign-in (same user, new stamp) lands while
+                // this revalidation is between capture and its sign-out decision.
+                Assert.True(provider.SignIn(Tokens(fx, user)));
+            });
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            factory,
+            TimeProvider.System,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+
+        var result = await handler.RevalidateAsync(CancellationToken.None);
+
+        Assert.True(replaced);
+        Assert.False(result);
+        // Old code signed out unconditionally here (same user), clearing the
+        // replacement session; the snapshot guard must preserve it.
+        Assert.True(session.IsAuthenticated);
+    }
+
+    private sealed class ReplacingScopeFactory(IServiceScopeFactory inner, Action onDbContext) : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => new ReplacingScope(inner.CreateScope(), onDbContext);
+
+        private sealed class ReplacingScope(IServiceScope innerScope, Action callback) : IServiceScope
+        {
+            public IServiceProvider ServiceProvider => new ReplacingProvider(innerScope.ServiceProvider, callback);
+            public void Dispose() => innerScope.Dispose();
+        }
+
+        private sealed class ReplacingProvider(IServiceProvider innerProvider, Action callback) : IServiceProvider
+        {
+            public object? GetService(Type serviceType)
+            {
+                if (serviceType == typeof(ApplicationDbContext))
+                    callback();
+                return innerProvider.GetService(serviceType);
+            }
+        }
     }
 
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)

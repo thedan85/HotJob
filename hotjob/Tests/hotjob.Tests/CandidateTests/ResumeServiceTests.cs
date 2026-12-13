@@ -32,7 +32,7 @@ public sealed partial class ResumeServiceTests
     private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(
         TestFixture fx, string email)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = $"Name {email}" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();

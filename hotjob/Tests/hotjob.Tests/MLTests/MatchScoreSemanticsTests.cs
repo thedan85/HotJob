@@ -298,7 +298,7 @@ public sealed class MatchScoreSemanticsTests
         await using var fx = await TestFixture.CreateAsync();
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
-        var owner = await fx.SeedUserAsync("task5-hr@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var owner = await fx.SeedUserAsync("task5-hr@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         fx.Db.Employers.Add(new Employer
         {

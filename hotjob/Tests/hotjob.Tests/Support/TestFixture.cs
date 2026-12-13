@@ -114,7 +114,7 @@ public sealed class TestFixture : IAsyncDisposable
     /// <summary>Creates a confirmed user via the real register pipeline, for login tests.</summary>
     public async Task<ApplicationUser> SeedUserAsync(
         string email = "user@example.com",
-        string password = "Str0ng!Pass",
+        string password = "Str0ng!Pass1",
         string role = AppRoles.Candidate)
     {
         var user = new ApplicationUser { UserName = email, Email = email, EmailConfirmed = true, IsActive = true };
@@ -155,7 +155,7 @@ public sealed class TestFixture : IAsyncDisposable
         services.AddIdentityCore<ApplicationUser>(options =>
             {
                 options.User.RequireUniqueEmail = true;
-                options.Password.RequiredLength = 6;
+                options.Password.RequiredLength = 12;
                 options.Password.RequireDigit = true;
                 options.Password.RequireUppercase = true;
                 options.Password.RequireLowercase = true;

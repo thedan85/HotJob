@@ -346,7 +346,7 @@ public sealed class MyApplicationsPageTests
             Func<TestFixture, INotificationInboxService>? inboxFactory = null)
         {
             var fixture = await TestFixture.CreateAsync();
-            var user = await fixture.SeedUserAsync("page@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            var user = await fixture.SeedUserAsync("page@example.com", "Str0ng!Pass1", AppRoles.Candidate);
             var candidate = new Candidate { UserId = user.Id, FullName = "Page Candidate" };
             fixture.Db.Candidates.Add(candidate);
             await fixture.Db.SaveChangesAsync();
