@@ -154,7 +154,7 @@ public sealed class AdminService(
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = SqlLike.Contains(query.Search);
+            var pattern = SqlLike.Contains(query.Search.Trim());
             users = users.Where(user =>
                 EF.Functions.Like(user.Email!, pattern, SqlLike.EscapeCharacter)
                 || (user.Candidate != null && EF.Functions.Like(user.Candidate.FullName, pattern, SqlLike.EscapeCharacter))
@@ -327,20 +327,35 @@ public sealed class AdminService(
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var committed = false;
+        var deletedOk = false;
         try
         {
-        dbContext.JobPostings.Remove(job);
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // Guarded inside the transaction: an application created after the pre-check must not cascade away.
+        var deleted = await dbContext.JobPostings
+            .Where(row => row.Id == jobId && !dbContext.Applications.Any(application => application.JobPostingId == jobId))
+            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        if (deleted == 0)
+        {
+            // Fall through: the finally below rolls back once; the Conflict reason is chosen after.
+        }
+        else
+        {
+            // ExecuteDelete bypasses the tracker; detach so FindAsync cannot resurrect the row on this context.
+            var trackedJob = dbContext.ChangeTracker.Entries<JobPosting>()
+                .FirstOrDefault(entry => entry.Entity.Id == jobId);
+            if (trackedJob is not null)
+                trackedJob.State = EntityState.Detached;
 
-        await auditService.LogAsync(
-            AuditActions.JobDelete,
-            AuditTargetTypes.Job,
-            jobId.ToString(),
-            $"Deleted job '{jobTitle}' at '{companyName}'.").ConfigureAwait(false);
+            await auditService.LogAsync(
+                AuditActions.JobDelete,
+                AuditTargetTypes.Job,
+                jobId.ToString(),
+                $"Deleted job '{jobTitle}' at '{companyName}'.").ConfigureAwait(false);
 
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        committed = true;
-        return ServiceResult<bool>.Ok(true);
+            committed = true;
+            deletedOk = true;
+        }
         }
         finally
         {
@@ -350,6 +365,16 @@ public sealed class AdminService(
                 finally { dbContext.ChangeTracker.Clear(); }
             }
         }
+
+        if (deletedOk)
+            return ServiceResult<bool>.Ok(true);
+
+        // Zero rows means either a rival admin deleted it first, or applications now block it.
+        var stillExists = await dbContext.JobPostings.AsNoTracking()
+            .AnyAsync(row => row.Id == jobId, cancellationToken).ConfigureAwait(false);
+        return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, stillExists
+            ? "This job has applications. Remove it instead so their history is kept."
+            : "This job no longer exists. It was already deleted.");
     }
 
     public async Task<ServiceResult<IReadOnlyList<AdminTrainingLogDto>>> GetTrainingLogsAsync(

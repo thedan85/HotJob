@@ -29,11 +29,11 @@ public sealed class AdminApplicationAndPrivacyTests
         public Task<ServiceResult<string>> SaveAsync(int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
         {
             if (relativeUrl is not null)
                 Deleted.Add(relativeUrl);
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
     }
 

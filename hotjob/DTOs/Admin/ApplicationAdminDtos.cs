@@ -83,4 +83,5 @@ public sealed record AdminAnonymizeResultDto(
     int ApplicationsScrubbed,
     int FilesDeleted,
     int ApplicationsWithdrawn = 0,
-    int InterviewsCancelled = 0);
+    int InterviewsCancelled = 0,
+    int FilesFailed = 0);

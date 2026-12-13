@@ -88,7 +88,7 @@ public sealed class AdminBillingService(
             payments = payments.Where(payment => payment.CreatedAt < to);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = SqlLike.Contains(query.Search);
+            var pattern = SqlLike.Contains(query.Search.Trim());
             payments = payments.Where(payment =>
                 EF.Functions.Like(payment.VnpTxnRef, pattern, SqlLike.EscapeCharacter)
                 || EF.Functions.Like(payment.PayerUser.Email!, pattern, SqlLike.EscapeCharacter));
@@ -340,9 +340,12 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
         var adminId = await auditService.GetRequiredAdminIdAsync();
 
-        var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
+        var candidate = await dbContext.Candidates.Include(row => row.User)
+            .FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
         if (candidate is null)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.NotFound, "This account has no candidate profile.");
+        if (AdminPrivacyService.IsAnonymizedEmail(candidate.User.Email))
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This account's personal data has been erased.");
 
         var plan = await dbContext.Plans.FirstOrDefaultAsync(
             row => row.Code == planCode && row.Audience == PlanAudience.Candidate, cancellationToken);
@@ -351,8 +354,27 @@ public sealed class AdminBillingService(
 
         var trimmed = reason.Trim();
         Payment? payment = null;
+        var erasedInTx = false;
+        try
+        {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
+            // Candidate row lock first (same touch lock erasure takes): erasure and grant serialize
+            // on this row, so the recheck below cannot be overtaken by a committing erasure.
+            await dbContext.Candidates
+                .Where(row => row.Id == candidate.Id)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+            // Recheck inside the transaction: an erasure committed after the pre-check must win.
+            var currentEmail = await dbContext.Users.AsNoTracking()
+                .Where(row => row.Id == userId)
+                .Select(row => row.Email)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (AdminPrivacyService.IsAnonymizedEmail(currentEmail))
+            {
+                erasedInTx = true;
+                throw new DbUpdateConcurrencyException("Account was erased concurrently.");
+            }
             var now = clock.GetUtcNow().UtcDateTime;
             EntitlementGrants.ApplyCandidatePremium(candidate, plan, now);
             payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id);
@@ -364,6 +386,11 @@ public sealed class AdminBillingService(
                 candidate.UserId,
                 $"Granted {plan.Code} until {Format(candidate.PremiumUntil)} (payment #{payment.Id}): {trimmed}");
         }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (erasedInTx)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This account's personal data has been erased.");
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, candidate.PremiumUntil));
     }

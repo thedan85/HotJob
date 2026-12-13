@@ -22,5 +22,6 @@ public interface ICvFileStorage
     /// <summary>Deletes a previously stored CV file. Unknown or foreign URLs are ignored.</summary>
     /// <param name="relativeUrl">Value previously returned by <see cref="SaveAsync"/>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default);
+    /// <returns>True when the file is gone (or never existed); false when deletion failed.</returns>
+    Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default);
 }

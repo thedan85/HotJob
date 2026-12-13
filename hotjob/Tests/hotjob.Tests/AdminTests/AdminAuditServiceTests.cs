@@ -140,12 +140,13 @@ public sealed class AdminAuditServiceTests
     public async Task GetLogsAsync_DateRangeIncludesWholeToDay()
     {
         await using var fx = await TestFixture.CreateAsync();
+        // Stored UTC; the picked day is a Vietnam calendar day (UTC+7).
         await SeedLogAsync(fx, AuditActions.JobDelete, AuditTargetTypes.Job, "1", "admin@example.com",
-            new DateTime(2026, 11, 22, 23, 59, 0, DateTimeKind.Utc));
+            new DateTime(2026, 11, 22, 16, 59, 0, DateTimeKind.Utc)); // 22 Nov 23:59 VN
         await SeedLogAsync(fx, AuditActions.JobDelete, AuditTargetTypes.Job, "2", "admin@example.com",
-            new DateTime(2026, 11, 23, 18, 30, 0, DateTimeKind.Utc));
+            new DateTime(2026, 11, 23, 10, 0, 0, DateTimeKind.Utc)); // 23 Nov 17:00 VN
         await SeedLogAsync(fx, AuditActions.JobDelete, AuditTargetTypes.Job, "3", "admin@example.com",
-            new DateTime(2026, 11, 24, 0, 1, 0, DateTimeKind.Utc));
+            new DateTime(2026, 11, 23, 17, 1, 0, DateTimeKind.Utc)); // 24 Nov 00:01 VN
         var service = fx.CreateAuditService();
 
         var result = await service.GetLogsAsync(

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
@@ -82,30 +83,49 @@ public sealed class ResumeService(
         if (errors.Count > 0)
             return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.Validation, errors);
 
-        var count = await dbContext.Resumes.CountAsync(
-            resume => resume.CandidateId == candidate.Data, cancellationToken);
-        if (count >= MaxResumes)
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        Resume resume;
+        try
         {
+            // Lock the candidate row so parallel creates recount inside the transaction.
+            await LockCandidateRowAsync(candidate.Data, cancellationToken);
+
+            var count = await dbContext.Resumes.CountAsync(
+                row => row.CandidateId == candidate.Data, cancellationToken);
+            if (count >= MaxResumes)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ResumeDetailDto>.Fail(
+                    ServiceErrorType.Conflict,
+                    $"You can keep up to {MaxResumes} resumes. Delete one before adding another.");
+            }
+
+            var hasPrimary = await dbContext.Resumes
+                .AnyAsync(row => row.CandidateId == candidate.Data && row.IsPrimary, cancellationToken);
+
+            resume = new Resume
+            {
+                CandidateId = candidate.Data,
+                Title = input.Title.Trim(),
+                Summary = Normalize(input.Summary),
+                IsPrimary = !hasPrimary,
+                CreatedAt = timeProvider.GetUtcNow().UtcDateTime
+            };
+            ApplyChildren(resume, input);
+
+            dbContext.Resumes.Add(resume);
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is DbUpdateException or DbException)
+        {
+            // Unique index on the generated primary column (or a storage busy error) lost the race.
+            try { await transaction.RollbackAsync(CancellationToken.None); }
+            finally { dbContext.ChangeTracker.Clear(); }
             return ServiceResult<ResumeDetailDto>.Fail(
                 ServiceErrorType.Conflict,
-                $"You can keep up to {MaxResumes} resumes. Delete one before adding another.");
+                "This resume could not be saved because another change happened at the same time. Try again.");
         }
-
-        var hasPrimary = await dbContext.Resumes
-            .AnyAsync(resume => resume.CandidateId == candidate.Data && resume.IsPrimary, cancellationToken);
-
-        var resume = new Resume
-        {
-            CandidateId = candidate.Data,
-            Title = input.Title.Trim(),
-            Summary = Normalize(input.Summary),
-            IsPrimary = !hasPrimary,
-            CreatedAt = timeProvider.GetUtcNow().UtcDateTime
-        };
-        ApplyChildren(resume, input);
-
-        dbContext.Resumes.Add(resume);
-        await dbContext.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Candidate {CandidateId} created resume {ResumeId}.", candidate.Data, resume.Id);
 
         var detail = await LoadDetailAsync(candidate.Data, resume.Id, cancellationToken);
@@ -188,6 +208,7 @@ public sealed class ResumeService(
         {
             try
             {
+                await LockCandidateRowAsync(candidate.Data, cancellationToken);
                 var resume = await dbContext.Resumes.FirstOrDefaultAsync(
                     row => row.Id == resumeId && row.CandidateId == candidate.Data,
                     cancellationToken);
@@ -250,18 +271,36 @@ public sealed class ResumeService(
         if (!candidate.Success)
             return ServiceResult<ResumeDetailDto>.Fail(candidate.ErrorType!.Value, candidate.Errors);
 
-        var resumes = await dbContext.Resumes
-            .Where(row => row.CandidateId == candidate.Data)
-            .ToListAsync(cancellationToken);
-        if (resumes.All(row => row.Id != resumeId))
-            return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
-
-        foreach (var resume in resumes)
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
         {
-            resume.IsPrimary = resume.Id == resumeId;
-        }
+            // Same candidate-first lock order as Create: serializes primary changes in production.
+            await LockCandidateRowAsync(candidate.Data, cancellationToken);
+            var resumes = await dbContext.Resumes
+                .Where(row => row.CandidateId == candidate.Data)
+                .ToListAsync(cancellationToken);
+            if (resumes.All(row => row.Id != resumeId))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+            }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
+            // Clear first, then set: the generated-column unique index rejects a transient second primary.
+            foreach (var row in resumes)
+                row.IsPrimary = false;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            resumes.Single(row => row.Id == resumeId).IsPrimary = true;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is DbUpdateException or DbException)
+        {
+            try { await transaction.RollbackAsync(CancellationToken.None); }
+            finally { dbContext.ChangeTracker.Clear(); }
+            return ServiceResult<ResumeDetailDto>.Fail(
+                ServiceErrorType.Conflict,
+                "The primary resume could not be changed because another change happened at the same time. Try again.");
+        }
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
         return ServiceResult<ResumeDetailDto>.Ok(detail!);
     }
@@ -303,7 +342,7 @@ public sealed class ResumeService(
         }
         catch
         {
-            await fileStorage.DeleteAsync(stored.Data, cancellationToken);
+            await DeleteStoredFileAsync(stored.Data, resumeId, cancellationToken);
             throw;
         }
 
@@ -346,6 +385,19 @@ public sealed class ResumeService(
         return ServiceResult<ResumeDetailDto>.Ok(detail!);
     }
 
+    // Takes the candidate row lock (candidate before resume, everywhere) so cap/primary
+    // recounts and promotions in this transaction cannot race another primary writer.
+    private Task LockCandidateRowAsync(int candidateId, CancellationToken cancellationToken) =>
+        dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+    private async Task DeleteStoredFileAsync(string? fileUrl, int resumeId, CancellationToken cancellationToken)
+    {
+        if (!await fileStorage.DeleteAsync(fileUrl, cancellationToken))
+            logger.LogWarning("Could not delete stored CV file for resume {ResumeId} during cleanup.", resumeId);
+    }
+
     private async Task DeleteFileIfUnreferencedAsync(
         string? fileUrl, int resumeId, CancellationToken cancellationToken)
     {
@@ -371,7 +423,7 @@ public sealed class ResumeService(
                     return;
             }
 
-            await fileStorage.DeleteAsync(fileUrl, cancellationToken);
+            await DeleteStoredFileAsync(fileUrl, resumeId, cancellationToken);
         }
         catch (Exception)
         {

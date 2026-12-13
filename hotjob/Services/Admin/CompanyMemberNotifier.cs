@@ -21,6 +21,29 @@ internal static class CompanyMemberNotifier
         string content,
         int? relatedJobId,
         DateTime now,
+        CancellationToken cancellationToken) =>
+        (await StageForActiveMembersCoreAsync(dbContext, companyId, kind, title, content, relatedJobId, now, cancellationToken)).Count;
+
+    /// <summary>Same staging as <see cref="StageForActiveMembersAsync"/>, also returning the recipient user ids staged in this call.</summary>
+    public static Task<(int Count, List<string> Recipients)> StageForActiveMembersWithRecipientsAsync(
+        ApplicationDbContext dbContext,
+        int companyId,
+        string kind,
+        string title,
+        string content,
+        int? relatedJobId,
+        DateTime now,
+        CancellationToken cancellationToken) =>
+        StageForActiveMembersCoreAsync(dbContext, companyId, kind, title, content, relatedJobId, now, cancellationToken);
+
+    private static async Task<(int Count, List<string> Recipients)> StageForActiveMembersCoreAsync(
+        ApplicationDbContext dbContext,
+        int companyId,
+        string kind,
+        string title,
+        string content,
+        int? relatedJobId,
+        DateTime now,
         CancellationToken cancellationToken)
     {
         var recipientIds = await dbContext.Employers
@@ -48,6 +71,6 @@ internal static class CompanyMemberNotifier
             });
         }
 
-        return recipientIds.Count;
+        return (recipientIds.Count, recipientIds);
     }
 }

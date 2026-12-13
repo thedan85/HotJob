@@ -1,4 +1,6 @@
 @page "/admin/reviews"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize(Roles = "Admin")]
 @layout Layout.AdminLayout
 @rendermode InteractiveServer
 @using System.Security.Claims
@@ -106,6 +108,10 @@
                                                     @if (!review.IsDeleted)
                                                     {
                                                         <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button" disabled="@busy" @onclick="() => BeginDecision(review.Id, Decision.Hide)">Hide</button>
+                                                    }
+                                                    else
+                                                    {
+                                                        <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="() => RestoreReviewAsync(review.Id)">Restore</button>
                                                     }
                                                     @if (review.PendingReportCount > 0 && !review.IsDeleted)
                                                     {
@@ -319,6 +325,44 @@
                 : "Reports dismissed. The review stays public.";
             decisionFor = null;
             expandedId = null;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            actionMessage = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task RestoreReviewAsync(int reviewId)
+    {
+        busy = true;
+        actionMessage = null;
+        actionSucceeded = false;
+        try
+        {
+            var state = await AuthenticationStateProvider.GetAuthenticationStateAsync();
+            var adminId = state.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? state.User.FindFirstValue("sub");
+            if (string.IsNullOrWhiteSpace(adminId))
+            {
+                actionMessage = "Sign in as an administrator to moderate reviews.";
+                return;
+            }
+
+            var result = await ReviewAdminService.RestoreAsync(reviewId, adminId);
+            if (!result.Success)
+            {
+                actionMessage = string.Join("; ", result.Errors);
+                return;
+            }
+
+            actionSucceeded = true;
+            actionMessage = "Review restored and is public again.";
+            expandedId = null;
+            decisionFor = null;
             await LoadAsync();
         }
         catch (Exception ex)

@@ -90,39 +90,38 @@ public sealed class CvFileStorage(string rootPath, ILogger<CvFileStorage> logger
         return ServiceResult<string>.Ok(relativeUrl);
     }
 
-    public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+    public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(relativeUrl)
             || !relativeUrl.StartsWith(PublicPrefix, StringComparison.Ordinal))
         {
-            return Task.CompletedTask;
+            return Task.FromResult(true);
         }
 
         var relative = relativeUrl[PublicPrefix.Length..];
         if (relative.Contains("..", StringComparison.Ordinal))
-            return Task.CompletedTask;
+            return Task.FromResult(true);
 
         var fullPath = Path.GetFullPath(Path.Combine(fullRoot, relative));
         var rootWithSeparator = fullRoot.EndsWith(Path.DirectorySeparatorChar)
             ? fullRoot
             : fullRoot + Path.DirectorySeparatorChar;
         if (!fullPath.StartsWith(rootWithSeparator, StringComparison.Ordinal))
-            return Task.CompletedTask;
+            return Task.FromResult(true);
 
         if (!File.Exists(fullPath))
-            return Task.CompletedTask;
+            return Task.FromResult(true);
 
         try
         {
             File.Delete(fullPath);
+            return Task.FromResult(true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // ponytail: the database row is already correct; a stale file must not turn a delete into an error.
-            logger.LogWarning("Could not delete a stored CV file; the saved change remains successful.");
+            logger.LogWarning(exception, "Could not delete a stored CV file.");
+            return Task.FromResult(false);
         }
-
-        return Task.CompletedTask;
     }
 
 }

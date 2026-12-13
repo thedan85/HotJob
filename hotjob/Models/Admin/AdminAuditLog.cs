@@ -17,6 +17,7 @@ public static class AuditActions
     public const string JobReject = "Job.Reject";
     public const string JobRemove = "Job.Remove";
     public const string ReviewHide = "Review.Hide";
+    public const string ReviewRestore = "Review.Restore";
     public const string ReviewReportsDismiss = "Review.ReportsDismiss";
     public const string UserLock = "User.Lock";
     public const string UserUnlock = "User.Unlock";
@@ -55,6 +56,7 @@ public static class AuditActions
         JobReject,
         JobRemove,
         ReviewHide,
+        ReviewRestore,
         ReviewReportsDismiss,
         UserLock,
         UserUnlock,
