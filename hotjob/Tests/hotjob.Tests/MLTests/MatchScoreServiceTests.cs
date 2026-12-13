@@ -1,7 +1,9 @@
+using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.DTOs.Job;
 using hotjob.DTOs.ML;
 using hotjob.Models.Application;
+using hotjob.Models.Job;
 using hotjob.Models.ML;
 using hotjob.Repositories.Job;
 using hotjob.Services.Billing;
@@ -10,11 +12,13 @@ using hotjob.Services.Common;
 using hotjob.Services.Job;
 using hotjob.Services.ML;
 using hotjob.Tests.Support;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Microsoft.ML;
 using Microsoft.ML.Data;
+using Microsoft.ML.Trainers.FastTree;
 using System.Reflection;
 
 namespace hotjob.Tests.MLTests;
@@ -459,6 +463,255 @@ public sealed class MatchScoreServiceTests
         Assert.Equal("v2", advanced.Data.ModelVersion);
     }
 
+    [Fact]
+    public async Task GetAsync_ForDraftJob_ReturnsUnavailableAndPersistsNoRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "draft-job@example.com", ("C#", 2));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1, status: JobStatus.Draft);
+
+        var result = await CreateService(fx, temp, clock).GetAsync(candidate.UserId, job.Id, resume.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False(result.Data!.Available);
+        Assert.Equal(0, await fx.Db.MatchScores.CountAsync());
+    }
+
+    [Fact]
+    public async Task GetAsync_CachedCoverageRowDisagreeingWithFreshSkills_UsesFreshPercentage()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "stale-cache@example.com", ("C#", 2));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 9), (sql.Id, 6)], experienceRequired: 3);
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = job.Id,
+            ResumeId = resume.Id,
+            MatchPercentage = 90,
+            AlgorithmUsed = MatchScoreService.CoverageAlgorithm,
+            CalculatedAt = Start.UtcDateTime.AddDays(-1)
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var result = await CreateService(fx, temp, clock).GetAsync(candidate.UserId, job.Id, resume.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(60, result.Data!.MatchPercentage, 6);
+        Assert.Equal(60, (await fx.Db.MatchScores.SingleAsync()).MatchPercentage, 6);
+    }
+
+    [Fact]
+    public async Task GetAsync_DoesNotPredict_AndGetAdvancedPredictsOnce()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "count-predict@example.com", ("C#", 5));
+        candidate.PremiumUntil = clock.GetUtcNow().UtcDateTime.AddDays(30);
+        await fx.Db.SaveChangesAsync();
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1);
+        var store = new FakeMatchModelStore("v1", 0.42);
+        var service = CreateService(fx, temp, clock, store);
+
+        var basic = await service.GetAsync(candidate.UserId, job.Id, resume.Id);
+        Assert.True(basic.Success, string.Join("; ", basic.Errors));
+        Assert.Equal(0, store.PredictCallCount);
+
+        var advanced = await service.GetAdvancedAsync(candidate.UserId, job.Id, resume.Id);
+        Assert.True(advanced.Success, string.Join("; ", advanced.Errors));
+        Assert.Equal(1, store.PredictCallCount);
+        Assert.Equal(42, advanced.Data!.ModelPredictionScore!.Value, 6);
+    }
+
+    [Fact]
+    public void Store_LoadsModelFileAddedAfterFirstMiss()
+    {
+        using var temp = new TempModelDirectory();
+        var store = temp.CreateStore();
+        Assert.False(store.TryPredict(new MatchFeatures(1, 1, 0, true), out _));
+
+        var mlContext = new MLContext(seed: 1);
+        var rows = Enumerable.Range(0, 20)
+            .Select(index => new MatchTrainingRow
+            {
+                Label = index % 2 == 0,
+                MatchedWeightRatio = index % 2 == 0 ? 1f : 0f,
+                MatchedCountRatio = index % 2 == 0 ? 1f : 0f,
+                ExperienceGap = index % 2 == 0 ? 1f : -1f,
+                HasAllRequired = index % 2 == 0 ? 1f : 0f
+            })
+            .ToList();
+        var data = mlContext.Data.LoadFromEnumerable(rows);
+        var pipeline = mlContext.Transforms.Concatenate(
+                "Features",
+                nameof(MatchTrainingRow.MatchedWeightRatio),
+                nameof(MatchTrainingRow.MatchedCountRatio),
+                nameof(MatchTrainingRow.ExperienceGap),
+                nameof(MatchTrainingRow.HasAllRequired))
+            .Append(mlContext.BinaryClassification.Trainers.FastTree(new FastTreeBinaryTrainer.Options
+            {
+                LabelColumnName = "Label",
+                FeatureColumnName = "Features",
+                Seed = 1
+            }));
+        var model = pipeline.Fit(data);
+        temp.CreateStore().Save(model, data.Schema);
+
+        Assert.True(store.TryPredict(new MatchFeatures(1, 1, 0, true), out var probability));
+        Assert.InRange(probability, 0, 1);
+        Assert.NotNull(store.ModelVersion);
+    }
+
+    [Fact]
+    public async Task Store_SaveFailure_KeepsPreviousModelAndFile()
+    {
+        using var temp = new TempModelDirectory();
+        var store = temp.CreateStore();
+
+        var mlContext = new MLContext(seed: 1);
+        var rows = Enumerable.Range(0, 20)
+            .Select(index => new MatchTrainingRow
+            {
+                Label = index % 2 == 0,
+                MatchedWeightRatio = index % 2 == 0 ? 1f : 0f,
+                MatchedCountRatio = index % 2 == 0 ? 1f : 0f,
+                ExperienceGap = index % 2 == 0 ? 1f : -1f,
+                HasAllRequired = index % 2 == 0 ? 1f : 0f
+            })
+            .ToList();
+        var data = mlContext.Data.LoadFromEnumerable(rows);
+        var pipeline = mlContext.Transforms.Concatenate(
+                "Features",
+                nameof(MatchTrainingRow.MatchedWeightRatio),
+                nameof(MatchTrainingRow.MatchedCountRatio),
+                nameof(MatchTrainingRow.ExperienceGap),
+                nameof(MatchTrainingRow.HasAllRequired))
+            .Append(mlContext.BinaryClassification.Trainers.FastTree(new FastTreeBinaryTrainer.Options
+            {
+                LabelColumnName = "Label",
+                FeatureColumnName = "Features",
+                Seed = 1
+            }));
+        store.Save(pipeline.Fit(data), data.Schema);
+        Assert.True(store.TryPredict(new MatchFeatures(1, 1, 0, true), out _));
+        var bytesBefore = await File.ReadAllBytesAsync(temp.ModelPath);
+
+        Assert.ThrowsAny<Exception>(() => store.Save(new ThrowingTransformer(), data.Schema));
+
+        Assert.Equal(bytesBefore, await File.ReadAllBytesAsync(temp.ModelPath));
+        Assert.True(store.TryPredict(new MatchFeatures(1, 1, 0, true), out _));
+    }
+
+    [Fact]
+    public async Task ConcurrentGetAsync_SameJobAndResume_BothSucceedWithOneRow()
+    {
+        var dbFile = Path.Combine(Path.GetTempPath(), $"hotjob-ml-concurrent-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbFile}";
+        TestFixture? fx = null;
+        try
+        {
+            fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            using var temp = new TempModelDirectory();
+            var clock = new FakeTimeProvider(Start);
+            var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "race@example.com", ("C#", 5));
+            var company = await MatchTestData.CreateCompanyAsync(fx);
+            var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+            var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(csharp.Id, 10)], experienceRequired: 1);
+
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(connectionString)
+                .Options;
+            var secondDb = new ApplicationDbContext(options);
+            var service = CreateService(fx, temp, clock);
+            var second = new MatchScoreService(
+                secondDb,
+                temp.CreateStore(),
+                new CandidatePremiumService(secondDb, clock),
+                Options.Create(temp.CreateOptions()),
+                clock,
+                NullLogger<MatchScoreService>.Instance);
+
+            var results = await Task.WhenAll(
+                service.GetAsync(candidate.UserId, job.Id, resume.Id),
+                second.GetAsync(candidate.UserId, job.Id, resume.Id));
+
+            Assert.All(results, result => Assert.True(result.Success, string.Join("; ", result.Errors)));
+            Assert.Equal(results[0].Data!.MatchPercentage, results[1].Data!.MatchPercentage, 6);
+
+            fx.Db.ChangeTracker.Clear();
+            Assert.Equal(1, await fx.Db.MatchScores.CountAsync());
+            await secondDb.DisposeAsync();
+        }
+        finally
+        {
+            if (fx is not null)
+            {
+                await fx.DisposeAsync();
+            }
+
+            SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+            {
+                var file = dbFile + suffix;
+                try
+                {
+                    if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+                catch (IOException)
+                {
+                    // Best-effort cleanup of a unique temp file; a pooled SQLite
+                    // connection may still hold it briefly.
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task GetStoredForJobs_CachedCurrentRowDiverged_UsesFreshPercentageAndRefreshesRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "stored-diverged@example.com", ("C#", 2));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 9), (sql.Id, 6)], experienceRequired: 3);
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = job.Id,
+            ResumeId = resume.Id,
+            MatchPercentage = 90,
+            AlgorithmUsed = MatchScoreService.CoverageAlgorithm,
+            CalculatedAt = Start.UtcDateTime.AddDays(-1)
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var result = await CreateService(fx, temp, clock)
+            .GetStoredForJobsAsync(candidate.UserId, [job.Id]);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(60, result.Data![job.Id], 6);
+        Assert.Equal(60, (await fx.Db.MatchScores.SingleAsync()).MatchPercentage, 6);
+    }
+
     private sealed class FakeModelStore : IMatchModelStore
     {
         public string? ModelVersion { get; set; }
@@ -478,6 +731,8 @@ public sealed class MatchScoreServiceTests
         public void Save(ITransformer model, DataViewSchema schema) => ModelVersion ??= "saved";
 
         public void Invalidate() => ModelVersion = null;
+
+        public void RetireServingModel() => ModelVersion = null;
     }
 
 

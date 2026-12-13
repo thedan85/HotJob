@@ -1,13 +1,17 @@
 @page "/admin/model"
 @layout Layout.AdminLayout
 @rendermode InteractiveServer
+@attribute [Authorize(Roles = "Admin")]
+@using Microsoft.AspNetCore.Authorization
 @using System.Security.Claims
 @using hotjob.DTOs.Admin
 @using hotjob.Services.Admin
 @using hotjob.Services.ML
 @inject IAdminService AdminService
 @inject IMatchScoreService MatchScoreService
+@inject IMatchModelStore MatchModelStore
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<AdminModel> Logger
 
 <PageTitle>ML model | HotJob</PageTitle>
 
@@ -75,8 +79,8 @@
                                         <td>@log.RecordCount</td>
                                         <td>@(log.AccuracyScore.ToString("P1"))</td>
                                         <td>
-                                            <span class="workspace-badge is-@(log.IsActive ? "success" : "neutral")">
-                                                @(log.IsActive ? "Active" : "Inactive")
+                                            <span class="workspace-badge is-@(log.IsActive && modelAvailable ? "success" : "neutral")">
+                                                @(log.IsActive ? (modelAvailable ? "Active" : "Not serving") : "Inactive")
                                             </span>
                                         </td>
                                         <td>@(string.IsNullOrWhiteSpace(log.TrainedByEmail) ? "System" : log.TrainedByEmail)</td>
@@ -97,6 +101,9 @@
 
 @code {
     private List<AdminTrainingLogDto> logs = new();
+    // The DB flag alone is not enough: an active log whose model file does not
+    // load is not serving, and the badge must say so.
+    private bool modelAvailable;
     private bool isLoading = true;
     private bool isTraining;
     private string? message;
@@ -119,10 +126,12 @@
             }
 
             logs = result.Data?.ToList() ?? new List<AdminTrainingLogDto>();
+            modelAvailable = MatchModelStore.IsModelAvailable;
         }
         catch (Exception exception)
         {
-            errorMessage = exception.Message;
+            Logger.LogError(exception, "Could not load match-model training logs.");
+            errorMessage = "Something went wrong. Check the server logs.";
         }
         finally
         {
@@ -157,7 +166,8 @@
         }
         catch (Exception exception)
         {
-            errorMessage = exception.Message;
+            Logger.LogError(exception, "Match-model retrain failed.");
+            errorMessage = "Something went wrong. Check the server logs.";
         }
         finally
         {

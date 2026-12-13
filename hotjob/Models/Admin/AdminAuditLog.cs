@@ -37,6 +37,8 @@ public static class AuditActions
     public const string CategoryDelete = "Category.Delete";
     public const string UserAnonymize = "User.Anonymize";
     public const string ApplicationView = "Application.View";
+    public const string ModelTrain = "Model.Train";
+    public const string ModelRetire = "Model.Retire";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -72,7 +74,9 @@ public static class AuditActions
         CategoryUpdate,
         CategoryDelete,
         UserAnonymize,
-        ApplicationView
+        ApplicationView,
+        ModelTrain,
+        ModelRetire
     ];
 }
 
@@ -91,6 +95,7 @@ public static class AuditTargetTypes
     public const string Broadcast = "Broadcast";
     public const string Payment = "Payment";
     public const string Application = "Application";
+    public const string MatchModel = "MatchModel";
 
     /// <summary>All known target types, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -106,7 +111,8 @@ public static class AuditTargetTypes
         Category,
         Broadcast,
         Payment,
-        Application
+        Application,
+        MatchModel
     ];
 }
 

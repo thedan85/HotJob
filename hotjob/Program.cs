@@ -272,6 +272,20 @@ await using (var scope = app.Services.CreateAsyncScope())
 
     await db.Database.MigrateAsync(cancellationToken);
 
+    try
+    {
+        var matchScoreService = services.GetRequiredService<hotjob.Services.ML.IMatchScoreService>();
+        if (matchScoreService is hotjob.Services.ML.MatchScoreService concreteMatchScoreService)
+        {
+            await concreteMatchScoreService.ReconcileModelFileAsync(cancellationToken);
+        }
+    }
+    catch (Exception exception) when (exception is not OperationCanceledException)
+    {
+        // Weighted coverage serves without a model; never crash-loop startup over it.
+        logger.LogCritical(exception, "Match model reconciliation failed; continuing startup without the model signal.");
+    }
+
     await DatabaseSeeder.SeedAsync(
         db,
         logger,

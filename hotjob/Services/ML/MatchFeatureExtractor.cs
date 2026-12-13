@@ -57,12 +57,19 @@ public static class MatchFeatureExtractor
             ? matchedWeight / totalWeight
             : (double)matchedSkillIds.Length / jobSkillWeights.Count;
 
-        var experienceGap = resumeSkillYears.Values.Sum() - experienceRequired;
+        // Only matched skills count towards experience: unrelated CV skills must not
+        // inflate the gap against this posting's requirement.
+        var experienceGap = matchedSkillIds.Sum(id => resumeSkillYears[id]) - experienceRequired;
+
+        var hasAllRequired = matchedSkillIds.Length == jobSkillWeights.Count
+            && jobSkillWeights.Keys.All(skillId =>
+                resumeSkillYears[skillId] >= (minimumYears is not null
+                    && minimumYears.TryGetValue(skillId, out var years) ? years : 0));
 
         return new MatchFeatures(
             matchedWeightRatio,
             (double)matchedSkillIds.Length / jobSkillWeights.Count,
             experienceGap,
-            matchedSkillIds.Length == jobSkillWeights.Count);
+            hasAllRequired);
     }
 }

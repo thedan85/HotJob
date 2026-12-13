@@ -408,5 +408,5 @@ public sealed class JobAlertService(
         NotificationText.Title(TitlePrefix + jobTitle);
 
     private static string BuildContent(string companyName, double score) =>
-        $"{companyName} · {score.ToString("0", CultureInfo.InvariantCulture)}% skill coverage with your best CV";
+        $"{companyName} · {Math.Floor(score).ToString("0", CultureInfo.InvariantCulture)}% skill coverage with your best CV";
 }

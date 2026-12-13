@@ -34,7 +34,10 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .Include(a => a.JobPosting)
             .Include(a => a.Candidate).ThenInclude(c => c.User)
             .Include(a => a.Resume)
-            .Where(a => a.JobPosting.CompanyProfileId == companyProfileId);
+            // Synthetic demo applications are dev seed data, never real applicants.
+            .Where(a => a.JobPosting.CompanyProfileId == companyProfileId
+                && !a.IsSynthetic
+                && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")));
 
         if (jobPostingId.HasValue)
             query = query.Where(a => a.JobPostingId == jobPostingId.Value);
@@ -137,7 +140,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
     {
         var query = db.Applications
             .AsNoTracking()
-            .Where(a => a.JobPosting.CompanyProfileId == companyProfileId);
+            .Where(a => a.JobPosting.CompanyProfileId == companyProfileId
+                && !a.IsSynthetic
+                && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")));
 
         if (jobPostingId.HasValue)
             query = query.Where(a => a.JobPostingId == jobPostingId.Value);
@@ -171,7 +176,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .Include(a => a.StatusHistory).ThenInclude(h => h.ChangedBy)
             .Include(a => a.Interviews)
             .FirstOrDefaultAsync(
-                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
+                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId
+                    && !a.IsSynthetic
+                    && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")),
                 cancellationToken);
 
     public async Task<Application?> GetOwnedForUpdateAsync(
@@ -199,7 +206,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .Include(a => a.JobPosting)
             .Include(a => a.Candidate)
             .FirstOrDefaultAsync(
-                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
+                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId
+                    && !a.IsSynthetic
+                    && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")),
                 cancellationToken);
     }
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Employer;
 using hotjob.Models;
@@ -315,7 +316,7 @@ public sealed class AdminDecisionRegressionTests
     public async Task ErasedCandidatesApplications_AreLeftOutOfMatchTraining()
     {
         await using var fx = await TestFixture.CreateAsync();
-        await SignInAdminAsync(fx);
+        var adminId = await SignInAdminAsync(fx);
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 1, 9, 0, 0, TimeSpan.Zero));
         var company = await MatchTestData.CreateCompanyAsync(fx);
@@ -325,7 +326,12 @@ public sealed class AdminDecisionRegressionTests
         for (var i = 0; i < 3; i++)
         {
             var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(skill.Id, 10)], title: $"Role {i}");
-            await MatchTestData.CreateApplicationAsync(fx, job, keptCv, kept, ApplicationStatus.Offered);
+            var keptApplication = await MatchTestData.CreateApplicationAsync(fx, job, keptCv, kept, ApplicationStatus.Offered);
+            keptApplication.SnapshotJson = JsonSerializer.Serialize(new ResumeSnapshot(
+                keptCv.Title, keptCv.Summary, keptCv.FileUrl, [], [], [new SnapshotSkill(skill.Id, "C#", 3)]));
+            keptApplication.JobSnapshotJson = JsonSerializer.Serialize(
+                new JobSnapshot(1, [new JobSnapshotSkill(skill.Id, 10, 0)]));
+            await fx.Db.SaveChangesAsync();
             await MatchTestData.CreateApplicationAsync(fx, job, erasedCv, erased, ApplicationStatus.Rejected);
         }
 
@@ -339,7 +345,7 @@ public sealed class AdminDecisionRegressionTests
             Options.Create(temp.CreateOptions(50)),
             clock,
             NullLogger<MatchScoreService>.Instance);
-        var result = await service.TrainAsync(null);
+        var result = await service.TrainAsync(adminId);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(3, result.Data!.RecordCount);
