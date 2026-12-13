@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Security.Claims;
+using hotjob.Components.Pages.Admin;
 using hotjob.Data;
 using hotjob.DTOs.Employer;
 using hotjob.Models;
@@ -14,7 +17,9 @@ using hotjob.Services.JobAlerts;
 using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -439,6 +444,37 @@ public sealed class MatchScoreSemanticsTests
 
         Assert.Contains("IsModelAvailable", adminModel);
         Assert.Contains("Not serving", adminModel);
+    }
+
+    // P7 (AdminModel half): the endpoint authorization gate must reject anonymous
+    // and non-admin prerender requests before the component (and its training-log
+    // load) executes. The component-type policy is the same one
+    // AuthorizationMiddleware evaluates for the /admin/model endpoint.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(AppRoles.Candidate, false)]
+    [InlineData(AppRoles.Employer, false)]
+    [InlineData(AppRoles.Admin, true)]
+    public async Task AdminModel_EndpointPolicy_OnlyAdminsPass(string? role, bool expected)
+    {
+        var authorizeData = typeof(AdminModel).GetCustomAttributes<AuthorizeAttribute>(inherit: true).ToList();
+        Assert.Contains(authorizeData, attribute => attribute.Roles == AppRoles.Admin);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAuthorization();
+        await using var provider = services.BuildServiceProvider();
+        var policyProvider = provider.GetRequiredService<IAuthorizationPolicyProvider>();
+        var authorizationService = provider.GetRequiredService<IAuthorizationService>();
+        var policy = await AuthorizationPolicy.CombineAsync(policyProvider, authorizeData);
+        Assert.NotNull(policy);
+
+        var principal = role is null
+            ? new ClaimsPrincipal(new ClaimsIdentity())
+            : new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.Role, role)], "TestJwt"));
+        var result = await authorizationService.AuthorizeAsync(principal, resource: null, policy!);
+        Assert.Equal(expected, result.Succeeded);
     }
 
     [Fact]
