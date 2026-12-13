@@ -45,6 +45,17 @@ public sealed class BillingAdminController(IAdminBillingService billingService) 
             ? MissingAdminIdentity()
             : OkOrFailure(await billingService.RefundPaymentAsync(id, request.Reason, cancellationToken));
 
+    /// <summary>Resumes a refund stuck in Refunding (crash/timeout), reusing its persisted VNPay request id.</summary>
+    [HttpPost("payments/{id:int}/refund/resume")]
+    [ProducesResponseType(typeof(AdminRefundResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> ResumeRefund(int id, [FromBody] AdminRefundRequest request, CancellationToken cancellationToken) =>
+        CurrentAdminUserId is null
+            ? MissingAdminIdentity()
+            : OkOrFailure(await billingService.RefundPaymentAsync(id, request.Reason, cancellationToken));
+
     [HttpGet("plans")]
     [ProducesResponseType(typeof(IReadOnlyList<AdminPlanDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ListPlans(CancellationToken cancellationToken) =>

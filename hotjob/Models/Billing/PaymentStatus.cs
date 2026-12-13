@@ -16,5 +16,8 @@ public enum PaymentStatus
     Expired,
 
     /// <summary>Paid, then fully refunded through VNPay by an admin; the purchased time was taken back.</summary>
-    Refunded
+    Refunded,
+
+    /// <summary>Refund claimed locally and awaiting the VNPay answer; no second refund may start.</summary>
+    Refunding
 }

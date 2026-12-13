@@ -200,6 +200,7 @@ builder.Services.AddScoped<hotjob.Services.Company.ICompanyService, hotjob.Servi
 builder.Services.AddScoped<IJobService, JobService>();
 builder.Services.AddHostedService<hotjob.Services.Job.JobExpiryService>();
 builder.Services.AddHostedService<hotjob.Services.JobAlerts.JobAlertFanOutSweepService>();
+builder.Services.AddHostedService<hotjob.Services.Billing.PaymentExpiryService>();
 builder.Services.AddScoped<IApplicantService, ApplicantService>();
 builder.Services.AddScoped<IInterviewService, InterviewService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();

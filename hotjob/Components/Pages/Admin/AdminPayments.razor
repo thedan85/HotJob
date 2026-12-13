@@ -140,6 +140,11 @@
                                                     <button class="workspace-btn workspace-btn-danger workspace-btn-small" type="button"
                                                             disabled="@busy" @onclick="() => BeginRefund(payment.Id)">Refund</button>
                                                 }
+                                                else if (payment.CanResumeRefund)
+                                                {
+                                                    <button class="workspace-btn workspace-btn-small" type="button"
+                                                            disabled="@busy" @onclick="() => BeginRefund(payment.Id)">Resume refund</button>
+                                                }
                                                 else if (payment.RefundedAt is { } refundedAt)
                                                 {
                                                     <span class="workspace-sub">Refunded @refundedAt.ToString("dd MMM HH:mm")</span>

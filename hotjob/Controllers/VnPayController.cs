@@ -16,6 +16,11 @@ public sealed class VnPayController(IBillingService billingService) : Controller
     [ProducesResponseType(StatusCodes.Status200OK)]
     public async Task<IActionResult> Ipn(CancellationToken cancellationToken)
     {
+        if (HasDuplicateParameters())
+        {
+            return Ok(new { RspCode = "97", Message = "Duplicate parameters" });
+        }
+
         var result = await billingService.ProcessCallbackAsync(ToDictionary(), cancellationToken);
         return Ok(new { RspCode = result.RspCode, Message = result.Message });
     }
@@ -24,6 +29,11 @@ public sealed class VnPayController(IBillingService billingService) : Controller
     [HttpGet("return")]
     public async Task<IActionResult> Return(CancellationToken cancellationToken)
     {
+        if (HasDuplicateParameters())
+        {
+            return Redirect("/payment/result?status=failed");
+        }
+
         var result = await billingService.ProcessCallbackAsync(ToDictionary(), cancellationToken);
 
         var status = result.RspCode switch
@@ -52,6 +62,8 @@ public sealed class VnPayController(IBillingService billingService) : Controller
 
         return Redirect(url);
     }
+
+    private bool HasDuplicateParameters() => Request.Query.Any(pair => pair.Value.Count > 1);
 
     private IReadOnlyDictionary<string, string?> ToDictionary() =>
         Request.Query.ToDictionary(

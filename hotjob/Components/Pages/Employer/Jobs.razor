@@ -19,6 +19,7 @@
 @inject IEntitlementService EntitlementService
 @inject IBillingService BillingService
 @inject NavigationManager Navigation
+@inject hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext CallerContext
 
 <PageTitle>Jobs &amp; Postings | HotJob</PageTitle>
 
@@ -589,6 +590,8 @@
     private EmployerEntitlement? entitlement;
     private int? featuringJobId;
 
+    private string ClientIp => CallerContext.IpAddress == "unknown" ? string.Empty : CallerContext.IpAddress;
+
     protected override async Task OnInitializedAsync()
     {
         AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
@@ -1079,7 +1082,7 @@
         {
             var userId = await GetUserIdAsync();
             var result = await CircuitDbGate.RunAsync(() => BillingService.CreateFeaturedCheckoutAsync(
-                userId, jobId, "127.0.0.1"));
+                userId, jobId, ClientIp));
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the featured payment.";

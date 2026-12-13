@@ -1,3 +1,4 @@
+using System.Net;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using hotjob.Components.Pages;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.HtmlRendering.Infrastructure;
 using Microsoft.AspNetCore.Components.Web.HtmlRendering;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -108,6 +110,18 @@ public sealed class PremiumPageTests
         Assert.Equal(1, service.PlanCalls);
     }
 
+    [Fact]
+    public async Task Buy_PassesCapturedClientIpInsteadOfLoopback()
+    {
+        await using var ui = await PremiumPage.CreateAsync(new PremiumStub(), remoteIp: "203.0.113.7");
+        await ui.SettleAsync();
+
+        await ui.BuyAsync();
+
+        Assert.Equal(1, ui.Billing.CheckoutCalls);
+        Assert.Equal("203.0.113.7", ui.Billing.LastClientIp);
+    }
+
     private static string PurchaseButton(string html) =>
         Assert.Single(Regex.Matches(html, "<button\\b[^>]*>.*?</button>", RegexOptions.Singleline).Cast<Match>()).Value;
 
@@ -155,10 +169,12 @@ public sealed class PremiumPageTests
     private sealed class BillingStub : IBillingService
     {
         public int CheckoutCalls { get; private set; }
+        public string? LastClientIp { get; private set; }
         public Task<ServiceResult<CheckoutResponse>> CreateCandidatePremiumCheckoutAsync(
             string userId, string planCode, string clientIp, CancellationToken cancellationToken = default)
         {
             CheckoutCalls++;
+            LastClientIp = clientIp;
             return Task.FromResult(ServiceResult<CheckoutResponse>.Fail(ServiceErrorType.Validation, "Test checkout stopped."));
         }
         public Task<ServiceResult<CheckoutResponse>> CreateEmployerPlanCheckoutAsync(
@@ -178,7 +194,7 @@ public sealed class PremiumPageTests
     {
         public BillingStub Billing => billing;
 
-        public static async Task<PremiumPage> CreateAsync(PremiumStub service, CircuitDbGate? gate = null)
+        public static async Task<PremiumPage> CreateAsync(PremiumStub service, CircuitDbGate? gate = null, string? remoteIp = null)
         {
             var session = new AuthSession();
             session.SetTokens(new AuthTokens(
@@ -191,6 +207,15 @@ public sealed class PremiumPageTests
             collection.AddSingleton(session);
             collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(new hotjob.Services.Authentication.TokenService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient", AccessTokenMinutes = 60 })));
             collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
+            var httpContextAccessor = new HttpContextAccessor();
+            if (remoteIp is not null)
+            {
+                var httpContext = new DefaultHttpContext();
+                httpContext.Connection.RemoteIpAddress = IPAddress.Parse(remoteIp);
+                httpContextAccessor.HttpContext = httpContext;
+            }
+
+            collection.AddSingleton(new hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext(httpContextAccessor));
             collection.AddSingleton<ICandidatePremiumService>(service);
             collection.AddSingleton(gate ?? new CircuitDbGate());
             var billing = new BillingStub();

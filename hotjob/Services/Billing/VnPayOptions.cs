@@ -27,7 +27,10 @@ public sealed class VnPayOptions
 
     public string Locale { get; set; } = "vn";
 
-    /// <summary>Whether a merchant code and secret are both present.</summary>
+    /// <summary>Whether merchant code, secret and a valid absolute return URL are all present.</summary>
     public bool IsConfigured =>
-        !string.IsNullOrWhiteSpace(TmnCode) && !string.IsNullOrWhiteSpace(HashSecret);
+        !string.IsNullOrWhiteSpace(TmnCode)
+        && !string.IsNullOrWhiteSpace(HashSecret)
+        && Uri.TryCreate(ReturnUrl, UriKind.Absolute, out var returnUri)
+        && (returnUri.Scheme == Uri.UriSchemeHttp || returnUri.Scheme == Uri.UriSchemeHttps);
 }
