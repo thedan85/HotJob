@@ -344,7 +344,16 @@ public sealed class JobService(
                     posting => posting.Id == id && posting.CompanyProfileId == employer.CompanyProfileId,
                     cancellationToken);
             dbContext.JobPostings.Remove(job);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception)
+            {
+                // A failed delete would otherwise stay pending and retry on the next circuit save.
+                dbContext.Entry(job).State = EntityState.Detached;
+                throw;
+            }
             logger.LogInformation("Employer {EmployerId} deleted draft job {JobId}.", employer.Id, job.Id);
             return ServiceResult<JobDeleteResponse>.Ok(new JobDeleteResponse(id, Closed: false, JobStatus.Draft));
         }
@@ -662,10 +671,28 @@ public sealed class JobService(
             return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
 
-        ReplaceCategories(job, categoryIds);
-        await jobRepository.SaveChangesAsync(cancellationToken);
+        await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            ReplaceCategories(job, categoryIds);
+            await jobRepository.SaveChangesAsync(cancellationToken);
 
-        return await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            if (!detail.Success)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return detail;
+            }
+
+            await tx.CommitAsync(cancellationToken);
+            return detail;
+        }
+        catch (Exception)
+        {
+            DetachJobGraph(job);
+            throw;
+        }
     }
 
     public async Task<ServiceResult<JobDetailResponse>> AssignSkillsAsync(
@@ -1439,9 +1466,17 @@ public sealed class JobService(
                     jobSkill => resumeSkillIds.Contains(jobSkill.SkillId)),
                 TotalSkillCount = job.JobSkills.Count(),
                 TotalWeight = job.JobSkills.Sum(jobSkill => jobSkill.ImportanceWeight),
+                // Same per-skill credit ScoreAsync applies: full when MinYears is 0, else
+                // capped at resumeYears/MinYears — so projection ranking matches displayed scores.
                 MatchedWeight = job.JobSkills
                     .Where(jobSkill => resumeSkillIds.Contains(jobSkill.SkillId))
-                    .Sum(jobSkill => jobSkill.ImportanceWeight),
+                    .Sum(jobSkill => jobSkill.ImportanceWeight *
+                        (jobSkill.MinYears == 0
+                            ? 1d
+                            : Math.Min(1d, (double)dbContext.ResumeSkills
+                                .Where(resumeSkill => resumeSkill.ResumeId == resumeId && resumeSkill.SkillId == jobSkill.SkillId)
+                                .Select(resumeSkill => resumeSkill.YearsOfExperience)
+                                .FirstOrDefault() / jobSkill.MinYears))),
                 // Legacy model-based/old-rule rows are not skill coverage: never rank
                 // or display them here until the candidate score path refreshes them.
                 MatchPercentage = job.MatchScores

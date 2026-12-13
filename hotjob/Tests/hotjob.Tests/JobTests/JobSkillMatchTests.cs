@@ -369,6 +369,95 @@ public sealed class JobSkillMatchTests
         Assert.Equal(90d, stored.MatchPercentage, 6);
     }
 
+    [Fact]
+    public async Task GetJobsMatchingResumeAsync_MinYearsPartialCredit_RanksByExactCredit()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        // Resume: C# = 1 year. Both jobs match exactly one skill (C#).
+        var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#");
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var python = await MatchTestData.GetOrCreateSkillAsync(fx, "Python");
+
+        async Task<int> SeedWeightedJobAsync(string title, (int SkillId, double Weight, int MinYears)[] skills)
+        {
+            var company = new CompanyProfile
+            {
+                CompanyName = $"Company {Guid.NewGuid():N}",
+                Location = "Hanoi",
+                Status = CompanyStatus.Approved
+            };
+            fx.Db.CompanyProfiles.Add(company);
+            await fx.Db.SaveChangesAsync();
+            var job = new JobPosting
+            {
+                CompanyProfileId = company.Id,
+                Title = title,
+                Description = "Build things",
+                JobType = JobType.FullTime,
+                Status = JobStatus.Published,
+                CreatedAt = DateTime.UtcNow
+            };
+            fx.Db.JobPostings.Add(job);
+            await fx.Db.SaveChangesAsync();
+            foreach (var (skillId, weight, minYears) in skills)
+            {
+                fx.Db.JobSkills.Add(new JobSkill
+                {
+                    JobPostingId = job.Id,
+                    SkillId = skillId,
+                    ImportanceWeight = weight,
+                    MinYears = minYears
+                });
+            }
+
+            await fx.Db.SaveChangesAsync();
+            return job.Id;
+        }
+
+        // Job A: C# w5 Min0 (full credit) + Python w5 => true 50%, stored 50.
+        var viewedId = await SeedWeightedJobAsync("Viewed 50", [(csharp.Id, 5, 0), (python.Id, 5, 0)]);
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = viewedId,
+            ResumeId = resumeId,
+            MatchPercentage = 50,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        // Job B: C# w9 Min10 (credit 1/10 => 0.9) + Python w1 => true 9%, unscored.
+        // Full-credit projection would rank B at 90 above A; exact credit must rank A first.
+        var unseenId = await SeedWeightedJobAsync("Unseen 9", [(csharp.Id, 9, 10), (python.Id, 1, 0)]);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var realScores = new MatchScoreService(
+            fx.Db,
+            new FakeMatchModelStore(),
+            new CandidatePremiumService(fx.Db, TimeProvider.System),
+            Options.Create(new MatchScoreOptions()),
+            TimeProvider.System,
+            NullLogger<MatchScoreService>.Instance);
+        var svc = new JobService(
+            fx.Db,
+            new JobPostingRepository(fx.Db),
+            new EntitlementService(fx.Db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System,
+            broadcaster: null,
+            matchScoreService: realScores);
+
+        var result = await svc.GetJobsMatchingResumeAsync(userId, resumeId, null, null, 1, 1, 20);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(new[] { viewedId, unseenId }, result.Data!.Items.Select(item => item.Id).ToArray());
+        Assert.Equal(50d, result.Data.Items[0].MatchPercentage!.Value, 6);
+        Assert.Equal(9d, result.Data.Items[1].MatchPercentage!.Value, 6);
+
+        // Second view (B now stored at its real 9%) keeps the same order.
+        var second = await svc.GetJobsMatchingResumeAsync(userId, resumeId, null, null, 1, 1, 20);
+        Assert.Equal(new[] { viewedId, unseenId }, second.Data!.Items.Select(item => item.Id).ToArray());
+    }
+
     private sealed class EnsuringMatchScoreService(ApplicationDbContext db, IReadOnlyDictionary<int, double> scores) : IMatchScoreService
     {
         public async Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
