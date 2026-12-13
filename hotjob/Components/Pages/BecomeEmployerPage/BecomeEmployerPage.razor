@@ -329,14 +329,26 @@
                     form.Position = profile.Data.Candidate?.Position;
                 }
 
-                var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = 1 }));
-                if (result.Success)
+                var loadedCompanies = new List<CompanyListItemDto>();
+                var companiesPage = 1;
+                var companiesLoaded = false;
+                while (true)
                 {
-                    companies = result.Data!.Items;
-                }
-                else
-                {
-                    message ??= "We could not load the companies you can join right now. You can still create a new company below.";
+                    var pageNumber = companiesPage;
+                    var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = pageNumber }));
+                    if (!result.Success)
+                    {
+                        if (!companiesLoaded)
+                            message ??= "We could not load the companies you can join right now. You can still create a new company below.";
+                        break;
+                    }
+
+                    companiesLoaded = true;
+                    loadedCompanies.AddRange(result.Data!.Items);
+                    companies = loadedCompanies;
+                    if (loadedCompanies.Count >= result.Data.TotalCount || result.Data.Items.Count == 0)
+                        break;
+                    companiesPage++;
                 }
             }
 

@@ -48,7 +48,9 @@ public sealed class CandidateSearchService(
 
         if (!string.IsNullOrWhiteSpace(query.Keyword))
         {
-            var pattern = SqlLike.Contains(query.Keyword);
+            var keyword = query.Keyword.Trim();
+            if (keyword.Length > 200) keyword = keyword[..200];
+            var pattern = SqlLike.Contains(keyword);
             candidates = candidates.Where(candidate =>
                 (candidate.Position != null && EF.Functions.Like(candidate.Position, pattern, SqlLike.EscapeCharacter))
                 || (candidate.Summary != null && EF.Functions.Like(candidate.Summary, pattern, SqlLike.EscapeCharacter))
@@ -128,9 +130,10 @@ public sealed class CandidateSearchService(
             .ThenByDescending(item => item.CandidateId)
             .ToList();
 
+        var offset = (long)(page - 1) * pageSize;
         return ServiceResult<PagedResult<CandidateSearchItemDto>>.Ok(new PagedResult<CandidateSearchItemDto>
         {
-            Items = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            Items = offset >= ordered.Count ? Array.Empty<CandidateSearchItemDto>() : ordered.Skip((int)offset).Take(pageSize).ToList(),
             Page = page,
             PageSize = pageSize,
             TotalCount = ordered.Count,
@@ -188,11 +191,13 @@ public sealed class CandidateSearchService(
         var skillIds = (query.SkillIds ?? Array.Empty<int>())
             .Where(id => id > 0)
             .Distinct()
+            .Take(50)
             .ToList();
 
         var names = (query.SkillNames ?? Array.Empty<string>())
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
+            .Take(50)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (names.Count == 0)
         {
@@ -207,7 +212,7 @@ public sealed class CandidateSearchService(
             .ToListAsync(cancellationToken);
         skillIds.AddRange(allSkills.Where(skill => names.Contains(skill.Name)).Select(skill => skill.Id));
 
-        return skillIds.Distinct().ToList();
+        return skillIds.Distinct().Take(50).ToList();
     }
 
     private sealed record CandidateRow(

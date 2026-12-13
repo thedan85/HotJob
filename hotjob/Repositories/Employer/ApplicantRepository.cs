@@ -65,6 +65,12 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         }
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<Application>(), total);
+        }
+
         IQueryable<Application> ordered = query;
 
         if (bestMatch)
@@ -89,7 +95,7 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         }
 
         var items = await ordered
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
         return (items, total);

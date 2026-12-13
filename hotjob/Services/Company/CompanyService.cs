@@ -48,7 +48,7 @@ public sealed class CompanyService(
                     company.Scale,
                     company.LogoUrl,
                     company.Description,
-                    rating.Count == 0 ? null : Math.Round(rating.Average, 1),
+                    rating.Count == 0 ? null : Math.Round(rating.Average, 1, MidpointRounding.AwayFromZero),
                     rating.Count);
             }).ToList(),
             TotalCount = total,
@@ -97,7 +97,7 @@ public sealed class CompanyService(
             company.Description,
             company.Website,
             ownerName,
-            rating is null ? null : Math.Round(rating.Average, 1),
+            rating is null ? null : Math.Round(rating.Average, 1, MidpointRounding.AwayFromZero),
             rating?.Count ?? 0));
     }
 
@@ -153,6 +153,14 @@ public sealed class CompanyService(
 
         if (!companyExists)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Company not found.");
+
+        // A dual-profile user must not review (or boost) their own company.
+        var isOwnCompany = await dbContext.Employers
+            .AsNoTracking()
+            .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == companyId, cancellationToken)
+            .ConfigureAwait(false);
+        if (isOwnCompany)
+            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
 
         if (!await HasAppliedToCompanyAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);

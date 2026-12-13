@@ -1,4 +1,5 @@
 using hotjob.Data;
+using hotjob.Models.Users;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.EntityFrameworkCore;
 
@@ -54,7 +55,17 @@ public sealed class AccountStatusCircuitHandler(
             .Select(user => new { user.IsActive, user.SecurityStamp })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (account is { IsActive: true } && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
+        var employer = await db.Employers
+            .AsNoTracking()
+            .Where(employer => employer.UserId == userId)
+            .Select(employer => new { employer.MembershipStatus, employer.IsActive, CompanyIsActive = employer.Company.IsActive })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        // Pending membership is exempt: a candidate who joined a company by ID is waiting on
+        // owner approval and keeps candidate access (employer actions stay guard-gated).
+        var employerBlocked = employer is not null
+            && (employer.MembershipStatus == MembershipStatus.Rejected || !employer.IsActive || !employer.CompanyIsActive);
+        if (account is { IsActive: true } && !employerBlocked && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 
         // Only sign out if the same user is still on the circuit (they may have switched meanwhile).

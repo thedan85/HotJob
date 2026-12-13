@@ -362,6 +362,27 @@ public sealed class CompanyServiceTests
         Assert.Empty(result.Data!.Items);
         Assert.Equal(0, result.Data.TotalCount);
     }
+
+    [Fact]
+    public async Task Detail_RoundsAverageAwayFromZero()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await SeedCompanyAsync(fx, "Rounding Co");
+        var company = fx.Db.CompanyProfiles.AsNoTracking().Single(c => c.CompanyName == "Rounding Co");
+        // 5,4,4,4 averages 4.25: away-from-zero at 1dp is 4.3 (banker's would give 4.2).
+        for (var i = 0; i < 4; i++)
+        {
+            var candidate = await SeedCandidateAsync(fx, $"round{i}@example.com", $"R {i}");
+            fx.Db.Reviews.Add(new Review { CompanyProfileId = company.Id, CandidateId = candidate.Id, RatingScore = i == 0 ? 5 : 4 });
+        }
+
+        await fx.Db.SaveChangesAsync();
+
+        var detail = await CreateService(fx).GetDetailAsync(company.Id);
+
+        Assert.True(detail.Success);
+        Assert.Equal(4.3, detail.Data!.AverageRating);
+    }
 }
 
 public sealed class EmployerCompanyServiceTests
@@ -707,5 +728,94 @@ public sealed class EmployerCompanyServiceTests
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task GetPage_SuspendedEmployer_ReturnsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        fx.Db.Employers.Single(e => e.UserId == ownerId).IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await CreateService(fx).GetPageAsync(ownerId);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task GetPage_DeactivatedCompany_ReturnsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        fx.Db.CompanyProfiles.Single().IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await CreateService(fx).GetPageAsync(ownerId);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task GetPage_HidesRejectedRowsAndPendingRowsForNonOwner()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, companyId, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
+        var memberUser = await fx.SeedUserAsync("member@example.com", "Str0ng!Pass", AppRoles.Employer);
+        fx.Db.Employers.Add(new Employer { UserId = memberUser.Id, CompanyProfileId = companyId, FullName = "Member", MembershipStatus = MembershipStatus.Active });
+        var rejectedUser = await fx.SeedUserAsync("rejected@example.com", "Str0ng!Pass", AppRoles.Employer);
+        fx.Db.Employers.Add(new Employer { UserId = rejectedUser.Id, CompanyProfileId = companyId, FullName = "Rejected", MembershipStatus = MembershipStatus.Rejected });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var svc = CreateService(fx);
+
+        var ownerPage = await svc.GetPageAsync(ownerId);
+        Assert.True(ownerPage.Success, string.Join("; ", ownerPage.Errors));
+        Assert.DoesNotContain(ownerPage.Data!.Members, m => m.Email == "rejected@example.com");
+        Assert.Contains(ownerPage.Data.Members, m => m.Email == "pending0-owner@example.com");
+
+        var memberPage = await svc.GetPageAsync(memberUser.Id);
+        Assert.True(memberPage.Success, string.Join("; ", memberPage.Errors));
+        Assert.DoesNotContain(memberPage.Data!.Members, m => m.MembershipStatus == MembershipStatus.Pending);
+        Assert.DoesNotContain(memberPage.Data.Members, m => m.Email == "pending0-owner@example.com");
+        Assert.DoesNotContain(memberPage.Data.Members, m => m.Email == "rejected@example.com");
+    }
+
+    [Fact]
+    public async Task Update_ApprovedCompany_ChangedFieldReturnsToPending()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com");
+        var svc = CreateService(fx);
+
+        var unchanged = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest());
+        Assert.True(unchanged.Success, string.Join("; ", unchanged.Errors));
+        Assert.Equal(CompanyStatus.Approved, unchanged.Data!.Status);
+
+        var changed = await svc.UpdateAsync(ownerId, new UpdateCompanyRequest { Description = "New description." });
+        Assert.True(changed.Success, string.Join("; ", changed.Errors));
+        Assert.Equal(CompanyStatus.Pending, changed.Data!.Status);
+        Assert.Equal(CompanyStatus.Pending, fx.Db.CompanyProfiles.AsNoTracking().Single().Status);
+    }
+
+    [Fact]
+    public async Task Approve_DeactivatedPendingMember_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, _) = await SeedCompanyAsync(fx, "owner@example.com", pendingCount: 1);
+        var pendingRow = fx.Db.Employers.Single(e => e.MembershipStatus == MembershipStatus.Pending);
+        pendingRow.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await CreateService(fx).ApproveMemberAsync(ownerId, pendingRow.Id);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(MembershipStatus.Pending, fx.Db.Employers.AsNoTracking().Single(e => e.Id == pendingRow.Id).MembershipStatus);
     }
 }

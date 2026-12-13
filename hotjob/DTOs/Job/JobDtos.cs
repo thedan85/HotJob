@@ -25,10 +25,10 @@ public class CreateJobRequest
     [Required, MaxLength(10000)]
     public string Description { get; set; } = string.Empty;
 
-    [Range(0, double.MaxValue)]
+    [Range(typeof(decimal), "0", "9999999999999999.99")]
     public decimal? SalaryMin { get; set; }
 
-    [Range(0, double.MaxValue)]
+    [Range(typeof(decimal), "0", "9999999999999999.99")]
     public decimal? SalaryMax { get; set; }
 
     [Range(0, 50)]

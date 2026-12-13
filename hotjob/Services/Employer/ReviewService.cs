@@ -39,12 +39,15 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
             .CountAsync(cancellationToken);
 
         // Get paginated reviews
-        var reviews = await db.Reviews
+        var offset = (long)(page - 1) * pageSize;
+        var reviews = offset >= totalCount
+            ? new List<ReviewListItemDto>()
+            : await db.Reviews
             .AsNoTracking()
             .Include(r => r.Candidate).ThenInclude(c => c.User)
             .Where(r => r.CompanyProfileId == companyId && !r.IsDeleted)
             .OrderByDescending(r => r.CreatedAt)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .Select(r => new ReviewListItemDto(
                 r.Id,
@@ -78,25 +81,30 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
 
         var companyId = employer.Data!.CompanyProfileId;
 
-        // Get all non-deleted reviews for the company
-        var reviews = await db.Reviews
+        // Aggregate in the database: at most one row per star value comes back.
+        var groups = await db.Reviews
             .AsNoTracking()
             .Where(r => r.CompanyProfileId == companyId && !r.IsDeleted)
-            .Select(r => r.RatingScore)
+            .GroupBy(r => r.RatingScore)
+            .Select(group => new { Score = group.Key, Count = group.Count() })
             .ToListAsync(cancellationToken);
 
-        var totalReviews = reviews.Count;
-        var averageRating = totalReviews > 0 ? reviews.Average() : 0.0;
+        var totalReviews = groups.Sum(group => group.Count);
+        var averageRating = totalReviews > 0
+            ? groups.Sum(group => group.Score * group.Count) / (double)totalReviews
+            : 0.0;
+
+        int CountFor(int score) => groups.FirstOrDefault(group => group.Score == score)?.Count ?? 0;
 
         var stats = new CompanyRatingStatsDto
         {
             TotalReviews = totalReviews,
-            AverageRating = Math.Round(averageRating, 2),
-            FiveStarCount = reviews.Count(r => r == 5),
-            FourStarCount = reviews.Count(r => r == 4),
-            ThreeStarCount = reviews.Count(r => r == 3),
-            TwoStarCount = reviews.Count(r => r == 2),
-            OneStarCount = reviews.Count(r => r == 1)
+            AverageRating = Math.Round(averageRating, 2, MidpointRounding.AwayFromZero),
+            FiveStarCount = CountFor(5),
+            FourStarCount = CountFor(4),
+            ThreeStarCount = CountFor(3),
+            TwoStarCount = CountFor(2),
+            OneStarCount = CountFor(1)
         };
 
         logger.LogInformation(
@@ -116,9 +124,14 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
 
         var employer = await db.Employers
             .AsNoTracking()
+            .Include(e => e.Company)
             .SingleOrDefaultAsync(e => e.UserId == userId, cancellationToken);
 
-        if (employer is null || employer.MembershipStatus != MembershipStatus.Active)
+        if (employer is null
+            || employer.MembershipStatus != MembershipStatus.Active
+            || !employer.IsActive
+            || employer.Company?.IsActive != true
+            || employer.Company?.Status != CompanyStatus.Approved)
             return ServiceResult<global::hotjob.Models.Users.Employer>.Fail(
                 ServiceErrorType.Unauthorized, "Employer membership is not active.");
 

@@ -87,10 +87,13 @@ public sealed class AdminDecisionRegressionTests
         member.IsActive = false;
         await fx.Db.SaveChangesAsync();
 
-        Assert.True((await fx.CreateEmployerAdminService().ApproveAsync(member.Id, adminId)).Success);
+        // L39: approving a deactivated member is refused; the membership stays Pending.
+        var result = await fx.CreateEmployerAdminService().ApproveAsync(member.Id, adminId);
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
 
         var stored = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.Id == member.Id);
-        Assert.Equal(MembershipStatus.Active, stored.MembershipStatus);
+        Assert.Equal(MembershipStatus.Pending, stored.MembershipStatus);
         Assert.False(stored.IsActive);
     }
 

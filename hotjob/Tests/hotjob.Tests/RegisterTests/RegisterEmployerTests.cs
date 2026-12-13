@@ -69,6 +69,11 @@ public sealed class RegisterEmployerTests
         var owner = await fx.Service.RegisterAsync(NewCompanyEmployer("owner2@example.com", "Joinable Inc"));
         Assert.True(owner.Success);
         var companyId = owner.Data!.CompanyProfileId!.Value;
+        // L34: joining by ID requires an Approved + active company (new-company registration leaves it Pending).
+        var company = fx.Db.CompanyProfiles.Single(c => c.Id == companyId);
+        company.Status = CompanyStatus.Approved;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
 
         var joiner = new RegisterAccountRequest
         {

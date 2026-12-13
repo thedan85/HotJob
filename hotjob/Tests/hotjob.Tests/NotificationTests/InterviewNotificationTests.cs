@@ -472,7 +472,13 @@ public sealed class InterviewNotificationTests
         var clock = new FakeTimeProvider(Clock);
         var push = new RecordingBroadcaster();
         var firstId = await ScheduleAsync(fx, owner, applicationId, clock, push);
-        var secondId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        // L35: a second interview for the same application needs a different round and time.
+        var secondRequest = ScheduleRequest();
+        secondRequest.Round = 5;
+        secondRequest.InterviewDate = InterviewDate.AddDays(1);
+        var secondCreated = await Interviews(fx, clock, push).CreateAsync(owner, applicationId, secondRequest);
+        Assert.True(secondCreated.Success, string.Join("; ", secondCreated.Errors));
+        var secondId = secondCreated.Data!.Id;
         fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
         await fx.Db.SaveChangesAsync();
         push.UserIds.Clear();

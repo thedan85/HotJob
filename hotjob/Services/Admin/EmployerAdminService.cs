@@ -123,6 +123,8 @@ public sealed class EmployerAdminService(
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
         if (employer.MembershipStatus != MembershipStatus.Pending)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only pending employers can be approved (current status: {employer.MembershipStatus}).");
+        if (!employer.IsActive)
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is deactivated; reactivate before approving.");
 
         var companyName = employer.Company?.CompanyName ?? string.Empty;
         var now = timeProvider.GetUtcNow().UtcDateTime;

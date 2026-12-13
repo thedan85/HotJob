@@ -66,6 +66,31 @@ public sealed class ReviewCreateTests
     }
 
     [Fact]
+    public async Task CreateReview_OwnCompany_ReturnsValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, company) = await SeedAsync(fx);
+        // Dual profile: the same user also holds the employer row for this company.
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = candidate.UserId,
+            CompanyProfileId = company.Id,
+            FullName = candidate.FullName,
+            MembershipStatus = MembershipStatus.Active
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var result = await CreateService(fx).CreateReviewAsync(
+            candidate.UserId,
+            company.Id,
+            new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Empty(fx.Db.Reviews);
+    }
+
+    [Fact]
     public async Task CreateReview_NoCandidateProfile_ReturnsNotFound()
     {
         await using var fx = await TestFixture.CreateAsync();

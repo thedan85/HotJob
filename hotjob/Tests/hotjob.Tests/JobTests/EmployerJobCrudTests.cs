@@ -1,8 +1,10 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Job;
 using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
+using hotjob.Models.ML;
 using hotjob.Models.Users;
 using hotjob.Repositories.Job;
 using hotjob.Services.Common;
@@ -11,6 +13,7 @@ using hotjob.Services.Job;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.JobTests;
@@ -124,6 +127,61 @@ public sealed class EmployerJobCrudTests
         var afterDelete = await svc.GetAsync(userId, created.Data.Id);
         Assert.False(afterDelete.Success);
         Assert.Equal(ServiceErrorType.NotFound, afterDelete.ErrorType);
+    }
+
+    [Fact]
+    public async Task Delete_Draft_WhenSaveFails_UnrelatedSaveDoesNotFlushTrackedDependents()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        // Same scoped context for create + failed delete: tracked JobSkills/mappings
+        // are marked Deleted by Remove(job); the catch must detach the whole graph.
+        var interceptor = new FailFirstJobDeleteInterceptor();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(interceptor)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var svc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+
+        // EF's reader batch wraps the interceptor throw; any exception proves the save failed.
+        await Assert.ThrowsAnyAsync<Exception>(() => svc.DeleteOrCloseAsync(userId, jobId));
+
+        // Same context: an unrelated save must not flush the pending dependent deletes.
+        db.Notifications.Add(new Notification
+        {
+            UserId = userId,
+            Title = "Unrelated",
+            Content = "Unrelated save.",
+            Kind = "test",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(1, await fx.Db.JobPostings.AsNoTracking().CountAsync(posting => posting.Id == jobId));
+        Assert.Equal([skillId], await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId).Select(skill => skill.SkillId).ToListAsync());
+        Assert.Equal([categoryId], await fx.Db.JobCategoryMappings.AsNoTracking()
+            .Where(mapping => mapping.JobPostingId == jobId).Select(mapping => mapping.JobCategoryId).ToListAsync());
+        Assert.Equal(1, await fx.Db.Notifications.AsNoTracking().CountAsync());
+
+        // Retry on the same context now deletes the draft exactly once.
+        var retry = await svc.DeleteOrCloseAsync(userId, jobId);
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(0, await fx.Db.JobPostings.AsNoTracking().CountAsync(posting => posting.Id == jobId));
+        Assert.Equal(0, await fx.Db.JobSkills.AsNoTracking().CountAsync(skill => skill.JobPostingId == jobId));
     }
 
     [Fact]
@@ -333,4 +391,190 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(candidate.UserId, Assert.Single(broadcaster.UserIds));
     }
 
+    [Fact]
+    public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        var (_, resume) = await MatchTestData.CreateCandidateAsync(fx, $"score-{Guid.NewGuid():N}@example.com");
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = jobId,
+            ResumeId = resume.Id,
+            MatchPercentage = 50,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(new FailMatchScoreDeleteInterceptor())
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var failingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingSvc.AssignSkillsAsync(
+            userId,
+            jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] }));
+
+        fx.Db.ChangeTracker.Clear();
+        var storedSkillIds = await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId)
+            .Select(skill => skill.SkillId)
+            .ToListAsync();
+        Assert.Equal([skillId], storedSkillIds);
+        Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+    }
+
+    [Fact]
+    public async Task Update_WhenScoreInvalidationFails_RollsBackAndRetryApplies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        var (_, resume) = await MatchTestData.CreateCandidateAsync(fx, $"score-upd-{Guid.NewGuid():N}@example.com");
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = jobId,
+            ResumeId = resume.Id,
+            MatchPercentage = 50,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var interceptor = new FailMatchScoreDeleteInterceptor();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(interceptor)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var failingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var update = new UpdateJobRequest
+        {
+            Title = "Senior .NET Developer",
+            Description = "Build things.",
+            SalaryMin = 1000,
+            SalaryMax = 2000,
+            ExperienceRequired = 3,
+            JobType = JobType.FullTime,
+            Status = JobStatus.Draft,
+            Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }],
+            CategoryIds = [categoryId]
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingSvc.UpdateAsync(userId, jobId, update));
+
+        // Same context: an unrelated save must not flush the rolled-back update.
+        db.Notifications.Add(new Notification
+        {
+            UserId = userId,
+            Title = "Unrelated",
+            Content = "Unrelated save.",
+            Kind = "test",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal([skillId], await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId).Select(skill => skill.SkillId).ToListAsync());
+        Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+
+        interceptor.FailDeletes = false;
+        var retry = await failingSvc.UpdateAsync(userId, jobId, update);
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal([otherSkill.Id], await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId).Select(skill => skill.SkillId).ToListAsync());
+        Assert.Equal(0, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+    }
+
+    private sealed class FailFirstJobDeleteInterceptor : DbCommandInterceptor
+    {
+        private bool _failed;
+
+        private bool ShouldFail(DbCommand command) =>
+            !_failed
+            && command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+            && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase);
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (ShouldFail(command))
+            {
+                _failed = true;
+                throw new InvalidOperationException("Injected job delete failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+
+        // EF SQLite may run deletes with RETURNING through the reader path.
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (ShouldFail(command))
+            {
+                _failed = true;
+                throw new InvalidOperationException("Injected job delete failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class FailMatchScoreDeleteInterceptor : DbCommandInterceptor
+    {
+        public bool FailDeletes { get; set; } = true;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (FailDeletes
+                && command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("MatchScores", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("Injected match-score delete failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
 }

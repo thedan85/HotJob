@@ -20,6 +20,7 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
         pageSize = Math.Clamp(pageSize, 1, 100);
 
         var term = string.IsNullOrWhiteSpace(search) ? null : search.Trim().ToLower();
+        if (term is { Length: > 200 }) term = term[..200];
         var industrySet = NormalizeSet(industries);
         var locationSet = NormalizeSet(locations);
 
@@ -38,10 +39,16 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
             query = query.Where(company => company.Location != null && locationSet.Contains(company.Location.ToLower()));
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<CompanyProfile>(), total);
+        }
+
         var items = await query
             .OrderBy(company => company.CompanyName)
             .ThenBy(company => company.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
 
@@ -108,10 +115,16 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
                 && review.Company.IsActive);
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<hotjob.Models.Review>(), total);
+        }
+
         var items = await query
             .OrderByDescending(review => review.CreatedAt)
             .ThenByDescending(review => review.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
 
@@ -125,7 +138,10 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
         foreach (var value in values)
         {
             if (!string.IsNullOrWhiteSpace(value))
+            {
                 set.Add(value.Trim().ToLower());
+                if (set.Count >= 50) break;
+            }
         }
         return set;
     }

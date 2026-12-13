@@ -136,6 +136,29 @@ public sealed class SavedJobTests
     }
 
     [Fact]
+    public async Task GetSavedJobs_ExcludesJobSentBackForReview()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var candidate = await SeedCandidateAsync(fx);
+        var jobId = await SeedJobAsync(fx);
+        var service = CreateService(fx);
+        Assert.True((await service.SaveJobAsync(candidate.UserId, jobId)).Success);
+
+        // The employer edits the posting; it leaves Published for re-review.
+        var job = fx.Db.JobPostings.Single(j => j.Id == jobId);
+        job.Title = "Unreviewed new title";
+        job.Status = JobStatus.PendingApproval;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var list = await service.GetSavedJobsAsync(candidate.UserId, 1, 20);
+
+        Assert.True(list.Success, string.Join("; ", list.Errors));
+        Assert.Equal(0, list.Data!.TotalCount);
+        Assert.Empty(list.Data.Items);
+    }
+
+    [Fact]
     public async Task GetSavedJobs_NonCandidate_ReturnsUnauthorized()
     {
         await using var fx = await TestFixture.CreateAsync();
