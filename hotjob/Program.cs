@@ -26,6 +26,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using hotjob.Configuration;
+using System.Security.Cryptography;
 using hotjob.Services.Email;
 using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Account.EmailVerification;
@@ -215,16 +216,17 @@ builder.Services.AddResumeParsing(builder.Configuration);
 builder.Services.AddScoped<hotjob.Services.Candidate.IApplicationService, hotjob.Services.Candidate.ApplicationService>();
 builder.Services.AddSingleton<hotjob.Services.Candidate.ICvFileStorage>(services =>
     new hotjob.Services.Candidate.CvFileStorage(
-        Path.Combine(
-            builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
-            "uploads",
-            "cv"),
+        Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv"),
         services.GetRequiredService<ILogger<hotjob.Services.Candidate.CvFileStorage>>()));
 builder.Services.AddScoped<IAccountService, AccountService>();
 builder.Services.AddSingleton<hotjob.Services.Account.EmailChange.EmailChangeChallengeStore>();
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.EmailChangeEmail>();
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.IEmailChangeService, hotjob.Services.Account.EmailChange.EmailChangeService>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddSingleton<hotjob.Services.Authentication.CvDownloadTicketService>(services =>
+    new hotjob.Services.Authentication.CvDownloadTicketService(
+        services.GetRequiredService<IOptions<JwtOptions>>(),
+        services.GetRequiredService<TimeProvider>()));
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<AuthSession>();
 builder.Services.AddScoped<HotJobAuthStateProvider>();
@@ -265,6 +267,28 @@ builder.Services.AddScoped<hotjob.Services.Admin.IAdminPrivacyService, hotjob.Se
 builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Services.Admin.ReviewAdminService>();
 
 var app = builder.Build();
+
+// CVs live in private storage now; move any legacy wwwroot uploads once so
+// no file remains reachable as a static asset.
+try
+{
+    var legacyRoot = Path.Combine(
+        builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
+        "uploads", "cv");
+    var privateRoot = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv");
+    if (Directory.Exists(legacyRoot)
+        && !string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(privateRoot), StringComparison.OrdinalIgnoreCase))
+    {
+        LegacyCvMigrator.Migrate(legacyRoot, privateRoot);
+    }
+}
+catch (Exception exception)
+{
+    // Fail startup rather than serve with CVs still reachable as static files.
+    throw new InvalidOperationException(
+        "Legacy CV migration out of wwwroot failed; refusing to start with anonymously downloadable CVs.",
+        exception);
+}
 
 await using (var scope = app.Services.CreateAsyncScope())
 {
@@ -390,3 +414,47 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+internal static class LegacyCvMigrator
+{
+    public static void Migrate(string legacyRoot, string privateRoot)
+    {
+        foreach (var legacyFile in Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (!File.Exists(destination))
+            {
+                File.Move(legacyFile, destination);
+            }
+            else if (SameContentHash(destination, legacyFile))
+            {
+                // Destination was already migrated by an earlier partial run:
+                // verify by SHA256 (same length is not enough), then remove
+                // the anonymously served copy.
+                File.Delete(legacyFile);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"CV migration destination already exists with different content: {destination}");
+            }
+        }
+
+        if (Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories).Any())
+            throw new InvalidOperationException("Legacy CV files remain under wwwroot after migration.");
+    }
+
+    private static bool SameContentHash(string firstPath, string secondPath)
+    {
+        if (new FileInfo(firstPath).Length != new FileInfo(secondPath).Length)
+            return false;
+        return HashFile(firstPath).AsSpan().SequenceEqual(HashFile(secondPath));
+    }
+
+    private static byte[] HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SHA256.HashData(stream);
+    }
+}

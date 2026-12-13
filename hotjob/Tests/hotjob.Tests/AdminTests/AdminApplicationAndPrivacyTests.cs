@@ -35,6 +35,8 @@ public sealed class AdminApplicationAndPrivacyTests
                 Deleted.Add(relativeUrl);
             return Task.FromResult(true);
         }
+
+        public bool TryResolvePath(string? relativeUrl, out string fullPath) { fullPath = string.Empty; return false; }
     }
 
     private static async Task<string> SignInAdminAsync(TestFixture fx)

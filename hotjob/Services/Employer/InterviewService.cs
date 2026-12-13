@@ -28,6 +28,8 @@ public sealed class InterviewService(
         var createErrors = ValidateRequest(request);
         if (createErrors.Count > 0)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, createErrors);
+        if (request.InterviewDate.Kind == DateTimeKind.Unspecified)
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview date and time must include a time zone (UTC). Example: 2026-10-05T09:00:00Z.");
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (VietnamTime.NormalizeToUtc(request.InterviewDate) <= now)
@@ -127,6 +129,7 @@ public sealed class InterviewService(
                 LocationOrLink = string.IsNullOrWhiteSpace(request.LocationOrLink) ? null : request.LocationOrLink.Trim(),
                 InterviewType = request.InterviewType,
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
+                InternalNotes = string.IsNullOrWhiteSpace(request.InternalNotes) ? null : request.InternalNotes.Trim(),
                 Status = InterviewStatus.Scheduled,
                 Revision = 0
             };
@@ -217,6 +220,8 @@ public sealed class InterviewService(
         var updateErrors = ValidateRequest(request);
         if (updateErrors.Count > 0)
             return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, updateErrors);
+        if (request.InterviewDate is { Kind: DateTimeKind.Unspecified })
+            return ServiceResult<InterviewResponse>.Fail(ServiceErrorType.Validation, "Interview date and time must include a time zone (UTC). Example: 2026-10-05T09:00:00Z.");
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         if (request.InterviewType.HasValue && !Enum.IsDefined(request.InterviewType.Value))
@@ -260,6 +265,8 @@ public sealed class InterviewService(
             replacement.InterviewType = request.InterviewType;
         if (request.Notes is not null)
             replacement.Notes = Normalize(request.Notes);
+        if (request.InternalNotes is not null)
+            replacement.InternalNotes = Normalize(request.InternalNotes);
         if (request.Status.HasValue)
             replacement.Status = request.Status.Value;
 
@@ -416,6 +423,7 @@ public sealed class InterviewService(
         LocationOrLink = interview.LocationOrLink,
         InterviewType = interview.InterviewType,
         Notes = interview.Notes,
+        InternalNotes = interview.InternalNotes,
         Status = interview.Status,
         Revision = interview.Revision
     };
@@ -429,5 +437,6 @@ public sealed class InterviewService(
         && current.LocationOrLink == candidate.LocationOrLink
         && current.InterviewType == candidate.InterviewType
         && current.Notes == candidate.Notes
+        && current.InternalNotes == candidate.InternalNotes
         && current.Status == candidate.Status;
 }

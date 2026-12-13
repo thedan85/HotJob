@@ -215,6 +215,7 @@ internal sealed class ReviewPage : IAsyncDisposable
         collection.AddSingleton<IComponentActivator>(activator);
         collection.AddSingleton(session);
         collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(fx.TokenService);
+        collection.AddSingleton(new hotjob.Services.Authentication.CvDownloadTicketService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient" }), TimeProvider.System));
         collection.AddSingleton<HotJobAuthStateProvider>();
         collection.AddSingleton<AuthenticationStateProvider>(
             s => s.GetRequiredService<HotJobAuthStateProvider>());
@@ -403,4 +404,6 @@ internal sealed class FakeCvFileStorage : ICvFileStorage
         DeleteCalls++;
         return Task.FromResult(true);
     }
+
+    public bool TryResolvePath(string? relativeUrl, out string fullPath) { fullPath = string.Empty; return false; }
 }

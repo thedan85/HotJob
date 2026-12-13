@@ -88,4 +88,48 @@ public sealed class CandidateSearchTests
         Assert.Equal(1, result.Data!.TotalCount);
         Assert.Empty(result.Data.Items);
     }
+
+    [Fact]
+    public async Task SearchAsync_DisabledDiscoverableCandidate_IsExcluded()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var employer = await fx.SeedUserAsync("hr2@example.com", role: AppRoles.Employer);
+        var company = new CompanyProfile { CompanyName = "Acme2", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = employer.Id,
+            CompanyProfileId = company.Id,
+            FullName = "HR",
+            MembershipStatus = MembershipStatus.Active
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var candidateUser = await fx.SeedUserAsync("cand2@example.com", role: AppRoles.Candidate);
+        var candidate = new Candidate
+        {
+            UserId = candidateUser.Id,
+            FullName = "Lan",
+            Position = "Dev",
+            IsDiscoverable = true
+        };
+        fx.Db.Candidates.Add(candidate);
+        await fx.Db.SaveChangesAsync();
+        candidateUser.IsActive = false;
+        await fx.UserManager.UpdateAsync(candidateUser);
+
+        var search = new CandidateSearchService(
+            fx.Db,
+            new ApplicantRepository(fx.Db),
+            new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var result = await search.SearchAsync(employer.Id, new CandidateSearchQuery());
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(result.Data!.Items);
+
+        var skills = await search.GetFilterSkillsAsync(employer.Id);
+        Assert.True(skills.Success, string.Join("; ", skills.Errors));
+        Assert.Empty(skills.Data!);
+    }
 }

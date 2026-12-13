@@ -38,6 +38,12 @@ public sealed class AdminAuditFixesTests
         public Task<ServiceResult<string>> SaveAsync(int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public bool TryResolvePath(string? relativeUrl, out string fullPath)
+        {
+            fullPath = string.Empty;
+            return false;
+        }
+
         public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
         {
             if (relativeUrl is not null)

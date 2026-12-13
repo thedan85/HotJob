@@ -17,6 +17,10 @@ public class ApplicationStatusHistory
     [MaxLength(1000)]
     public string? Notes { get; set; }
 
+    /// <summary>Employer-only note; never sent to the candidate.</summary>
+    [MaxLength(1000)]
+    public string? InternalNotes { get; set; }
+
     public DateTime ChangedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Application this entry belongs to.</summary>

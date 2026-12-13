@@ -905,6 +905,12 @@ public sealed class MatchTrainingTests
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public bool TryResolvePath(string? relativeUrl, out string fullPath)
+        {
+            fullPath = string.Empty;
+            return false;
+        }
+
         public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
             Task.FromResult(true);
     }

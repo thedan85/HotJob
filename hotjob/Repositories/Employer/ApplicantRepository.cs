@@ -142,7 +142,13 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .AsNoTracking()
             .Where(a => a.JobPosting.CompanyProfileId == companyProfileId
                 && !a.IsSynthetic
-                && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")));
+                && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")))
+            // Only rows missing a current coverage score need scoring; loading every
+            // application here made the pre-pass unbounded as applications grow.
+            .Where(a => !db.MatchScores.Any(score =>
+                score.JobPostingId == a.JobPostingId
+                && score.ResumeId == a.ResumeId
+                && score.AlgorithmUsed == Models.ML.MatchScore.CoverageAlgorithm));
 
         if (jobPostingId.HasValue)
             query = query.Where(a => a.JobPostingId == jobPostingId.Value);
@@ -437,6 +443,7 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
                 .SetProperty(interview => interview.LocationOrLink, replacement.LocationOrLink)
                 .SetProperty(interview => interview.InterviewType, replacement.InterviewType)
                 .SetProperty(interview => interview.Notes, replacement.Notes)
+                .SetProperty(interview => interview.InternalNotes, replacement.InternalNotes)
                 .SetProperty(interview => interview.Status, replacement.Status)
                 .SetProperty(interview => interview.Revision, expectedRevision + 1),
                 cancellationToken);

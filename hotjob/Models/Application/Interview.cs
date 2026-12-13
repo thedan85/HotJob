@@ -39,6 +39,10 @@ public class Interview
     [MaxLength(2000)]
     public string? Notes { get; set; }
 
+    /// <summary>Employer-only note; never sent to the candidate.</summary>
+    [MaxLength(2000)]
+    public string? InternalNotes { get; set; }
+
     public InterviewStatus Status { get; set; } = InterviewStatus.Scheduled;
 
     /// <summary>Internal concurrency token for interview notifications; not exposed in DTOs.</summary>

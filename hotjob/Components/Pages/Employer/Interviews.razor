@@ -1,6 +1,7 @@
 @page "/employer/interviews"
 @implements IDisposable
 @rendermode InteractiveServer
+@using System.Globalization
 @using System.Security.Claims
 @using Microsoft.AspNetCore.Authorization
 @using Microsoft.AspNetCore.Components.Authorization
@@ -17,6 +18,7 @@
 @inject CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
+@inject hotjob.Services.Authentication.CvDownloadTicketService DownloadTickets
 
 <PageTitle>Applicants | HotJob</PageTitle>
 
@@ -149,7 +151,7 @@
                                         </span>
                                         <span class="ei-applicant-job">@a.JobTitle</span>
                                         <span class="ei-applicant-meta">
-                                            Applied @a.AppliedAt.ToString("dd MMM yyyy") · @(a.CandidateEmail ?? "no email")
+                                            Applied @VietnamTime.ToVietnam(a.AppliedAt).ToString("dd MMM yyyy", CultureInfo.InvariantCulture) · Vietnam time (UTC+7) · @(a.CandidateEmail ?? "no email")
                                             @if (a.MatchPercentage is not null)
                                             {
                                                 <span class="ei-match" title="Skill coverage of this applicant's CV against the job">@Math.Floor(a.MatchPercentage.Value).ToString("0")% skill coverage</span>
@@ -203,7 +205,7 @@
                                             <h2>@selected.CandidateFullName</h2>
                                             <span class="workspace-badge @StatusClass(selected.CurrentStatus)">@selected.CurrentStatus</span>
                                         </div>
-                                        <p class="workspace-sub">@selected.JobTitle · applied @selected.AppliedAt.ToString("dd MMM yyyy HH:mm")</p>
+                                        <p class="workspace-sub">@selected.JobTitle · applied @VietnamTime.ToVietnam(selected.AppliedAt).ToString("dd MMM yyyy HH:mm", CultureInfo.InvariantCulture) · Vietnam time (UTC+7)</p>
                                         <div class="ei-contact-row">
                                             @if (!string.IsNullOrWhiteSpace(selected.CandidateEmail))
                                             {
@@ -211,7 +213,7 @@
                                             }
                                             @if (SafeUrl(selected.SnapshotFileUrl) is { } snapshotUrl)
                                             {
-                                                <a href="@snapshotUrl" target="_blank" rel="noopener noreferrer">Open resume snapshot</a>
+                                                <a href="@DownloadTickets.UrlFor(AuthSession.Tokens?.UserId, AuthSession.Tokens?.StampFingerprint, snapshotUrl)" target="_blank" rel="noopener noreferrer">Open resume snapshot</a>
                                             }
                                         </div>
                                     </div>
@@ -238,7 +240,7 @@
                                         <div class="workspace-section-head">
                                             <div>
                                                 <h2>Resume</h2>
-                                                <p class="workspace-sub">@selected.Resume.Title@(selected.IsSnapshot ? " · snapshot at apply" : " · current CV")@(selected.Resume.IsPrimary ? " · primary CV" : string.Empty)</p>
+                                                <p class="workspace-sub">@selected.Resume.Title@(selected.SnapshotCorrupt ? " · snapshot unavailable" : selected.IsSnapshot ? " · snapshot at apply" : " · current CV")@(selected.Resume.IsPrimary ? " · primary CV" : string.Empty)</p>
                                             </div>
                                         </div>
                                         <p class="ei-copy">@(string.IsNullOrWhiteSpace(selected.Resume.Summary) ? "No resume summary." : selected.Resume.Summary)</p>
@@ -320,8 +322,12 @@
                                                     <div>
                                                         <strong>@h.Status</strong>
                                                         <span class="ei-timeline-note">@(h.Notes ?? "No note")</span>
+                                                        @if (!string.IsNullOrWhiteSpace(h.InternalNotes))
+                                                        {
+                                                            <span class="ei-timeline-note">Internal: @h.InternalNotes</span>
+                                                        }
                                                         <span class="ei-timeline-note">@(h.ChangedByName ?? "System")</span>
-                                                        <time>@h.ChangedAt.ToString("dd MMM yyyy HH:mm")</time>
+                                                        <time>@VietnamTime.ToVietnam(h.ChangedAt).ToString("dd MMM yyyy HH:mm", CultureInfo.InvariantCulture) · Vietnam time (UTC+7)</time>
                                                     </div>
                                                 </li>
                                             }
@@ -360,8 +366,12 @@
                                                         </InputSelect>
                                                     </label>
                                                     <label class="workspace-field workspace-wide">
-                                                        <span>Note</span>
+                                                        <span>Note (sent to candidate)</span>
                                                         <InputTextArea @bind-Value="statusForm.Notes" rows="3" placeholder="Optional note for history and the candidate notification." />
+                                                    </label>
+                                                    <label class="workspace-field workspace-wide">
+                                                        <span>Internal note (employer only, never sent to candidate)</span>
+                                                        <InputTextArea @bind-Value="statusForm.InternalNotes" rows="3" placeholder="Internal assessment, never shared with the candidate." />
                                                     </label>
                                                 </div>
                                                 <div class="workspace-form-actions">
@@ -394,6 +404,10 @@
                                                 @if (!string.IsNullOrWhiteSpace(iv.Notes))
                                                 {
                                                     <p class="ei-interview-notes">@iv.Notes</p>
+                                                }
+                                                @if (!string.IsNullOrWhiteSpace(iv.InternalNotes))
+                                                {
+                                                    <p class="ei-interview-notes">Internal: @iv.InternalNotes</p>
                                                 }
                                                 @if (iv.Status == InterviewStatus.Scheduled)
                                                 {
@@ -431,8 +445,12 @@
                                                                 <InputText @bind-Value="editInterviewForm.LocationOrLink" placeholder="Room, address, or meeting URL" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
-                                                                <span>Notes</span>
+                                                                <span>Notes (sent to candidate)</span>
                                                                 <InputTextArea @bind-Value="editInterviewForm.Notes" rows="2" />
+                                                            </label>
+                                                            <label class="workspace-field">
+                                                                <span>Internal note (employer only)</span>
+                                                                <InputTextArea @bind-Value="editInterviewForm.InternalNotes" rows="2" />
                                                             </label>
                                                         </div>
                                                         <div class="workspace-form-actions">
@@ -479,8 +497,12 @@
                                                                 <InputText @bind-Value="interviewForm.LocationOrLink" placeholder="Room, address, or meeting URL" />
                                                             </label>
                                                             <label class="workspace-field workspace-wide">
-                                                                <span>Notes</span>
+                                                                <span>Notes (sent to candidate)</span>
                                                                 <InputTextArea @bind-Value="interviewForm.Notes" rows="2" />
+                                                            </label>
+                                                            <label class="workspace-field">
+                                                                <span>Internal note (employer only)</span>
+                                                                <InputTextArea @bind-Value="interviewForm.InternalNotes" rows="2" />
                                                             </label>
                                                         </div>
                                                         <div class="workspace-form-actions">
@@ -727,7 +749,8 @@
                 InterviewDate = VietnamTime.FromVietnam(interviewForm.InterviewDate),
                 LocationOrLink = interviewForm.LocationOrLink,
                 InterviewType = interviewForm.InterviewType,
-                Notes = interviewForm.Notes
+                Notes = interviewForm.Notes,
+                InternalNotes = interviewForm.InternalNotes
             };
             var result = await CircuitDbGate.RunAsync(() => InterviewService.CreateAsync(userId, selected.ApplicationId, request));
             if (result.Success && result.Data is not null)
@@ -795,7 +818,8 @@
             InterviewDate = VietnamTime.ToVietnam(interview.InterviewDate),
             LocationOrLink = interview.LocationOrLink,
             InterviewType = interview.InterviewType,
-            Notes = interview.Notes
+            Notes = interview.Notes,
+            InternalNotes = interview.InternalNotes
         };
     }
 
@@ -822,6 +846,7 @@
                 LocationOrLink = editInterviewForm.LocationOrLink,
                 InterviewType = editInterviewForm.InterviewType,
                 Notes = editInterviewForm.Notes,
+                InternalNotes = editInterviewForm.InternalNotes,
                 Status = editInterviewForm.Status
             };
             var result = await CircuitDbGate.RunAsync(

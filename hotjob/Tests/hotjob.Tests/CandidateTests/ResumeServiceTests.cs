@@ -1,3 +1,5 @@
+using hotjob.Tests.Support.ResumeParsing;
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.Models;
@@ -9,6 +11,8 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
@@ -39,6 +43,110 @@ public sealed partial class ResumeServiceTests
         return (user.Id, candidate.Id);
     }
 
+
+    [Fact]
+    public async Task CreateAsync_ResumeDeletedBetweenSaveAndReload_ReturnsNotFound()
+    {
+        var connectionString =
+            $"Data Source=resume-reload-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var deleteOnSave = new DeleteResumeOnSaveInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(deleteOnSave)),
+            connectionString);
+        var (userId, _) = await SeedCandidateAsync(fx, "reload-delete@example.test");
+
+        var result = await NewService(fx).CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+        Assert.Null(result.Data);
+    }
+
+
+    [Fact]
+    public async Task CreateAsync_ErasureLandingAfterPrecheck_ReturnsConflictAndWritesNothing()
+    {
+        var connectionString =
+            $"Data Source=resume-erasure-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var (userId, candidateId) = await SeedCandidateAsync(fx, "erasure-create@example.test");
+        var input = await SimpleInputAsync(fx, "CV");
+        fx.Db.ChangeTracker.Clear();
+
+        var race = new EraseCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            CandidateId = candidateId,
+            UserId = userId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx).CreateAsync(userId, input);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("no longer make changes", string.Join(" ", result.Errors));
+        Assert.Equal(0, await racingFx.Db.Resumes.AsNoTracking()
+            .CountAsync(resume => resume.CandidateId == candidateId));
+    }
+
+    private sealed class EraseCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int CandidateId { get; init; }
+        public string UserId { get; init; } = string.Empty;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var placeholder = $"deleted-{UserId}@deleted.invalid";
+                await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false)
+                        .SetProperty(user => user.Email, placeholder),
+                        cancellationToken);
+                await db.Candidates
+                    .Where(candidate => candidate.Id == CandidateId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(candidate => candidate.FullName, "Deleted user"),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+    private sealed class DeleteResumeOnSaveInterceptor : SaveChangesInterceptor
+    {
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            var context = eventData.Context!;
+            var resumeId = context.ChangeTracker.Entries<Resume>()
+                .Select(entry => entry.Entity.Id)
+                .FirstOrDefault(id => id != 0);
+            if (resumeId != 0)
+            {
+                await context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM Resumes WHERE Id = {resumeId}", cancellationToken);
+            }
+            return result;
+        }
+    }
     private static async Task<Skill> SeedSkillAsync(TestFixture fx, string name)
     {
         var skill = new Skill { Name = name };
@@ -460,7 +568,7 @@ public sealed partial class ResumeServiceTests
             var (userId, candidateId) = await SeedCandidateAsync(fx, "me@example.com");
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
-            await using var content = new MemoryStream("%PDF-1.4 uploaded"u8.ToArray());
+            await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("uploaded"));
 
             var upload = await service.UploadFileAsync(
                 userId, created.Data!.Id, "My CV.pdf", content.Length, content);
@@ -493,7 +601,7 @@ public sealed partial class ResumeServiceTests
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
 
-            await using var first = new MemoryStream("%PDF-1.4 first"u8.ToArray());
+            await using var first = new MemoryStream(ResumeDocumentFactory.Pdf("first"));
             var firstUpload = await service.UploadFileAsync(userId, created.Data!.Id, "first.pdf", first.Length, first);
             var firstUrl = firstUpload.Data!.FileUrl!;
             var firstPath = Path.Combine(root, firstUrl["/uploads/cv/".Length..]);
@@ -509,7 +617,7 @@ public sealed partial class ResumeServiceTests
             });
             await fx.Db.SaveChangesAsync();
 
-            await using var second = new MemoryStream("%PDF-1.4 second"u8.ToArray());
+            await using var second = new MemoryStream(ResumeDocumentFactory.Pdf("second"));
             var secondUpload = await service.UploadFileAsync(userId, created.Data.Id, "second.pdf", second.Length, second);
             var secondPath = Path.Combine(root, secondUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 
@@ -535,11 +643,11 @@ public sealed partial class ResumeServiceTests
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
 
-            await using var first = new MemoryStream("%PDF-1.4 first"u8.ToArray());
+            await using var first = new MemoryStream(ResumeDocumentFactory.Pdf("first"));
             var firstUpload = await service.UploadFileAsync(userId, created.Data!.Id, "first.pdf", first.Length, first);
             var firstPath = Path.Combine(root, firstUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 
-            await using var second = new MemoryStream("%PDF-1.4 second"u8.ToArray());
+            await using var second = new MemoryStream(ResumeDocumentFactory.Pdf("second"));
             var secondUpload = await service.UploadFileAsync(userId, created.Data.Id, "second.pdf", second.Length, second);
             var secondPath = Path.Combine(root, secondUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 

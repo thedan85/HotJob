@@ -139,5 +139,6 @@ public sealed class ResumeParsingSafetyTests
         { Calls++; throw new InvalidOperationException("Parser attempted storage."); }
         public Task<bool> DeleteAsync(string? url, CancellationToken cancellationToken = default)
         { Calls++; throw new InvalidOperationException("Parser attempted deletion."); }
+        public bool TryResolvePath(string? url, out string fullPath) { Calls++; throw new InvalidOperationException("Parser attempted resolve."); }
     }
 }

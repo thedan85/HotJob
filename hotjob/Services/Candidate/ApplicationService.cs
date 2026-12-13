@@ -6,6 +6,7 @@ using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using hotjob.Services.Admin;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -86,6 +87,7 @@ public sealed class ApplicationService(
                 row.ExpiryDate,
                 row.CompanyProfileId,
                 row.Title,
+                row.ExperienceRequired,
                 // Same company rule as JobVisibility.OpenToCandidates: approved and not deactivated.
                 CompanyOpen = row.Company.Status == CompanyStatus.Approved && row.Company.IsActive
             })
@@ -99,10 +101,25 @@ public sealed class ApplicationService(
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
-        if (job.ExpiryDate is { } expiry && expiry <= now)
+        if (job.ExpiryDate is { } expiry && EffectiveExpiry(expiry) <= now)
         {
             return ServiceResult<ApplyResultDto>.Fail(
                 ServiceErrorType.Conflict, "This job is no longer accepting applications.");
+        }
+
+        // Dual-profile accounts must not apply to their own company's jobs.
+        var isOwnCompanyEmployer = await dbContext.Employers
+            .AsNoTracking()
+            .AnyAsync(employer => employer.UserId == candidate.Data.UserId
+                && employer.CompanyProfileId == job.CompanyProfileId
+                && employer.MembershipStatus == MembershipStatus.Active
+                && employer.IsActive
+                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive),
+                cancellationToken);
+        if (isOwnCompanyEmployer)
+        {
+            return ServiceResult<ApplyResultDto>.Fail(
+                ServiceErrorType.Conflict, "You cannot apply to a job at your own company.");
         }
 
         var resume = await dbContext.Resumes
@@ -179,6 +196,100 @@ public sealed class ApplicationService(
 
         try
         {
+            if (!await LockCandidateAndRecheckAsync(candidate.Data.Id, candidate.Data.UserId, cancellationToken))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplyResultDto>.Fail(
+                    ServiceErrorType.Conflict, "This account can no longer make changes.");
+            }
+
+            await LockJobRowAsync(job.Id, job.ExpiryDate, cancellationToken);
+            await LockResumeRowAsync(resume.Id, candidate.Data.Id, cancellationToken);
+
+            var currentJob = await dbContext.JobPostings
+                .AsNoTracking()
+                .Where(row => row.Id == jobId)
+                .WhereCompanyApproved()
+                .Select(row => new
+                {
+                    row.Status,
+                    row.ExpiryDate,
+                    row.ExperienceRequired,
+                    CompanyOpen = row.Company.Status == CompanyStatus.Approved && row.Company.IsActive
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (currentJob is null || currentJob.Status != JobStatus.Published || !currentJob.CompanyOpen)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplyResultDto>.Fail(
+                    ServiceErrorType.Conflict, "This job is not accepting applications.");
+            }
+            if (currentJob.ExpiryDate is { } currentExpiry && EffectiveExpiry(currentExpiry) <= now)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplyResultDto>.Fail(
+                    ServiceErrorType.Conflict, "This job is no longer accepting applications.");
+            }
+
+            var currentResumeRef = await dbContext.Resumes
+                .AsNoTracking()
+                .Where(row => row.Id == resume.Id && row.CandidateId == candidate.Data.Id)
+                .Select(row => new { row.FileUrl })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (currentResumeRef is null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplyResultDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+            }
+            if (!string.Equals(currentResumeRef.FileUrl, resume.FileUrl, StringComparison.Ordinal))
+            {
+                var reloaded = await dbContext.Resumes
+                    .AsNoTracking()
+                    .Include(row => row.Educations)
+                    .Include(row => row.WorkExperiences)
+                    .Include(row => row.ResumeSkills).ThenInclude(row => row.Skill)
+                    .FirstOrDefaultAsync(
+                        row => row.Id == resume.Id && row.CandidateId == candidate.Data.Id,
+                        cancellationToken);
+                if (reloaded is null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ApplyResultDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+                }
+
+                resume = reloaded;
+                snapshot = new ResumeSnapshot(
+                    resume.Title,
+                    resume.Summary,
+                    resume.FileUrl,
+                    resume.Educations
+                        .OrderBy(entry => entry.Id)
+                        .Select(entry => new SnapshotEducation(
+                            entry.SchoolName, entry.Major, entry.StartDate, entry.EndDate, entry.Gpa, entry.Description))
+                        .ToArray(),
+                    resume.WorkExperiences
+                        .OrderBy(entry => entry.Id)
+                        .Select(entry => new SnapshotWorkExperience(
+                            entry.CompanyName, entry.JobTitle, entry.StartDate, entry.EndDate, entry.Description))
+                        .ToArray(),
+                    resume.ResumeSkills
+                        .OrderBy(entry => entry.SkillId)
+                        .Select(entry => new SnapshotSkill(entry.SkillId, entry.Skill.Name, entry.YearsOfExperience))
+                        .ToArray());
+            }
+
+            var jobSkills = await dbContext.JobSkills
+                .AsNoTracking()
+                .Where(skill => skill.JobPostingId == job.Id)
+                .OrderBy(skill => skill.SkillId)
+                .Select(skill => new { skill.SkillId, skill.ImportanceWeight, skill.MinYears })
+                .ToListAsync(cancellationToken);
+            var jobSnapshotJson = JsonSerializer.Serialize(new JobSnapshot(
+                currentJob.ExperienceRequired,
+                jobSkills
+                    .Select(skill => new JobSnapshotSkill(skill.SkillId, skill.ImportanceWeight, skill.MinYears))
+                    .ToArray()));
+
             application = new Application
             {
                 JobPostingId = job.Id,
@@ -189,6 +300,7 @@ public sealed class ApplicationService(
                 SnapshotSummary = resume.Summary,
                 SnapshotFileUrl = resume.FileUrl,
                 SnapshotJson = JsonSerializer.Serialize(snapshot),
+                JobSnapshotJson = jobSnapshotJson,
                 AppliedAt = now
             };
             dbContext.Applications.Add(application);
@@ -261,7 +373,16 @@ public sealed class ApplicationService(
         if (broadcaster is not null)
         {
             foreach (var employerUserId in employerUserIds)
-                await broadcaster.NotifyAsync(employerUserId, notificationTitle, cancellationToken);
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(employerUserId, notificationTitle, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    logger.LogWarning(exception, "Could not push an application notification; the saved change remains successful.");
+                }
+            }
         }
 
         logger.LogInformation("Candidate {CandidateId} applied to job {JobId} with resume {ResumeId}.",
@@ -295,6 +416,27 @@ public sealed class ApplicationService(
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
+        var jobInfo = await dbContext.JobPostings
+            .AsNoTracking()
+            .Where(row => row.Id == application.JobPostingId)
+            .Select(row => new { row.CompanyProfileId, row.Title })
+            .FirstOrDefaultAsync(cancellationToken);
+        var employerUserIds = jobInfo is null
+            ? new List<string>()
+            : (await dbContext.Employers
+                .AsNoTracking()
+                .Where(employer => employer.CompanyProfileId == jobInfo.CompanyProfileId
+                    && employer.MembershipStatus == MembershipStatus.Active
+                    && employer.IsActive
+                    && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
+                .Select(employer => employer.UserId)
+                .ToListAsync(cancellationToken))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        var withdrawnTitle = NotificationText.Title("Application withdrawn");
+        var withdrawnContent = NotificationText.Content(
+            $"{candidate.Data.FullName} withdrew their application for \"{jobInfo?.Title}\".");
+        var addedNotifications = new List<Notification>();
         var scheduledInterviews = new List<Interview>();
         ApplicationStatusHistory? history = null;
         var committed = false;
@@ -383,6 +525,22 @@ public sealed class ApplicationService(
                 ChangedAt = now
             };
             dbContext.ApplicationStatusHistories.Add(history);
+
+            foreach (var employerUserId in employerUserIds)
+            {
+                var notification = new Notification
+                {
+                    UserId = employerUserId,
+                    Title = withdrawnTitle,
+                    Content = withdrawnContent,
+                    Kind = NotificationKinds.ApplicationWithdrawn,
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                addedNotifications.Add(notification);
+                dbContext.Notifications.Add(notification);
+            }
+
             await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             committed = true;
@@ -432,6 +590,25 @@ public sealed class ApplicationService(
 
                 if (history is not null)
                     dbContext.Entry(history).State = EntityState.Detached;
+
+                foreach (var notification in addedNotifications)
+                    if (dbContext.Entry(notification).State != EntityState.Detached)
+                        dbContext.Entry(notification).State = EntityState.Detached;
+            }
+        }
+
+        if (broadcaster is not null)
+        {
+            foreach (var employerUserId in employerUserIds)
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(employerUserId, withdrawnTitle, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    logger.LogWarning(exception, "Could not push a withdrawal notification; the saved change remains successful.");
+                }
             }
         }
 
@@ -450,17 +627,83 @@ public sealed class ApplicationService(
         var candidate = await dbContext.Candidates
             .AsNoTracking()
             .Where(row => row.UserId == userId)
-            .Select(row => new { row.Id, row.UserId, row.FullName })
+            .Select(row => new { row.Id, row.UserId, row.FullName, row.User.IsActive })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return candidate is null
-            ? ServiceResult<(int, string, string)>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.")
-            : ServiceResult<(int, string, string)>.Ok((candidate.Id, candidate.UserId, candidate.FullName));
+        if (candidate is null)
+            return ServiceResult<(int, string, string)>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+        if (!candidate.IsActive)
+            return ServiceResult<(int, string, string)>.Fail(ServiceErrorType.Unauthorized, "This account is inactive.");
+
+        return ServiceResult<(int, string, string)>.Ok((candidate.Id, candidate.UserId, candidate.FullName));
     }
 
     private static ServiceResult<ApplyResultDto> DuplicateApplication() =>
         ServiceResult<ApplyResultDto>.Fail(
             ServiceErrorType.Conflict, "You have already applied to this job.");
+
+    // Unspecified expiry ticks are a Vietnam picked date (midnight), not UTC:
+    // they stay open through the end of that Vietnam day. Explicit UTC/local
+    // instants keep their exact instant.
+    private static DateTime EffectiveExpiry(DateTime expiry) =>
+        expiry.Kind == DateTimeKind.Unspecified && expiry.TimeOfDay == TimeSpan.Zero
+            ? VietnamTime.FromVietnam(expiry.Date.AddDays(1))
+            : VietnamTime.NormalizeToUtc(expiry);
+
+    // Candidate touch-lock first (same statement/order as erasure), then recheck:
+    // a writer queued behind an erasure transaction sees the erased account here.
+    private async Task<bool> LockCandidateAndRecheckAsync(
+        int candidateId, string userId, CancellationToken cancellationToken)
+    {
+        await dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FullName, row => row.FullName),
+                cancellationToken);
+
+        var account = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(row => row.Id == candidateId && row.UserId == userId)
+            .Select(row => new { row.User.IsActive, row.User.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return account is { IsActive: true }
+            && !AdminPrivacyService.IsAnonymizedEmail(account.Email);
+    }
+    private async Task LockJobRowAsync(int jobId, DateTime? expiry, CancellationToken cancellationToken)
+    {
+        if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT Id FROM JobPostings WHERE Id = @p0 FOR UPDATE", jobId)
+                .ToListAsync(cancellationToken);
+            return;
+        }
+
+        await dbContext.JobPostings
+            .Where(row => row.Id == jobId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.ExpiryDate, expiry),
+                cancellationToken);
+    }
+
+    private async Task LockResumeRowAsync(int resumeId, int candidateId, CancellationToken cancellationToken)
+    {
+        if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT Id FROM Resumes WHERE Id = @p0 AND CandidateId = @p1 FOR UPDATE",
+                resumeId, candidateId)
+                .ToListAsync(cancellationToken);
+            return;
+        }
+
+        await dbContext.Resumes
+            .Where(row => row.Id == resumeId && row.CandidateId == candidateId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FileUrl, row => row.FileUrl),
+                cancellationToken);
+    }
 
     private static string? Normalize(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();

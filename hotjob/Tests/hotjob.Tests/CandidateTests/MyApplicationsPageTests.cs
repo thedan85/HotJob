@@ -110,6 +110,19 @@ public sealed class MyApplicationsPageTests
     }
 
     [Fact]
+    public async Task MyApplications_AppliedAtRenderedInVietnamTime()
+    {
+        await using var ui = await MyApplicationsPage.CreateAsync(
+            applicationCount: 1,
+            appliedAt: new DateTime(2026, 1, 1, 18, 30, 0, DateTimeKind.Utc));
+
+        var html = await ui.HtmlAsync();
+
+        Assert.Contains("02 Jan 2026", html);
+        Assert.Contains("Vietnam time (UTC+7)", html);
+        Assert.DoesNotContain("01 Jan 2026", html);
+    }
+    [Fact]
     public async Task Messages_RenderServiceOrderAndUtc()
     {
         await using var ui = await MyApplicationsPage.CreateAsync(applicationCount: 1, seedInbox: true);
@@ -342,6 +355,7 @@ public sealed class MyApplicationsPageTests
         public static async Task<MyApplicationsPage> CreateAsync(
             int applicationCount,
             DateTime? interviewAt = null,
+            DateTime? appliedAt = null,
             bool seedInbox = false,
             Func<TestFixture, INotificationInboxService>? inboxFactory = null)
         {
@@ -350,7 +364,7 @@ public sealed class MyApplicationsPageTests
             var candidate = new Candidate { UserId = user.Id, FullName = "Page Candidate" };
             fixture.Db.Candidates.Add(candidate);
             await fixture.Db.SaveChangesAsync();
-            var ids = await SeedApplicationsAsync(fixture, candidate.Id, applicationCount);
+            var ids = await SeedApplicationsAsync(fixture, candidate.Id, applicationCount, appliedAt);
             if (interviewAt is { } date)
             {
                 fixture.Db.Interviews.Add(new Interview
@@ -503,7 +517,7 @@ public sealed class MyApplicationsPageTests
         }
 
         private static async Task<int[]> SeedApplicationsAsync(
-            TestFixture fixture, int candidateId, int count)
+            TestFixture fixture, int candidateId, int count, DateTime? appliedAt = null)
         {
             var company = new CompanyProfile { CompanyName = "Page Co", Status = CompanyStatus.Approved };
             fixture.Db.CompanyProfiles.Add(company);
@@ -531,7 +545,7 @@ public sealed class MyApplicationsPageTests
                     ResumeId = resume.Id,
                     CandidateId = candidateId,
                     CurrentStatus = ApplicationStatus.Pending,
-                    AppliedAt = DateTime.UtcNow.AddMinutes(index)
+                    AppliedAt = appliedAt ?? DateTime.UtcNow.AddMinutes(index)
                 };
                 fixture.Db.Applications.Add(application);
                 await fixture.Db.SaveChangesAsync();

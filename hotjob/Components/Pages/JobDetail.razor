@@ -1,5 +1,6 @@
 @page "/jobs/{id:int}"
 @implements IDisposable
+@using System.Globalization
 @using System.Security.Claims
 @using hotjob.DTOs.Candidate
 @using hotjob.DTOs.Job
@@ -144,7 +145,7 @@ else
                             {
                                 <p class="job-detail-applied-title">You already applied to this job.</p>
                                 <p class="job-detail-muted">
-                                    Submitted @(applyContext.AppliedAt?.ToString("dd MMM yyyy") ?? "recently")
+                                    Submitted @(applyContext.AppliedAt is { } at ? VietnamTime.ToVietnam(at).ToString("dd MMM yyyy", CultureInfo.InvariantCulture) + " · Vietnam time (UTC+7)" : "recently")
                                     · status <strong>@applyContext.CurrentStatus</strong>
                                 </p>
                                 <a class="jobs-search-button" href="/my-applications">Track your application</a>

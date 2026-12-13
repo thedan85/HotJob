@@ -70,6 +70,38 @@ public sealed class DocxResumeTextExtractorTests
         new DocxArchiveGuard().Validate(output.ToArray(), default);
     }
     [Fact]
+    public void Guard_RejectsMacroEnabledContentTypeAndVbaProjectRelTarget()
+    {
+        var macroEnabled = "<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.ms-word.document.macroEnabled.main+xml\"/></Types>";
+        var vbaRels = "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rMacro\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"media/custom.bin\"/></Relationships>";
+        Assert.Throws<InvalidDataException>(() => new DocxArchiveGuard().Validate(BuildZip(
+            ("[Content_Types].xml", macroEnabled),
+            ("word/document.xml", "<document/>"),
+            ("word/media/custom.bin", "macro")), default));
+        Assert.Throws<InvalidDataException>(() => new DocxArchiveGuard().Validate(BuildZip(
+            ("word/document.xml", "<document/>"),
+            ("word/_rels/document.xml.rels", vbaRels),
+            ("word/media/custom.bin", "macro")), default));
+        Assert.Throws<InvalidDataException>(() => new DocxArchiveGuard().Validate(BuildZip(
+            ("[Content_Types].xml", macroEnabled),
+            ("word/document.xml", "<document/>"),
+            ("word/_rels/document.xml.rels", "<?xml version=\"1.0\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rMacro\" Type=\"http://schemas.microsoft.com/office/2006/relationships/vbaProject\" Target=\"vbaProject.bin\"/></Relationships>")), default));
+    }
+
+    private static byte[] BuildZip(params (string Name, string Text)[] entries)
+    {
+        using var output = new MemoryStream();
+        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, true))
+        {
+            foreach (var (name, text) in entries)
+            {
+                using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                writer.Write(text);
+            }
+        }
+        return output.ToArray();
+    }
+    [Fact]
     public async Task DocAndCorruptFiles_AreManualEntryErrors()
     {
         foreach (var file in new[] { new ValidatedCvFile([], ".doc"), new ValidatedCvFile("PKbad"u8.ToArray(), ".docx") })
