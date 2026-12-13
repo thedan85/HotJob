@@ -16,7 +16,8 @@ namespace hotjob.Services.Billing;
 public sealed class VnPayService(
     IOptions<VnPayOptions> options,
     HttpClient? httpClient = null,
-    ILogger<VnPayService>? logger = null) : IVnPayService
+    ILogger<VnPayService>? logger = null,
+    IOptions<BillingOptions>? billingOptions = null) : IVnPayService
 {
     private static readonly TimeSpan VietnamOffset = TimeSpan.FromHours(7);
     private static readonly string[] ExcludedKeys = ["vnp_SecureHash", "vnp_SecureHashType"];
@@ -43,6 +44,8 @@ public sealed class VnPayService(
 
     public bool IsConfigured => Options.IsConfigured;
 
+    public string? TmnCode => Options.TmnCode;
+
     public string CreatePaymentUrl(Payment payment, string clientIp, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(payment);
@@ -52,7 +55,10 @@ public sealed class VnPayService(
         }
 
         var createdAt = now.ToOffset(VietnamOffset);
-        var expiresAt = createdAt.AddMinutes(15);
+        var windowMinutes = billingOptions?.Value.PaymentWindowMinutes is { } configured and > 0
+            ? configured
+            : 15;
+        var expiresAt = createdAt.AddMinutes(windowMinutes);
         var parameters = new SortedDictionary<string, string?>(StringComparer.Ordinal)
         {
             ["vnp_Version"] = Options.Version,
@@ -131,7 +137,9 @@ public sealed class VnPayService(
         var createdBySafe = string.IsNullOrWhiteSpace(createdBy) ? "admin" : createdBy.Trim();
         var request = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["vnp_RequestId"] = Guid.NewGuid().ToString("N"),
+            ["vnp_RequestId"] = string.IsNullOrWhiteSpace(payment.VnpRefundRequestId)
+                ? Guid.NewGuid().ToString("N")
+                : payment.VnpRefundRequestId,
             ["vnp_Version"] = Options.Version,
             ["vnp_Command"] = "refund",
             ["vnp_TmnCode"] = Options.TmnCode,
@@ -249,7 +257,9 @@ public sealed class VnPayService(
             GetValue(query, "vnp_PayDate"),
             long.TryParse(GetValue(query, "vnp_Amount"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var cents)
                 ? cents
-                : 0);
+                : 0,
+            GetValue(query, "vnp_CurrCode"),
+            GetValue(query, "vnp_TmnCode"));
 
     private static string? GetValue(IReadOnlyDictionary<string, string?> query, string key) =>
         query.TryGetValue(key, out var value) ? value : null;

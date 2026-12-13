@@ -23,6 +23,7 @@ public sealed class AdminRefundTests
     private sealed class FakeVnPay : IVnPayService
     {
         public List<(string TxnRef, string CreatedBy)> Calls { get; } = [];
+        public List<string?> RefundRequestIds { get; } = [];
         public VnPayRefundResult Result { get; set; } = new(true, "00", "Success", "14700001", "05");
         public Exception? Throw { get; set; }
         public bool IsConfigured { get; set; } = true;
@@ -34,6 +35,7 @@ public sealed class AdminRefundTests
         public Task<VnPayRefundResult> RefundAsync(Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default)
         {
             Calls.Add((payment.VnpTxnRef, createdBy));
+            RefundRequestIds.Add(payment.VnpRefundRequestId);
             return Throw is null ? Task.FromResult(Result) : Task.FromException<VnPayRefundResult>(Throw);
         }
     }
@@ -246,7 +248,13 @@ public sealed class AdminRefundTests
 
         Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
         Assert.Contains("could not be reached", result.Errors.Single());
-        await AssertUnchangedAsync(fx, payment.Id, company.Id, NowUtc.AddDays(20));
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(PaymentStatus.Refunding, stored.Status);
+        Assert.Null(stored.RefundedAt);
+        Assert.Equal(NowUtc.AddDays(20),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Empty(await fx.Db.AdminAuditLogs.ToListAsync());
     }
 
     [Fact]
@@ -336,6 +344,89 @@ public sealed class AdminRefundTests
         Assert.True((await h.Service.RefundPaymentAsync(payment.Id, "Refund")).Success);
         var after = (await h.Service.ListPaymentsAsync(new())).Data!.Items.Single(p => p.Id == payment.Id);
         Assert.Equal((nameof(PaymentStatus.Refunded), false, NowUtc), (after.Status, after.CanRefund, after.RefundedAt!.Value));
+    }
+
+
+    [Fact]
+    public async Task ConcurrentRefund_StaleSecondCallerLosesWithoutCallingGateway()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(27 + starter.DurationDays));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0020"
+        });
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.Payments.Include(row => row.Plan)
+            .SingleAsync(row => row.Id == payment.Id);
+        var secondService = new AdminBillingService(
+            secondContext,
+            new AdminAuditService(secondContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            h.VnPay,
+            NullLogger<AdminBillingService>.Instance,
+            new FakeTimeProvider(Now));
+
+        Assert.True((await h.Service.RefundPaymentAsync(payment.Id, "First")).Success);
+        var second = await secondService.RefundPaymentAsync(payment.Id, "Second");
+
+        Assert.Equal(ServiceErrorType.Conflict, second.ErrorType);
+        Assert.Single(h.VnPay.Calls);
+        Assert.Equal(PaymentStatus.Refunded,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).Status);
+    }
+
+    [Fact]
+    public async Task Refund_RetryAfterRefusal_ReusesPersistedRequestId()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(20));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0021"
+        });
+        h.VnPay.Result = new VnPayRefundResult(true, "94", "duplicate", null, null);
+        Assert.False((await h.Service.RefundPaymentAsync(payment.Id, "First")).Success);
+
+        h.VnPay.Result = new VnPayRefundResult(true, "00", "Success", "14700001", "05");
+        Assert.True((await h.Service.RefundPaymentAsync(payment.Id, "Retry")).Success);
+
+        Assert.Equal(2, h.VnPay.RefundRequestIds.Count);
+        Assert.False(string.IsNullOrWhiteSpace(h.VnPay.RefundRequestIds[0]));
+        Assert.Equal(h.VnPay.RefundRequestIds[0], h.VnPay.RefundRequestIds[1]);
+    }
+
+    [Fact]
+    public async Task Refund_AfterPlanDurationEdited_RemovesOnlyPurchasedPeriod()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var purchasedDays = starter.DurationDays;
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(purchasedDays * 2));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0022",
+            DurationDaysSnapshot = purchasedDays
+        });
+        var plan = await fx.Db.Plans.SingleAsync(p => p.Id == starter.Id);
+        plan.DurationDays = purchasedDays * 2;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        Assert.True((await h.Service.RefundPaymentAsync(payment.Id, "Refund first")).Success);
+
+        var reloaded = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        Assert.Equal(NowUtc.AddDays(purchasedDays), reloaded.PlanExpiresAt);
     }
 
     private static async Task AssertUnchangedAsync(TestFixture fx, int paymentId, int companyId, DateTime expiresAt)

@@ -199,6 +199,11 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
             payment.HasIndex(x => x.PayerUserId);
             payment.HasIndex(x => x.JobPostingId);
 
+            // Entitlement expiries are concurrency tokens: a grant computed from a stale expiry loses instead of overwriting.
+            modelBuilder.Entity<CompanyProfile>().Property(x => x.PlanExpiresAt).IsConcurrencyToken();
+            modelBuilder.Entity<Candidate>().Property(x => x.PremiumUntil).IsConcurrencyToken();
+            modelBuilder.Entity<JobPosting>().Property(x => x.FeaturedUntil).IsConcurrencyToken();
+
             // ponytail: Status is a concurrency token so a SaveChanges "Pending -> Paid" claim becomes
             // UPDATE ... WHERE Id = @id AND Status = @original; a second concurrent delivery loses (contract D5).
             payment.Property(x => x.Status).IsConcurrencyToken();

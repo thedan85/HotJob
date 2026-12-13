@@ -462,6 +462,7 @@ public sealed class EmployerJobsTaxonomyPageTests
                 AccessTokenMinutes = 60
             })));
             collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
+            collection.AddHttpContextAccessor();
             collection.AddSingleton<IJobService>(jobService);
             collection.AddSingleton<IResumeService>(resumeService);
             collection.AddSingleton<IEntitlementService>(new StubEntitlementService());

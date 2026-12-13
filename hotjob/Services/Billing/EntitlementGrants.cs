@@ -15,7 +15,7 @@ public static class EntitlementGrants
     /// Buying the plan the company already has (still active) extends it from the current expiry;
     /// any other plan starts now. A perpetual plan (0 days) never expires.
     /// </summary>
-    public static void ApplyEmployerPlan(CompanyProfile company, Plan plan, DateTime now)
+    public static void ApplyEmployerPlan(CompanyProfile company, Plan plan, int durationDays, DateTime now)
     {
         var samePlanActive = company.PlanId == plan.Id
             && company.PlanExpiresAt is { } expiry
@@ -28,7 +28,7 @@ public static class EntitlementGrants
             company.PlanStartedAt = now;
         }
 
-        company.PlanExpiresAt = plan.DurationDays <= 0 ? null : startsAt.AddDays(plan.DurationDays);
+        company.PlanExpiresAt = durationDays <= 0 ? null : startsAt.AddDays(durationDays);
     }
 
     /// <summary>Extends a still-running feature window, otherwise starts a new one now.</summary>
@@ -39,7 +39,7 @@ public static class EntitlementGrants
     }
 
     /// <summary>Extends active Premium from its expiry, otherwise starts now; the profile boost follows Premium.</summary>
-    public static void ApplyCandidatePremium(Models.Users.Candidate candidate, Plan plan, DateTime now)
+    public static void ApplyCandidatePremium(Models.Users.Candidate candidate, Plan plan, int durationDays, DateTime now)
     {
         var active = candidate.PremiumUntil is { } until && until > now;
         var startsAt = active ? candidate.PremiumUntil!.Value : now;
@@ -49,7 +49,7 @@ public static class EntitlementGrants
         }
 
         candidate.PremiumPlanId = plan.Id;
-        candidate.PremiumUntil = startsAt.AddDays(plan.DurationDays);
+        candidate.PremiumUntil = startsAt.AddDays(durationDays);
         candidate.BoostUntil = candidate.PremiumUntil;
     }
 
@@ -61,14 +61,14 @@ public static class EntitlementGrants
     /// Removes one period of <paramref name="plan"/> from the company's expiry. Nothing happens when the
     /// company has since switched plans: switching already discarded the purchased time.
     /// </summary>
-    public static void RevokeEmployerPlan(CompanyProfile company, Plan plan, DateTime now)
+    public static void RevokeEmployerPlan(CompanyProfile company, Plan plan, int durationDays, DateTime now)
     {
-        if (company.PlanId != plan.Id || plan.DurationDays <= 0)
+        if (company.PlanId != plan.Id || durationDays <= 0)
         {
             return;
         }
 
-        company.PlanExpiresAt = Shorten(company.PlanExpiresAt, plan.DurationDays, now);
+        company.PlanExpiresAt = Shorten(company.PlanExpiresAt, durationDays, now);
     }
 
     /// <summary>Removes <paramref name="days"/> from a running feature window.</summary>
@@ -76,14 +76,14 @@ public static class EntitlementGrants
         job.FeaturedUntil = Shorten(job.FeaturedUntil, days, now);
 
     /// <summary>Removes one period of <paramref name="plan"/> from Premium; the profile boost follows Premium.</summary>
-    public static void RevokeCandidatePremium(Models.Users.Candidate candidate, Plan plan, DateTime now)
+    public static void RevokeCandidatePremium(Models.Users.Candidate candidate, Plan plan, int durationDays, DateTime now)
     {
-        if (candidate.PremiumUntil is null || plan.DurationDays <= 0)
+        if (candidate.PremiumUntil is null || durationDays <= 0)
         {
             return;
         }
 
-        candidate.PremiumUntil = Shorten(candidate.PremiumUntil, plan.DurationDays, now);
+        candidate.PremiumUntil = Shorten(candidate.PremiumUntil, durationDays, now);
         candidate.BoostUntil = candidate.PremiumUntil;
     }
 

@@ -32,6 +32,9 @@ public class Payment
     [Range(0, double.MaxValue)]
     public decimal Amount { get; set; }
 
+    /// <summary>Duration bought, snapshotted at creation so later plan edits cannot change grant or revoke.</summary>
+    public int? DurationDaysSnapshot { get; set; }
+
     /// <summary>
     /// Doubles as the optimistic-concurrency token (see ApplicationDbContext): a Pending to Paid claim
     /// issued through SaveChanges only succeeds for the first writer.
@@ -68,6 +71,10 @@ public class Payment
     /// <summary>VNPay's transaction number for the refund itself.</summary>
     [MaxLength(50)]
     public string? VnpRefundTransactionNo { get; set; }
+
+    /// <summary>Persisted <c>vnp_RequestId</c> for the refund claim; retries reuse it so VNPay can dedupe.</summary>
+    [MaxLength(32)]
+    public string? VnpRefundRequestId { get; set; }
 
     public Users.ApplicationUser PayerUser { get; set; } = default!;
 

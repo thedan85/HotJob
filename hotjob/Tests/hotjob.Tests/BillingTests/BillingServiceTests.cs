@@ -7,6 +7,9 @@ using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using hotjob.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 
 namespace hotjob.Tests.BillingTests;
 
@@ -80,7 +83,9 @@ public sealed class BillingServiceTests
         string txnRef,
         long amountInCents,
         string responseCode = "00",
-        string transactionStatus = "00")
+        string transactionStatus = "00",
+        string currCode = "VND",
+        string tmnCode = "TESTCODE")
     {
         var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
@@ -90,7 +95,9 @@ public sealed class BillingServiceTests
             ["vnp_TransactionStatus"] = transactionStatus,
             ["vnp_TransactionNo"] = "14000001",
             ["vnp_BankCode"] = "NCB",
-            ["vnp_PayDate"] = "20261027150000"
+            ["vnp_PayDate"] = "20261027150000",
+            ["vnp_CurrCode"] = currCode,
+            ["vnp_TmnCode"] = tmnCode
         };
         query["vnp_SecureHash"] = VnPayService.ComputeHash(VnPayService.BuildSignedPayload(query), Secret);
         return query;
@@ -237,7 +244,7 @@ public sealed class BillingServiceTests
     }
 
     [Fact]
-    public async Task ExpiredPendingPayment_IsMarkedExpiredAndNotGranted()
+    public async Task LateSuccessCallback_GrantsAndRecordsGatewayResult()
     {
         await using var h = await CreateHarnessAsync();
         var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
@@ -246,8 +253,75 @@ public sealed class BillingServiceTests
         var result = await h.Billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
 
         Assert.Equal("00", result.RspCode);
+        Assert.True(result.Granted);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Paid, payment.Status);
+        Assert.Equal("14000001", payment.VnpTransactionNo);
+        Assert.Equal("00", payment.VnpResponseCode);
+        var company = await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id);
+        Assert.Equal(Start.UtcDateTime.AddMinutes(16).AddDays(30), company.PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task LateFailureCallback_ExpiresAndRecordsGatewayResult()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        h.Clock.Advance(TimeSpan.FromMinutes(16));
+
+        var result = await h.Billing.ProcessCallbackAsync(
+            Callback(checkout.Data!.TxnRef, 50_000_000, responseCode: "24", transactionStatus: "02"));
+
+        Assert.Equal("00", result.RspCode);
         Assert.False(result.Granted);
-        Assert.Equal(PaymentStatus.Expired, (await PaymentAsync(h, checkout.Data.TxnRef)).Status);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Expired, payment.Status);
+        Assert.Equal("14000001", payment.VnpTransactionNo);
+    }
+
+    [Fact]
+    public async Task FailedCallback_ThenSuccessCallback_Grants()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        await h.Billing.ProcessCallbackAsync(
+            Callback(checkout.Data!.TxnRef, 50_000_000, responseCode: "24", transactionStatus: "02"));
+        Assert.Equal(PaymentStatus.Failed, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
+
+        var result = await h.Billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
+
+        Assert.True(result.Granted);
+        Assert.Equal(PaymentStatus.Paid, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
+        var company = await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id);
+        Assert.Equal(Start.UtcDateTime.AddDays(30), company.PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task WrongCurrencyCallback_RejectsAndLeavesPending()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        var result = await h.Billing.ProcessCallbackAsync(
+            Callback(checkout.Data!.TxnRef, 50_000_000, currCode: "USD"));
+
+        Assert.False(result.Granted);
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
+    }
+
+    [Fact]
+    public async Task WrongMerchantCallback_RejectsAndLeavesPending()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        var result = await h.Billing.ProcessCallbackAsync(
+            Callback(checkout.Data!.TxnRef, 50_000_000, tmnCode: "OTHERCODE"));
+
+        Assert.False(result.Granted);
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
     }
 
     [Fact]
@@ -324,5 +398,256 @@ public sealed class BillingServiceTests
 
         Assert.False(result.Success);
         Assert.Empty(h.Fixture.Db.Payments);
+    }
+
+    // ------------------------------------------------------------------ audit regressions
+
+    private sealed class ScriptedVnPay(VnPayService inner) : IVnPayService
+    {
+        public VnPayRefundResult RefundResult { get; set; } = new(true, "00", "Success", "14700001", "05");
+        public bool IsConfigured => inner.IsConfigured;
+        public string? TmnCode => inner.TmnCode;
+        public string CreatePaymentUrl(Payment payment, string clientIp, DateTimeOffset now) =>
+            inner.CreatePaymentUrl(payment, clientIp, now);
+        public VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query) =>
+            inner.ValidateCallback(query);
+        public Task<VnPayRefundResult> RefundAsync(
+            Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+            Task.FromResult(RefundResult);
+    }
+
+    private sealed class ThrowingVnPay : IVnPayService
+    {
+        public bool IsConfigured => true;
+        public string CreatePaymentUrl(Payment payment, string clientIp, DateTimeOffset now) =>
+            throw new InvalidOperationException("gateway url unavailable");
+        public VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query) =>
+            throw new NotSupportedException();
+        public Task<VnPayRefundResult> RefundAsync(
+            Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
+
+    private static BillingService BillingWith(
+        TestFixture fx, IVnPayService vnPay, FakeTimeProvider clock, BillingOptions? options = null) =>
+        new(fx.Db, vnPay, Options.Create(options ?? new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            clock, NullLogger<BillingService>.Instance);
+
+    private async Task<JobPosting> SeedJobAsync(Harness h)
+    {
+        var job = new JobPosting
+        {
+            CompanyProfileId = h.Company.Id,
+            Title = "Backend",
+            Description = "Build",
+            Status = JobStatus.Published
+        };
+        h.Fixture.Db.JobPostings.Add(job);
+        await h.Fixture.Db.SaveChangesAsync();
+        return job;
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_JobDeletedAfterCheckout_RefundsInsteadOfSilentPaid()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var result = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(result.Granted);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Refunded, payment.Status);
+        Assert.Equal("14700001", payment.VnpRefundTransactionNo);
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_JobDeletedAndRefundRefused_FlagsRefundRequired()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            RefundResult = new VnPayRefundResult(true, "94", "duplicate", null, null)
+        };
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var result = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(result.Granted);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Paid, payment.Status);
+        Assert.Equal("Refund required: job deleted", payment.Note);
+    }
+
+    [Fact]
+    public async Task CreateCheckout_WhenUrlBuildingThrows_NoPaymentRowPersists()
+    {
+        await using var h = await CreateHarnessAsync();
+        var billing = BillingWith(h.Fixture, new ThrowingVnPay(), h.Clock);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1"));
+
+        Assert.Empty(await h.Fixture.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task CreateCheckout_SecondCallReusesInWindowPending()
+    {
+        await using var h = await CreateHarnessAsync();
+
+        var first = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        var second = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        Assert.Equal(first.Data!.TxnRef, second.Data!.TxnRef);
+        Assert.Single(await h.Fixture.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task FractionalFeaturedPrice_FailsCheckoutWithoutPaymentRow()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var billing = BillingWith(h.Fixture, h.VnPay, h.Clock,
+            new BillingOptions { FeaturedPrice = 100.50m, FeaturedDays = 7 });
+
+        var result = await billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+
+        Assert.False(result.Success);
+        Assert.Equal(hotjob.Services.Common.ServiceErrorType.Validation, result.ErrorType);
+        Assert.Empty(await h.Fixture.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task PlanDurationEditedAfterCheckout_GrantsSnapshottedDuration()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        var plan = await h.Fixture.Db.Plans.SingleAsync(p => p.Code == Plan.StarterCode);
+        plan.DurationDays = 60;
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var result = await h.Billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
+
+        Assert.True(result.Granted);
+        var company = await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id);
+        Assert.Equal(Start.UtcDateTime.AddDays(30), company.PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task StaleSecondGrant_RetriesOnceAndStacksBothPayments()
+    {
+        await using var h = await CreateHarnessAsync();
+        var starter = await h.Fixture.Db.Plans.AsNoTracking().SingleAsync(p => p.Code == Plan.StarterCode);
+        foreach (var txnRef in new[] { "HJP800000001", "HJP800000002" })
+        {
+            h.Fixture.Db.Payments.Add(new Payment
+            {
+                PayerUserId = h.UserId,
+                CompanyProfileId = h.Company.Id,
+                PlanId = starter.Id,
+                Purpose = PaymentPurpose.EmployerPlan,
+                Amount = 500_000,
+                DurationDaysSnapshot = starter.DurationDays,
+                Status = PaymentStatus.Pending,
+                CreatedAt = Start.UtcDateTime,
+                VnpTxnRef = txnRef
+            });
+        }
+
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == h.Company.Id);
+
+        var first = await h.Billing.ProcessCallbackAsync(Callback("HJP800000001", 50_000_000));
+        Assert.True(first.Granted);
+
+        var secondBilling = new BillingService(
+            secondContext, h.VnPay,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var second = await secondBilling.ProcessCallbackAsync(Callback("HJP800000002", 50_000_000));
+
+        Assert.True(second.Granted);
+        var company = await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id);
+        Assert.Equal(Start.UtcDateTime.AddDays(60), company.PlanExpiresAt);
+        Assert.All(
+            await h.Fixture.Db.Payments.AsNoTracking().ToListAsync(),
+            payment => Assert.Equal(PaymentStatus.Paid, payment.Status));
+    }
+
+    [Fact]
+    public async Task PaymentExpiry_ExpiresOnlyStalePendingPayments()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Fixture.Db.Payments.AddRange(
+            new Payment
+            {
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Pending,
+                CreatedAt = Start.UtcDateTime.AddHours(-1), VnpTxnRef = "HJEXPIRE0001"
+            },
+            new Payment
+            {
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Pending,
+                CreatedAt = Start.UtcDateTime, VnpTxnRef = "HJEXPIRE0002"
+            },
+            new Payment
+            {
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Paid,
+                CreatedAt = Start.UtcDateTime.AddHours(-1), PaidAt = Start.UtcDateTime.AddHours(-1),
+                VnpTxnRef = "HJEXPIRE0003"
+            });
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var expired = await PaymentExpiryService.ExpireAsync(
+            h.Fixture.Db, Start.UtcDateTime.AddMinutes(-15));
+
+        Assert.Equal(1, expired);
+        Assert.Equal(PaymentStatus.Expired,
+            (await h.Fixture.Db.Payments.AsNoTracking().SingleAsync(p => p.VnpTxnRef == "HJEXPIRE0001")).Status);
+        Assert.Equal(PaymentStatus.Pending,
+            (await h.Fixture.Db.Payments.AsNoTracking().SingleAsync(p => p.VnpTxnRef == "HJEXPIRE0002")).Status);
+        Assert.Equal(PaymentStatus.Paid,
+            (await h.Fixture.Db.Payments.AsNoTracking().SingleAsync(p => p.VnpTxnRef == "HJEXPIRE0003")).Status);
+    }
+
+    [Fact]
+    public async Task DuplicateQueryParameter_IpnRejectsWithoutGranting()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        var callback = Callback(checkout.Data!.TxnRef, 50_000_000);
+        var query = string.Join("&", callback.Select(pair => $"{pair.Key}={pair.Value}"))
+            + "&vnp_Amount=1";
+        var httpContext = new DefaultHttpContext();
+        httpContext.Request.QueryString = new QueryString("?" + query);
+        var controller = new VnPayController(h.Billing)
+        {
+            ControllerContext = new ControllerContext { HttpContext = httpContext }
+        };
+
+        var result = await controller.Ipn(CancellationToken.None);
+
+        var ok = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal("97", (string?)ok.Value!.GetType().GetProperty("RspCode")!.GetValue(ok.Value));
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
     }
 }

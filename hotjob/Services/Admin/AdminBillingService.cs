@@ -227,24 +227,33 @@ public sealed class AdminBillingService(
 
         var plan = await dbContext.Plans.FirstOrDefaultAsync(
             row => row.Code == planCode && row.Audience == PlanAudience.Employer, cancellationToken);
-        if (plan is null || plan.Code == Plan.FreeCode)
+        if (plan is null || plan.Code == Plan.FreeCode || !plan.IsActive || plan.DurationDays <= 0)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, "Choose a paid employer plan to grant.");
+        if (company.Status != CompanyStatus.Approved || !company.IsActive)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "Only approved, active companies can receive a plan grant.");
 
         var trimmed = reason.Trim();
         Payment? payment = null;
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        try
         {
-            var now = clock.GetUtcNow().UtcDateTime;
-            EntitlementGrants.ApplyEmployerPlan(company, plan, now);
-            payment = AddManualPayment(adminId, PaymentPurpose.EmployerPlan, trimmed, now, companyId: company.Id, planId: plan.Id);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var now = clock.GetUtcNow().UtcDateTime;
+                EntitlementGrants.ApplyEmployerPlan(company, plan, plan.DurationDays, now);
+                payment = AddManualPayment(adminId, PaymentPurpose.EmployerPlan, trimmed, now, companyId: company.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
+                await dbContext.SaveChangesAsync(cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.BillingGrantPlan,
-                AuditTargetTypes.Company,
-                company.Id.ToString(CultureInfo.InvariantCulture),
-                $"Granted plan {plan.Code} to '{company.CompanyName}' until {Format(company.PlanExpiresAt)} (payment #{payment.Id}): {trimmed}");
-        }, cancellationToken);
+                await auditService.LogAsync(
+                    AuditActions.BillingGrantPlan,
+                    AuditTargetTypes.Company,
+                    company.Id.ToString(CultureInfo.InvariantCulture),
+                    $"Granted plan {plan.Code} to '{company.CompanyName}' until {Format(company.PlanExpiresAt)} (payment #{payment.Id}): {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company was just changed. Please try again.");
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, company.PlanExpiresAt));
     }
@@ -278,19 +287,26 @@ public sealed class AdminBillingService(
 
         var trimmed = reason.Trim();
         Payment? payment = null;
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        try
         {
-            var now = clock.GetUtcNow().UtcDateTime;
-            EntitlementGrants.ApplyFeatured(job, days, now);
-            payment = AddManualPayment(adminId, PaymentPurpose.EmployerFeatured, trimmed, now, companyId: job.CompanyProfileId, jobId: job.Id);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var now = clock.GetUtcNow().UtcDateTime;
+                EntitlementGrants.ApplyFeatured(job, days, now);
+                payment = AddManualPayment(adminId, PaymentPurpose.EmployerFeatured, trimmed, now, companyId: job.CompanyProfileId, jobId: job.Id, durationDaysSnapshot: days);
+                await dbContext.SaveChangesAsync(cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.BillingGrantFeatured,
-                AuditTargetTypes.Job,
-                job.Id.ToString(CultureInfo.InvariantCulture),
-                $"Featured '{job.Title}' at '{job.Company.CompanyName}' for {days} day(s), until {Format(job.FeaturedUntil)} (payment #{payment.Id}): {trimmed}");
-        }, cancellationToken);
+                await auditService.LogAsync(
+                    AuditActions.BillingGrantFeatured,
+                    AuditTargetTypes.Job,
+                    job.Id.ToString(CultureInfo.InvariantCulture),
+                    $"Featured '{job.Title}' at '{job.Company.CompanyName}' for {days} day(s), until {Format(job.FeaturedUntil)} (payment #{payment.Id}): {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job was just changed. Please try again.");
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, job.FeaturedUntil));
     }
@@ -346,24 +362,31 @@ public sealed class AdminBillingService(
 
         var plan = await dbContext.Plans.FirstOrDefaultAsync(
             row => row.Code == planCode && row.Audience == PlanAudience.Candidate, cancellationToken);
-        if (plan is null || plan.DurationDays <= 0)
+        if (plan is null || !plan.IsActive || plan.DurationDays <= 0)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, "Choose a candidate Premium plan to grant.");
 
         var trimmed = reason.Trim();
         Payment? payment = null;
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        try
         {
-            var now = clock.GetUtcNow().UtcDateTime;
-            EntitlementGrants.ApplyCandidatePremium(candidate, plan, now);
-            payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id);
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var now = clock.GetUtcNow().UtcDateTime;
+                EntitlementGrants.ApplyCandidatePremium(candidate, plan, plan.DurationDays, now);
+                payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
+                await dbContext.SaveChangesAsync(cancellationToken);
 
-            await auditService.LogAsync(
-                AuditActions.BillingGrantPremium,
-                AuditTargetTypes.User,
-                candidate.UserId,
-                $"Granted {plan.Code} until {Format(candidate.PremiumUntil)} (payment #{payment.Id}): {trimmed}");
-        }, cancellationToken);
+                await auditService.LogAsync(
+                    AuditActions.BillingGrantPremium,
+                    AuditTargetTypes.User,
+                    candidate.UserId,
+                    $"Granted {plan.Code} until {Format(candidate.PremiumUntil)} (payment #{payment.Id}): {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate was just changed. Please try again.");
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, candidate.PremiumUntil));
     }
@@ -389,6 +412,8 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Manual grants were never paid through VNPay, so there is nothing to refund.");
         if (payment.Status == PaymentStatus.Refunded)
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment was already refunded.");
+        if (payment.Status == PaymentStatus.Refunding)
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
         if (payment.Status != PaymentStatus.Paid)
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Only paid payments can be refunded.");
         if (string.IsNullOrWhiteSpace(payment.VnpTransactionNo))
@@ -397,6 +422,38 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Online payment is not configured, so VNPay cannot be asked for a refund.");
 
         var now = clock.GetUtcNow();
+
+        // Claim the payment before calling VNPay: the Status token makes only one caller win,
+        // and the persisted request id lets a retry be deduped by VNPay.
+        if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
+        {
+            payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
+        }
+
+        payment.Status = PaymentStatus.Refunding;
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            dbContext.ChangeTracker.Clear();
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+        }
+
+        async Task RevertClaimAsync()
+        {
+            payment.Status = PaymentStatus.Paid;
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Could not release the refund claim for {TxnRef}; it stays Refunding for reconciliation.", payment.VnpTxnRef);
+            }
+        }
+
         VnPayRefundResult gateway;
         try
         {
@@ -405,12 +462,14 @@ public sealed class AdminBillingService(
         catch (HttpRequestException ex) when (ex.StatusCode is { } status)
         {
             logger.LogError(ex, "VNPay answered the refund request for {TxnRef} with HTTP {Status}.", payment.VnpTxnRef, (int)status);
+            await RevertClaimAsync();
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
                 $"VNPay answered with an error (HTTP {(int)status}), so the refund was not confirmed. Check the VNPay merchant portal before trying again.");
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException
             || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
+            // Ambiguous: VNPay may have recorded the refund. Stay Refunding for reconciliation.
             logger.LogError(ex, "VNPay refund request for {TxnRef} failed before a usable answer arrived.", payment.VnpTxnRef);
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
                 "VNPay could not be reached. Check the VNPay merchant portal before trying again: the refund may still have been recorded there.");
@@ -421,6 +480,7 @@ public sealed class AdminBillingService(
             logger.LogWarning(
                 "VNPay refused the refund of {TxnRef}: {ResponseCode} {Message} (signature valid: {Valid}).",
                 payment.VnpTxnRef, gateway.ResponseCode, gateway.Message, gateway.IsValidSignature);
+            await RevertClaimAsync();
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, RefundFailureMessage(gateway));
         }
 
@@ -475,7 +535,8 @@ public sealed class AdminBillingService(
                     return ("company no longer exists", null);
                 if (company.PlanId != plan.Id)
                     return ($"company has since changed plan, nothing to take back from {plan.Code}", company.PlanExpiresAt);
-                EntitlementGrants.RevokeEmployerPlan(company, plan, now);
+                var durationDays = payment.DurationDaysSnapshot ?? plan.DurationDays;
+                EntitlementGrants.RevokeEmployerPlan(company, plan, durationDays, now);
                 return ($"plan {plan.Code} now until {Format(company.PlanExpiresAt)}", company.PlanExpiresAt);
             }
             case PaymentPurpose.EmployerFeatured when payment.JobPostingId is { } jobId:
@@ -483,7 +544,8 @@ public sealed class AdminBillingService(
                 var job = await dbContext.JobPostings.FirstOrDefaultAsync(row => row.Id == jobId, cancellationToken);
                 if (job is null)
                     return ("job no longer exists", null);
-                EntitlementGrants.RevokeFeatured(job, billingOptions.Value.FeaturedDays, now);
+                var durationDays = payment.DurationDaysSnapshot ?? billingOptions.Value.FeaturedDays;
+                EntitlementGrants.RevokeFeatured(job, durationDays, now);
                 return ($"job #{job.Id} featured until {Format(job.FeaturedUntil)}", job.FeaturedUntil);
             }
             case PaymentPurpose.CandidatePremium when payment.Plan is { } plan && payment.CandidateId is { } candidateId:
@@ -491,7 +553,8 @@ public sealed class AdminBillingService(
                 var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.Id == candidateId, cancellationToken);
                 if (candidate is null)
                     return ("candidate no longer exists", null);
-                EntitlementGrants.RevokeCandidatePremium(candidate, plan, now);
+                var durationDays = payment.DurationDaysSnapshot ?? plan.DurationDays;
+                EntitlementGrants.RevokeCandidatePremium(candidate, plan, durationDays, now);
                 return ($"Premium now until {Format(candidate.PremiumUntil)}", candidate.PremiumUntil);
             }
             default:
@@ -531,7 +594,8 @@ public sealed class AdminBillingService(
         int? companyId = null,
         int? candidateId = null,
         int? planId = null,
-        int? jobId = null)
+        int? jobId = null,
+        int? durationDaysSnapshot = null)
     {
         var payment = new Payment
         {
@@ -542,6 +606,7 @@ public sealed class AdminBillingService(
             JobPostingId = jobId,
             Purpose = purpose,
             Amount = 0,
+            DurationDaysSnapshot = durationDaysSnapshot,
             Status = PaymentStatus.Paid,
             CreatedAt = now,
             PaidAt = now,
@@ -565,7 +630,7 @@ public sealed class AdminBillingService(
             plan.DurationDays,
             plan.IsActive,
             plan.SortOrder,
-            dbContext.Payments.Count(payment => payment.PlanId == plan.Id && payment.Status == PaymentStatus.Paid)));
+            dbContext.Payments.Count(payment => payment.PlanId == plan.Id && payment.Status == PaymentStatus.Paid && payment.Amount > 0)));
 
     private static string? ValidateReason(string? reason)
     {

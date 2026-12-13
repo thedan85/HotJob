@@ -11,7 +11,9 @@ public sealed record VnPayCallbackResult(
     string? TransactionNo,
     string? BankCode,
     string? PayDate,
-    long AmountInCents);
+    long AmountInCents,
+    string? CurrCode = null,
+    string? TmnCode = null);
 
 /// <summary>
 /// VNPay's answer to a refund request. <see cref="IsSuccess"/> requires response code 00 and a valid
@@ -32,6 +34,9 @@ public interface IVnPayService
 {
     /// <summary>Whether a merchant code and hash secret are configured.</summary>
     bool IsConfigured { get; }
+
+    /// <summary>Configured merchant code, used to reject callbacks for another merchant.</summary>
+    string? TmnCode => null;
 
     /// <summary>Builds the signed sandbox/production payment URL for a pending payment.</summary>
     string CreatePaymentUrl(Payment payment, string clientIp, DateTimeOffset now);
