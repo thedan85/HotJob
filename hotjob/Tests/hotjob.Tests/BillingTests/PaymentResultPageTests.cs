@@ -15,14 +15,25 @@ namespace hotjob.Tests.BillingTests;
 /// <summary>Payment result page must reflect the stored payment, never the unverified query.</summary>
 public sealed class PaymentResultPageTests
 {
+    private static async Task<(int CompanyId, int PlanId)> SeedShapeAsync(TestFixture fx)
+    {
+        var company = new CompanyProfile { CompanyName = $"Co {Guid.NewGuid():N}", Status = CompanyStatus.Approved };
+        var plan = new Plan { Code = Plan.StarterCode, Name = "Starter", Price = 500_000m, DurationDays = 30 };
+        fx.Db.CompanyProfiles.Add(company);
+        fx.Db.Plans.Add(plan);
+        await fx.Db.SaveChangesAsync();
+        return (company.Id, plan.Id);
+    }
+
     [Fact]
     public async Task PendingPayment_SpoofedSuccessQuery_RendersFailureWithStoredAmount()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("payer@example.com", "Str0ng!Pass1", AppRoles.Employer);
+        var (companyId, planId) = await SeedShapeAsync(fx);
         fx.Db.Payments.Add(new Payment
         {
-            PayerUserId = user.Id,
+            PayerUserId = user.Id, CompanyProfileId = companyId, PlanId = planId,
             Purpose = PaymentPurpose.EmployerPlan,
             Amount = 500_000,
             Status = PaymentStatus.Pending,
@@ -48,9 +59,10 @@ public sealed class PaymentResultPageTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("paid@example.com", "Str0ng!Pass1", AppRoles.Employer);
+        var (companyId, planId) = await SeedShapeAsync(fx);
         fx.Db.Payments.Add(new Payment
         {
-            PayerUserId = user.Id,
+            PayerUserId = user.Id, CompanyProfileId = companyId, PlanId = planId,
             Purpose = PaymentPurpose.EmployerPlan,
             Amount = 500_000,
             Status = PaymentStatus.Paid,

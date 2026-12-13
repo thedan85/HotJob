@@ -106,6 +106,44 @@ public sealed class EmailTests
     }
 
     [Fact]
+    public void EnvironmentFile_ExistingConfigurationWinsOverFile()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "opencode", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        try
+        {
+            File.WriteAllText(Path.Combine(path, ".env.local"),
+                "Email__Host=file-host\nEmail__Username=file-user\n");
+            var config = new ConfigurationManager();
+            config.AddInMemoryCollection(new Dictionary<string, string?> { ["Email:Host"] = "existing-host" });
+            DevelopmentEnvironmentFile.Load(config, new TestEnvironment("Development") { ContentRootPath = path }, path);
+            Assert.Equal("existing-host", config["Email:Host"]);
+            Assert.Equal("file-user", config["Email:Username"]);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public void EnvironmentFile_StripsOnlyOneMatchedSurroundingQuotePair()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "opencode", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        try
+        {
+            File.WriteAllText(Path.Combine(path, ".env.local"),
+                "Test__Matched=\"value\"\nTest__Single='value'\nTest__DoubleQuoted=\"\"inner\"\"\nTest__Unmatched=\"value'\nTest__TrailingQuote=secret\"\n");
+            var config = new ConfigurationManager();
+            DevelopmentEnvironmentFile.Load(config, new TestEnvironment("Development") { ContentRootPath = path }, path);
+            Assert.Equal("value", config["Test:Matched"]);
+            Assert.Equal("value", config["Test:Single"]);
+            Assert.Equal("\"inner\"", config["Test:DoubleQuoted"]);
+            Assert.Equal("\"value'", config["Test:Unmatched"]);
+            Assert.Equal("secret\"", config["Test:TrailingQuote"]);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
     public void EnvironmentFile_MissingFileIsSafe()
     {
         var config = new ConfigurationManager();

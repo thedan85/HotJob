@@ -113,6 +113,47 @@ public sealed class EmployerJobCrudTests
     }
 
     [Fact]
+    public async Task CreateAndUpdate_UseInjectedClock_ForSubmissionStampAndExpiryValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var fakeStart = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(fakeStart);
+        var svc = CreateService(fx, clock);
+        // Expiry is in the future for the fake clock but in the past for the real
+        // clock, so success proves validation read the injected clock.
+        var request = NewRequest(skillId, categoryId, JobStatus.Published);
+        request.ExpiryDate = new DateTime(2026, 6, 1);
+
+        var created = await svc.CreateAsync(userId, request);
+
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        Assert.Equal(JobStatus.PendingApproval, created.Data!.Status);
+        var stored = await fx.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == created.Data.Id);
+        Assert.Equal(fakeStart.UtcDateTime, stored.SubmittedForApprovalAt);
+
+        clock.Advance(TimeSpan.FromDays(1));
+        var update = new UpdateJobRequest
+        {
+            Title = request.Title,
+            Description = request.Description,
+            SalaryMin = request.SalaryMin,
+            SalaryMax = request.SalaryMax,
+            ExperienceRequired = request.ExperienceRequired,
+            JobType = request.JobType,
+            ExpiryDate = request.ExpiryDate,
+            Status = JobStatus.Published,
+            Skills = request.Skills,
+            CategoryIds = request.CategoryIds
+        };
+        var updated = await svc.UpdateAsync(userId, created.Data.Id, update);
+
+        Assert.True(updated.Success, string.Join("; ", updated.Errors));
+        stored = await fx.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == created.Data.Id);
+        Assert.Equal(fakeStart.AddDays(1).UtcDateTime, stored.SubmittedForApprovalAt);
+    }
+
+    [Fact]
     public async Task Delete_Draft_RemovesRow()
     {
         await using var fx = await TestFixture.CreateAsync();

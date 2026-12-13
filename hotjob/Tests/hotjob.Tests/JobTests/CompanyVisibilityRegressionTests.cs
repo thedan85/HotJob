@@ -31,13 +31,13 @@ namespace hotjob.Tests.JobTests;
 /// </summary>
 public sealed class CompanyVisibilityRegressionTests
 {
-    private static JobService CreateJobService(TestFixture fx) => new(
+    private static JobService CreateJobService(TestFixture fx, TimeProvider? clock = null) => new(
         fx.Db,
-        new JobPostingRepository(fx.Db),
+        new JobPostingRepository(fx.Db, clock),
         new EntitlementService(fx.Db, TimeProvider.System),
         new StubJobAlertService(),
         NullLogger<JobService>.Instance,
-        TimeProvider.System);
+        clock ?? TimeProvider.System);
 
     private static CompanyProfile AddCompany(TestFixture fx, CompanyStatus status) =>
         new() { CompanyName = $"Visibility Co {Guid.NewGuid():N}", Status = status };
@@ -281,6 +281,27 @@ public sealed class CompanyVisibilityRegressionTests
         Assert.Equal(1, savedAfter.Data.TotalCount);
         Assert.Equal(jobCount, await fx.Db.JobPostings.CountAsync());
         Assert.Equal(bookmarkCount, await fx.Db.SavedJobs.CountAsync());
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResume_UsesInjectedClock_ForVisibility()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(
+            fx, $"match-clock-{Guid.NewGuid():N}@example.com", ("C#", 3));
+        var skill = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(skill.Id, 10)], title: "Timed match");
+        job.ExpiryDate = new DateTime(2026, 6, 1);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var service = CreateJobService(fx, clock);
+
+        var result = await service.GetJobsMatchingResumeAsync(candidate.UserId, resume.Id, null, null, 1, 1, 20);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(job.Id, Assert.Single(result.Data!.Items).Id);
     }
 
     [Theory]

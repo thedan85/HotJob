@@ -100,6 +100,13 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<JobPosting>().HasOne(x => x.ModeratedBy).WithMany().HasForeignKey(x => x.ModeratedByAdminId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMin).HasPrecision(18, 2);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMax).HasPrecision(18, 2);
+        // SQLite stores decimals as TEXT, so compare CASTed values there; MySQL compares decimals natively.
+        // Migrated databases get no enforcement until the consolidated migration lands; validate legacy
+        // rows first (salary range, rating 1-5, payment shape) or the migration will fail.
+        var salaryRangeSql = Database.ProviderName is { } salaryProvider && salaryProvider.Contains("MySql")
+            ? "SalaryMin IS NULL OR SalaryMax IS NULL OR SalaryMin <= SalaryMax"
+            : "SalaryMin IS NULL OR SalaryMax IS NULL OR CAST(SalaryMin AS REAL) <= CAST(SalaryMax AS REAL)";
+        modelBuilder.Entity<JobPosting>().HasCheckConstraint("CK_JobPostings_SalaryRange", salaryRangeSql);
 
         modelBuilder.Entity<JobCategoryMapping>().HasKey(x => new { x.JobPostingId, x.JobCategoryId });
         modelBuilder.Entity<JobCategoryMapping>().HasOne(x => x.JobPosting).WithMany(x => x.CategoryMappings).HasForeignKey(x => x.JobPostingId).OnDelete(DeleteBehavior.Cascade);
@@ -126,6 +133,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Review>().HasOne(x => x.Candidate).WithMany(x => x.Reviews).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Review>().HasOne(x => x.DeletedBy).WithMany().HasForeignKey(x => x.DeletedByAdminId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<Review>().HasIndex(x => new { x.CompanyProfileId, x.CandidateId }).IsUnique();
+        modelBuilder.Entity<Review>().HasCheckConstraint("CK_Reviews_RatingScore", "RatingScore >= 1 AND RatingScore <= 5");
 
         modelBuilder.Entity<ReviewReport>().HasOne(x => x.Review).WithMany(x => x.Reports).HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<ReviewReport>().HasOne(x => x.Reporter).WithMany().HasForeignKey(x => x.ReporterUserId).OnDelete(DeleteBehavior.Cascade);
@@ -209,6 +217,12 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Payment>(payment =>
         {
             payment.Property(x => x.Amount).HasPrecision(18, 0);
+            // Purpose values: 0=EmployerPlan, 1=EmployerFeatured, 2=CandidatePremium. JobPostingId stays
+            // unrestricted for EmployerFeatured because deleting the job sets it null (SetNull FK below).
+            payment.HasCheckConstraint("CK_Payments_PurposeShape",
+                "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) " +
+                "OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) " +
+                "OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)");
             payment.HasIndex(x => x.VnpTxnRef).IsUnique();
             payment.HasIndex(x => new { x.Status, x.PaidAt });
             payment.HasIndex(x => x.CompanyProfileId);

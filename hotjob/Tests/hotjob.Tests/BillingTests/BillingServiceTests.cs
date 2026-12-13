@@ -601,22 +601,23 @@ public sealed class BillingServiceTests
     public async Task PaymentExpiry_ExpiresOnlyStalePendingPayments()
     {
         await using var h = await CreateHarnessAsync();
+        var starterId = await h.Fixture.Db.Plans.Where(p => p.Code == Plan.StarterCode).Select(p => p.Id).SingleAsync();
         h.Fixture.Db.Payments.AddRange(
             new Payment
             {
-                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id, PlanId = starterId,
                 Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Pending,
                 CreatedAt = Start.UtcDateTime.AddHours(-1), VnpTxnRef = "HJEXPIRE0001"
             },
             new Payment
             {
-                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id, PlanId = starterId,
                 Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Pending,
                 CreatedAt = Start.UtcDateTime, VnpTxnRef = "HJEXPIRE0002"
             },
             new Payment
             {
-                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+                PayerUserId = h.UserId, CompanyProfileId = h.Company.Id, PlanId = starterId,
                 Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, Status = PaymentStatus.Paid,
                 CreatedAt = Start.UtcDateTime.AddHours(-1), PaidAt = Start.UtcDateTime.AddHours(-1),
                 VnpTxnRef = "HJEXPIRE0003"

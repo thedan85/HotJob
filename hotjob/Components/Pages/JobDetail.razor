@@ -357,19 +357,26 @@ else
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true)
             {
-                await CircuitDbGate.RunAsync(async () =>
+                await InvokeAsync(async () =>
                 {
-                    await LoadApplyContextAsync();
-                    await LoadMatchAsync();
-                    await LoadSavedAsync();
+                    await CircuitDbGate.RunAsync(async () =>
+                    {
+                        await LoadApplyContextAsync();
+                        await LoadMatchAsync();
+                        await LoadSavedAsync();
+                    });
+                    StateHasChanged();
                 });
-                StateHasChanged();
-            });
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // A faulted auth-state task or load must not tear down the circuit.
         }
     }
 
