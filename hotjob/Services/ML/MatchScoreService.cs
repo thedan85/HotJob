@@ -1,5 +1,6 @@
 using System.Data;
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.ML;
@@ -16,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.ML;
 using Microsoft.ML.Trainers.FastTree;
+using MySqlConnector;
 
 namespace hotjob.Services.ML;
 
@@ -290,11 +292,11 @@ public sealed class MatchScoreService(
         await TrainAsyncCore(trainedByUserId, forcePromote: false, cancellationToken);
 
     /// <summary>
-    /// Force-promote overload used after erasure: a clean retrain replaces the
-    /// serving model regardless of the accuracy bar, and a retrain that cannot
-    /// run retires the previous model instead of leaving it serving.
+    /// Force-promote overload used only after erasure (same assembly): a clean
+    /// retrain replaces the serving model regardless of the accuracy bar, and
+    /// any failure to retrain retires the previous model instead of leaving it serving.
     /// </summary>
-    public async Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
+    internal async Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
         string? trainedByUserId,
         bool forcePromote,
         CancellationToken cancellationToken = default) =>
@@ -321,43 +323,40 @@ public sealed class MatchScoreService(
             .FirstOrDefaultAsync(cancellationToken);
         if (admin is null)
         {
+            if (forcePromote)
+            {
+                // Erasure must not leave the old model serving even when the caller
+                // no longer validates as an active administrator.
+                await TryRetireAfterForceFailureAsync(
+                    trainedByUserId, trainedByUserId,
+                    "Erasure retrain caller is not an active administrator; previous model retired.",
+                    cancellationToken);
+            }
+
             return ServiceResult<MatchTrainingResultDto>.Fail(
                 ServiceErrorType.Unauthorized, "Only administrators can train the match model.");
         }
 
-        // One retrain at a time in this process (static lock across circuits) and
-        // across processes (serializable DB transaction, plus a MySQL GET_LOCK).
-        // The DB lock is held from the active-log read until the commit, so two
-        // processes cannot both promote or leave two active logs.
         await TrainLock.WaitAsync(cancellationToken);
-        IDbContextTransaction? lockTransaction = null;
-        var mySqlLockHeld = false;
+        TrainingLockHandle? trainingLock = null;
+        IDbContextTransaction? activationTransaction = null;
         try
         {
-            // Retire legacy/orphaned state in its own committed save, before the
-            // lock transaction starts, so early returns cannot roll it back.
-            await ReconcileModelFileAsync(cancellationToken);
-
-            lockTransaction = await BeginTrainingTransactionAsync(cancellationToken);
-            if (lockTransaction is null)
+            // Cross-process lock FIRST, before reconcile/load/fit: another process
+            // cannot quarantine this run's just-saved file mid-promotion. On MySQL
+            // the lock is a dedicated GET_LOCK connection and the serializable
+            // transaction below is begun only around the activation writes, so no
+            // DB transaction is held across the CPU fit. On other providers the
+            // handle carries a serializable transaction held for the whole core.
+            trainingLock = await AcquireTrainingLockAsync(cancellationToken);
+            if (trainingLock is null)
             {
                 return ServiceResult<MatchTrainingResultDto>.Fail(
                     ServiceErrorType.Conflict,
                     "Another match-model training run is already in progress. Please try again shortly.");
             }
 
-            if (IsMySqlProvider)
-            {
-                var acquired = await TryAcquireMySqlTrainingLockAsync(cancellationToken);
-                if (!acquired)
-                {
-                    return ServiceResult<MatchTrainingResultDto>.Fail(
-                        ServiceErrorType.Conflict,
-                        "Another match-model training run is already in progress. Please try again shortly.");
-                }
-
-                mySqlLockHeld = true;
-            }
+            await ReconcileModelFileAsync(cancellationToken);
 
             var rows = await LoadTrainingRowsAsync(cancellationToken);
             var positives = rows.Count(row => row.Label);
@@ -368,10 +367,13 @@ public sealed class MatchScoreService(
             {
                 if (forcePromote)
                 {
-                    await RetireActiveModelAsync(cancellationToken);
+                    await RetireActiveModelAsync(
+                        admin.Id, admin.Email ?? admin.Id,
+                        "Erasure retrain has too little remaining data; previous model retired.",
+                        trainingLock, activationTransaction, cancellationToken);
                 }
 
-                await lockTransaction.CommitAsync(cancellationToken);
+                await CommitTrainingLockAsync(trainingLock, cancellationToken);
 
                 // ponytail: an insufficient-data attempt is a result, not a training run — no
                 // model or accuracy exists, so a ModelTrainingLog row would only mislead a later
@@ -396,10 +398,13 @@ public sealed class MatchScoreService(
             {
                 if (forcePromote)
                 {
-                    await RetireActiveModelAsync(cancellationToken);
+                    await RetireActiveModelAsync(
+                        admin.Id, admin.Email ?? admin.Id,
+                        "Erasure retrain cannot split remaining data by candidate; previous model retired.",
+                        trainingLock, activationTransaction, cancellationToken);
                 }
 
-                await lockTransaction.CommitAsync(cancellationToken);
+                await CommitTrainingLockAsync(trainingLock, cancellationToken);
 
                 // ponytail: grouped candidates can leave one side single-class; fitting
                 // FastTree on that would throw instead of reporting unusable data.
@@ -436,6 +441,25 @@ public sealed class MatchScoreService(
             var metrics = mlContext.BinaryClassification.Evaluate(predictions, labelColumnName: "Label");
             var accuracy = Math.Clamp(metrics.Accuracy, 0, 1);
 
+            // Activation transaction begins only now (MySQL path): the active-log
+            // read and activation writes below are its whole lifetime.
+            activationTransaction = trainingLock.Transaction
+                ?? await BeginTrainingTransactionAsync(cancellationToken);
+            if (activationTransaction is null)
+            {
+                if (forcePromote)
+                {
+                    await RetireActiveModelAsync(
+                        admin.Id, admin.Email ?? admin.Id,
+                        "Erasure retrain could not start its activation transaction; previous model retired.",
+                        trainingLock, activationTransaction, cancellationToken);
+                }
+
+                return ServiceResult<MatchTrainingResultDto>.Fail(
+                    ServiceErrorType.Conflict,
+                    "Another match-model training run is already in progress. Please try again shortly.");
+            }
+
             var active = await dbContext.ModelTrainingLogs
                 .AsNoTracking()
                 .Where(log => log.IsActive)
@@ -457,12 +481,14 @@ public sealed class MatchScoreService(
             var promote = forcePromote || (testEnough && cleanWin);
 
             var now = timeProvider.GetUtcNow().UtcDateTime;
+            string? modelFileHash = null;
             if (promote)
             {
                 // File first (temp + atomic replace inside the store), still under
-                // the DB lock; the log commits in the same lock transaction. A crash
-                // between the two is reconciled at startup/next train (orphan file).
+                // the cross-process lock; the log commits in the activation
+                // transaction. A crash between the two is reconciled next run.
                 modelStore.Save(model, trainData.Schema);
+                modelFileHash = ComputeModelFileHash(modelStore.ModelFilePath);
                 // TrainedAt must not precede the file it describes, or reconciliation
                 // would read the pair as an orphan mismatch.
                 var fileTime = File.GetLastWriteTimeUtc(modelStore.ModelFilePath);
@@ -494,7 +520,8 @@ public sealed class MatchScoreService(
                 TrainedAt = now,
                 IsActive = promote,
                 IsSynthetic = false,
-                IsTrusted = true
+                IsTrusted = true,
+                ModelFileHash = modelFileHash
             };
             dbContext.ModelTrainingLogs.Add(trainingLog);
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -512,7 +539,8 @@ public sealed class MatchScoreService(
                 Detail = $"Trained on {rows.Count} applications; accuracy {accuracy:P1}; promoted {promote}."
             });
             await dbContext.SaveChangesAsync(cancellationToken);
-            await lockTransaction.CommitAsync(cancellationToken);
+            await activationTransaction.CommitAsync(cancellationToken);
+            trainingLock.MarkCommitted(activationTransaction);
 
             var message = promote
                 ? cleanWin
@@ -536,23 +564,38 @@ public sealed class MatchScoreService(
                 ModelPath: promote ? modelStore.ModelFilePath : null,
                 Message: message));
         }
-        finally
+        catch (Exception exception) when (forcePromote && exception is not OperationCanceledException)
         {
-            if (mySqlLockHeld)
+            // Any force-retrain failure (load, fit, activation) must not leave the
+            // erased-trained model serving: retire it under the locks still held.
+            logger.LogWarning(exception, "Force retrain failed; retiring the previously active match model.");
+            try
             {
-                try
-                {
-                    await ReleaseMySqlTrainingLockAsync();
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    logger.LogWarning(exception, "Could not release the match-model training lock.");
-                }
+                await RetireActiveModelAsync(
+                    admin.Id, admin.Email ?? admin.Id,
+                    "Erasure retrain failed; previous model retired.",
+                    trainingLock, activationTransaction, cancellationToken);
+            }
+            catch (Exception retireException) when (retireException is not OperationCanceledException)
+            {
+                logger.LogCritical(retireException, "Could not retire the match model after a failed erasure retrain.");
             }
 
-            if (lockTransaction is not null)
+            return ServiceResult<MatchTrainingResultDto>.Fail(
+                ServiceErrorType.Conflict,
+                "Match model retrain failed; the previous model was retired.");
+        }
+        finally
+        {
+            if (activationTransaction is not null
+                && !ReferenceEquals(activationTransaction, trainingLock?.Transaction))
             {
-                await lockTransaction.DisposeAsync();
+                await activationTransaction.DisposeAsync();
+            }
+
+            if (trainingLock is not null)
+            {
+                await trainingLock.DisposeAsync();
             }
 
             TrainLock.Release();
@@ -575,8 +618,7 @@ public sealed class MatchScoreService(
         var isOrphan = (activeLogs.Count == 0 && fileExists)
             || activeLogs.Count > 1
             || activeLogs.Any(log => !log.IsTrusted)
-            || (activeLogs.Count == 1 && fileExists
-                && File.GetLastWriteTimeUtc(modelStore.ModelFilePath) > activeLogs[0].TrainedAt.AddSeconds(30));
+            || (activeLogs.Count == 1 && fileExists && IsModelFileMismatch(activeLogs[0]));
         if (!isOrphan)
         {
             return;
@@ -599,27 +641,165 @@ public sealed class MatchScoreService(
             activeLogs.Count);
     }
 
-    private async Task RetireActiveModelAsync(CancellationToken cancellationToken)
+    // Deactivates the active log(s), writes an explicit-identity retire audit row
+    // in the same transaction that commits the deactivation, then quarantines the
+    // serving file. Commits the transaction it used (its own, the held training
+    // transaction, or the activation transaction).
+    private async Task RetireActiveModelAsync(
+        string actingAdminId,
+        string actingAdminEmail,
+        string reason,
+        TrainingLockHandle? trainingLock,
+        IDbContextTransaction? activationTransaction,
+        CancellationToken cancellationToken)
     {
-        var activeLogs = await dbContext.ModelTrainingLogs
-            .Where(log => log.IsActive)
-            .ToListAsync(cancellationToken);
-        foreach (var log in activeLogs)
+        var ownTransaction = false;
+        var transaction = trainingLock?.Transaction ?? activationTransaction;
+        if (transaction is null)
         {
-            log.IsActive = false;
+            transaction = await BeginTrainingTransactionAsync(cancellationToken);
+            ownTransaction = transaction is not null;
         }
 
-        await dbContext.SaveChangesAsync(cancellationToken);
-        foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+        try
         {
-            tracked.State = EntityState.Detached;
-        }
+            var activeLogs = await dbContext.ModelTrainingLogs
+                .Where(log => log.IsActive)
+                .ToListAsync(cancellationToken);
+            foreach (var log in activeLogs)
+            {
+                log.IsActive = false;
+            }
 
-        modelStore.RetireServingModel();
+            await dbContext.SaveChangesAsync(cancellationToken);
+            foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+            {
+                tracked.State = EntityState.Detached;
+            }
+
+            dbContext.AdminAuditLogs.Add(new AdminAuditLog
+            {
+                AdminUserId = actingAdminId,
+                AdminEmail = actingAdminEmail,
+                Action = AuditActions.ModelRetire,
+                TargetType = AuditTargetTypes.MatchModel,
+                TargetId = "active",
+                Detail = reason
+            });
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+                trainingLock?.MarkCommitted(transaction);
+            }
+
+            modelStore.RetireServingModel();
+            logger.LogWarning(
+                "Retired active match model ({ActiveCount} log(s)): {Reason}",
+                activeLogs.Count, reason);
+        }
+        finally
+        {
+            if (ownTransaction && transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
+    }
+
+    // Retire path for a force retrain whose caller did not validate as an active
+    // admin: takes the same locks, then retires. Best-effort by design (the caller
+    // still gets the unauthorized failure); every outcome is logged.
+    private async Task TryRetireAfterForceFailureAsync(
+        string actingId,
+        string actingEmail,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        await TrainLock.WaitAsync(cancellationToken);
+        TrainingLockHandle? trainingLock = null;
+        try
+        {
+            trainingLock = await AcquireTrainingLockAsync(cancellationToken);
+            if (trainingLock is null)
+            {
+                logger.LogWarning(
+                    "Could not retire the match model after a failed erasure retrain: training lock is held by another run.");
+                return;
+            }
+
+            await RetireActiveModelAsync(actingId, actingEmail, reason, trainingLock, null, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogCritical(exception, "Could not retire the match model after a failed erasure retrain.");
+        }
+        finally
+        {
+            if (trainingLock is not null)
+            {
+                await trainingLock.DisposeAsync();
+            }
+
+            TrainLock.Release();
+        }
     }
 
     private bool IsMySqlProvider =>
         dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase) == true;
+
+    // Cross-process training lock. MySQL: a dedicated connection holding GET_LOCK
+    // (server-global, session-scoped), released on dispose. Other providers: a
+    // serializable EF transaction held by the returned handle.
+    private async Task<TrainingLockHandle?> AcquireTrainingLockAsync(CancellationToken cancellationToken)
+    {
+        if (IsMySqlProvider)
+        {
+            var connectionString = dbContext.Database.GetConnectionString();
+            if (!string.IsNullOrEmpty(connectionString))
+            {
+                var connection = new MySqlConnection(connectionString);
+                try
+                {
+                    await connection.OpenAsync(cancellationToken);
+                    await using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT GET_LOCK(@lockName, 60)";
+                    var parameter = command.CreateParameter();
+                    parameter.ParameterName = "@lockName";
+                    parameter.Value = TrainingLockName;
+                    command.Parameters.Add(parameter);
+                    var result = await command.ExecuteScalarAsync(cancellationToken);
+                    if (result is not null && Convert.ToInt64(result) == 1)
+                    {
+                        return new TrainingLockHandle(null, connection);
+                    }
+
+                    await connection.DisposeAsync();
+                    return null;
+                }
+                catch
+                {
+                    await connection.DisposeAsync();
+                    throw;
+                }
+            }
+        }
+
+        var transaction = await BeginTrainingTransactionAsync(cancellationToken);
+        return transaction is null ? null : new TrainingLockHandle(transaction, null);
+    }
+
+    private static async Task CommitTrainingLockAsync(
+        TrainingLockHandle trainingLock,
+        CancellationToken cancellationToken)
+    {
+        if (trainingLock.Transaction is { } transaction && !trainingLock.Committed)
+        {
+            await transaction.CommitAsync(cancellationToken);
+            trainingLock.MarkCommitted(transaction);
+        }
+    }
 
     private async Task<IDbContextTransaction?> BeginTrainingTransactionAsync(CancellationToken cancellationToken)
     {
@@ -655,39 +835,68 @@ public sealed class MatchScoreService(
             || text.Contains("deadlock", StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<bool> TryAcquireMySqlTrainingLockAsync(CancellationToken cancellationToken)
+    private bool IsModelFileMismatch(ModelTrainingLog activeLog)
     {
-        var connection = dbContext.Database.GetDbConnection();
-        if (connection.State != ConnectionState.Open)
+        var path = modelStore.ModelFilePath;
+        if (!string.IsNullOrEmpty(activeLog.ModelFileHash))
         {
-            await connection.OpenAsync(cancellationToken);
+            // Content match: a copied file with fresh timestamps still belongs to
+            // this log; only changed bytes are an orphan.
+            return !string.Equals(
+                ComputeModelFileHash(path), activeLog.ModelFileHash, StringComparison.OrdinalIgnoreCase);
         }
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT GET_LOCK(@lockName, 60)";
-        var parameter = command.CreateParameter();
-        parameter.ParameterName = "@lockName";
-        parameter.Value = TrainingLockName;
-        command.Parameters.Add(parameter);
-        var result = await command.ExecuteScalarAsync(cancellationToken);
-        return result is not null && Convert.ToInt64(result) == 1;
+        // Logs written before hashes existed: TrainedAt is set from the file time
+        // at promotion, so only a small grace is needed for clock granularity.
+        return File.GetLastWriteTimeUtc(path) > activeLog.TrainedAt.AddSeconds(2);
     }
 
-    private async Task ReleaseMySqlTrainingLockAsync()
+    private static string ComputeModelFileHash(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    private sealed class TrainingLockHandle(
+        IDbContextTransaction? transaction,
+        MySqlConnection? connection) : IAsyncDisposable
     {
-        var connection = dbContext.Database.GetDbConnection();
-        if (connection.State != ConnectionState.Open)
+        public IDbContextTransaction? Transaction { get; } = transaction;
+
+        public bool Committed { get; private set; }
+
+        public void MarkCommitted(IDbContextTransaction committedTransaction)
         {
-            return;
+            if (ReferenceEquals(committedTransaction, Transaction))
+            {
+                Committed = true;
+            }
         }
 
-        await using var command = connection.CreateCommand();
-        command.CommandText = "SELECT RELEASE_LOCK(@lockName)";
-        var parameter = command.CreateParameter();
-        parameter.ParameterName = "@lockName";
-        parameter.Value = TrainingLockName;
-        command.Parameters.Add(parameter);
-        await command.ExecuteScalarAsync();
+        public async ValueTask DisposeAsync()
+        {
+            if (connection is not null)
+            {
+                try
+                {
+                    await using var command = connection.CreateCommand();
+                    command.CommandText = "SELECT RELEASE_LOCK(@lockName)";
+                    var parameter = command.CreateParameter();
+                    parameter.ParameterName = "@lockName";
+                    parameter.Value = TrainingLockName;
+                    command.Parameters.Add(parameter);
+                    await command.ExecuteScalarAsync();
+                }
+                catch (Exception)
+                {
+                    // ponytail: closing the session releases the lock anyway.
+                }
+
+                await connection.DisposeAsync();
+            }
+
+            if (transaction is not null)
+            {
+                await transaction.DisposeAsync();
+            }
+        }
     }
 
     private async Task<ServiceResult<ScoredMatch>> ScoreAsync(

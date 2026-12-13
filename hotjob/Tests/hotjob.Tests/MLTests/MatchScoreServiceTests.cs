@@ -576,6 +576,46 @@ public sealed class MatchScoreServiceTests
     }
 
     [Fact]
+    public async Task Store_SaveFailure_KeepsPreviousModelAndFile()
+    {
+        using var temp = new TempModelDirectory();
+        var store = temp.CreateStore();
+
+        var mlContext = new MLContext(seed: 1);
+        var rows = Enumerable.Range(0, 20)
+            .Select(index => new MatchTrainingRow
+            {
+                Label = index % 2 == 0,
+                MatchedWeightRatio = index % 2 == 0 ? 1f : 0f,
+                MatchedCountRatio = index % 2 == 0 ? 1f : 0f,
+                ExperienceGap = index % 2 == 0 ? 1f : -1f,
+                HasAllRequired = index % 2 == 0 ? 1f : 0f
+            })
+            .ToList();
+        var data = mlContext.Data.LoadFromEnumerable(rows);
+        var pipeline = mlContext.Transforms.Concatenate(
+                "Features",
+                nameof(MatchTrainingRow.MatchedWeightRatio),
+                nameof(MatchTrainingRow.MatchedCountRatio),
+                nameof(MatchTrainingRow.ExperienceGap),
+                nameof(MatchTrainingRow.HasAllRequired))
+            .Append(mlContext.BinaryClassification.Trainers.FastTree(new FastTreeBinaryTrainer.Options
+            {
+                LabelColumnName = "Label",
+                FeatureColumnName = "Features",
+                Seed = 1
+            }));
+        store.Save(pipeline.Fit(data), data.Schema);
+        Assert.True(store.TryPredict(new MatchFeatures(1, 1, 0, true), out _));
+        var bytesBefore = await File.ReadAllBytesAsync(temp.ModelPath);
+
+        Assert.ThrowsAny<Exception>(() => store.Save(new ThrowingTransformer(), data.Schema));
+
+        Assert.Equal(bytesBefore, await File.ReadAllBytesAsync(temp.ModelPath));
+        Assert.True(store.TryPredict(new MatchFeatures(1, 1, 0, true), out _));
+    }
+
+    [Fact]
     public async Task ConcurrentGetAsync_SameJobAndResume_BothSucceedWithOneRow()
     {
         var dbFile = Path.Combine(Path.GetTempPath(), $"hotjob-ml-concurrent-{Guid.NewGuid():N}.db");

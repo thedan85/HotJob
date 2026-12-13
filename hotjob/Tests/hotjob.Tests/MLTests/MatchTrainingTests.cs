@@ -553,7 +553,7 @@ public sealed class MatchTrainingTests
     }
 
     [Fact]
-    public async Task Reconcile_OrphanFileNewerThanTrustedLog_RetiresBoth()
+    public async Task Reconcile_FileChangedAfterTrustedLog_RetiresBoth()
     {
         await using var fx = await TestFixture.CreateAsync();
         using var temp = new TempModelDirectory();
@@ -570,10 +570,10 @@ public sealed class MatchTrainingTests
         var trained = await service.TrainAsync(trainer.Id);
         Assert.True(trained.Data!.Promoted);
 
-        // Simulate a crashed promote: the file was replaced after the active log.
+        // Simulate a crashed promote: different bytes replaced the file after the log.
         fx.Db.ChangeTracker.Clear();
-        var log = await fx.Db.ModelTrainingLogs.SingleAsync(entry => entry.IsActive);
-        File.SetLastWriteTimeUtc(temp.ModelPath, log.TrainedAt.AddMinutes(5));
+        var tampered = await File.ReadAllBytesAsync(temp.ModelPath);
+        await File.WriteAllBytesAsync(temp.ModelPath, [.. tampered, 0xFF]);
 
         await service.ReconcileModelFileAsync();
 
@@ -650,6 +650,64 @@ public sealed class MatchTrainingTests
         Assert.Equal(0, await fx.Db.ModelTrainingLogs.CountAsync(entry => entry.IsActive));
         Assert.False(File.Exists(temp.ModelPath));
         Assert.False(store.IsModelAvailable);
+        var retireAudit = await fx.Db.AdminAuditLogs.SingleAsync(entry => entry.Action == AuditActions.ModelRetire);
+        Assert.Equal(trainer.Id, retireAudit.AdminUserId);
+    }
+
+    [Fact]
+    public async Task TrainAsync_ForcePromoteByNonAdmin_RetiresActiveModel()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "force-nonadmin@example.com", ("C#", 5));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var trainer = await fx.SeedUserAsync("trainer-force-nonadmin@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 25);
+        var store = temp.CreateStore();
+        var service = CreateService(fx, temp, clock, store);
+        var first = await service.TrainAsync(trainer.Id);
+        Assert.True(first.Data!.Promoted);
+
+        // A force retrain that cannot authenticate must still retire the old model.
+        var second = await service.TrainAsync(candidate.UserId, forcePromote: true);
+
+        Assert.False(second.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, second.ErrorType);
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(0, await fx.Db.ModelTrainingLogs.CountAsync(entry => entry.IsActive));
+        Assert.False(File.Exists(temp.ModelPath));
+        var retireAudit = await fx.Db.AdminAuditLogs.SingleAsync(entry => entry.Action == AuditActions.ModelRetire);
+        Assert.Equal(candidate.UserId, retireAudit.AdminUserId);
+    }
+
+    [Fact]
+    public async Task Reconcile_CopiedFileWithFreshTimestamp_KeepsTrustedModel()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "copied-file@example.com", ("C#", 5));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var trainer = await fx.SeedUserAsync("trainer-copied@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 25);
+        var service = CreateService(fx, temp, clock);
+        var trained = await service.TrainAsync(trainer.Id);
+        Assert.True(trained.Data!.Promoted);
+
+        // Same bytes, fresh timestamp (copy without preserved times): content hash still matches.
+        File.SetLastWriteTimeUtc(temp.ModelPath, DateTime.UtcNow.AddDays(1));
+
+        await service.ReconcileModelFileAsync();
+
+        Assert.Equal(1, await fx.Db.ModelTrainingLogs.CountAsync(entry => entry.IsActive));
+        Assert.True(File.Exists(temp.ModelPath));
     }
 
     [Fact]

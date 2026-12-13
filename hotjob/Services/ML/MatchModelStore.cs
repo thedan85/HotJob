@@ -170,20 +170,32 @@ public sealed class MatchModelStore : IMatchModelStore
             }
 
             var temporaryPath = $"{ModelFilePath}.{Guid.NewGuid():N}.tmp";
+            PredictionEngine<MatchTrainingRow, MatchPrediction>? newEngine = null;
             try
             {
                 using (var stream = File.Create(temporaryPath))
                 {
                     mlContext.Model.Save(trainedModel, schema, stream);
+                    // Flush to disk before the rename so a power loss cannot leave a
+                    // truncated file visible under the final name.
+                    stream.Flush(true);
                 }
 
+                // Build the engine before replacing the file: if this fails, the old
+                // file and the old in-memory model stay consistent with each other.
+                newEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(trainedModel);
                 File.Move(temporaryPath, ModelFilePath, overwrite: true);
                 predictionEngine?.Dispose();
-                predictionEngine = null;
-                predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(trainedModel);
+                predictionEngine = newEngine;
+                newEngine = null;
                 model = trainedModel;
                 modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
                 loadAttempted = true;
+            }
+            catch
+            {
+                newEngine?.Dispose();
+                throw;
             }
             finally
             {
@@ -229,14 +241,14 @@ public sealed class MatchModelStore : IMatchModelStore
                 File.Move(ModelFilePath, quarantinePath);
                 logger.LogWarning("Retired match model at {ModelPath}; quarantined to {QuarantinePath}.", ModelFilePath, quarantinePath);
             }
-            catch (IOException exception)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 logger.LogWarning(exception, "Could not quarantine retired match model at {ModelPath}; deleting it.", ModelFilePath);
                 try
                 {
                     File.Delete(ModelFilePath);
                 }
-                catch (IOException)
+                catch (Exception) when (exception is IOException or UnauthorizedAccessException)
                 {
                     // ponytail: nothing else safe to do; the in-memory model is already dropped.
                 }

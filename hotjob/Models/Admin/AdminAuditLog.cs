@@ -38,6 +38,7 @@ public static class AuditActions
     public const string UserAnonymize = "User.Anonymize";
     public const string ApplicationView = "Application.View";
     public const string ModelTrain = "Model.Train";
+    public const string ModelRetire = "Model.Retire";
 
     /// <summary>All known actions, for filter menus.</summary>
     public static IReadOnlyList<string> All { get; } =
@@ -74,7 +75,8 @@ public static class AuditActions
         CategoryDelete,
         UserAnonymize,
         ApplicationView,
-        ModelTrain
+        ModelTrain,
+        ModelRetire
     ];
 }
 
