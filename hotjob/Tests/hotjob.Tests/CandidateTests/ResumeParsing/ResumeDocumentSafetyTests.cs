@@ -265,6 +265,225 @@ public sealed class ResumeDocumentSafetyTests
         var result = global::hotjob.Services.Candidate.CvFileValidation.ValidateStructure(pdf, ".pdf", default);
         Assert.False(result.Success);
     }
+    [Fact]
+    public void PdfDuplicateGenerationFilter_Bypass_IsRejected()
+    {
+        var pdf = BuildDuplicateGenerationPdf(sameGeneration: false);
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+    }
+
+    [Fact]
+    public void PdfDuplicateObjectSameGeneration_IsRejected()
+    {
+        var pdf = BuildDuplicateGenerationPdf(sameGeneration: true);
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Contains("Duplicate PDF object", ex.Message);
+    }
+
+    [Fact]
+    public void PdfObjStmMemberShadowingPlainObject_IsRejected()
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var compressed = ZlibCompress(bombPlain);
+        var objStmPlain = System.Text.Encoding.ASCII.GetBytes("7 0 /RunLengthDecode");
+        var objStmData = ZlibCompress(objStmPlain);
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody($"<< /Length {compressed.Length} /Filter 7 0 R >>", compressed)),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            (6, StreamBody($"<< /Type /ObjStm /Length {objStmData.Length} /Filter /FlateDecode /N 1 /First 4 >>", objStmData)),
+            (7, "/FlateDecode"));
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Contains("Duplicate PDF object", ex.Message);
+    }
+
+    [Fact]
+    public void PdfIndirectLengthPhantomDesync_Bypass_IsRejected()
+    {
+        var pdf = BuildIndirectLengthPhantomPdf();
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+    }
+
+    [Fact]
+    public void PdfLzwEarlyChangeZeroBomb_IsRejected()
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var compressed = LzwCompressEc0(bombPlain);
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody($"<< /Length {compressed.Length} /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> >>", compressed)),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+    }
+
+    [Fact]
+    public void LzwEarlyChangeZeroEncoder_MatchesPdfPigDecoder()
+    {
+        var content = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (HelloEC0) Tj ET");
+        var encoded = LzwCompressEc0(content);
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody($"<< /Length {encoded.Length} /Filter /LZWDecode /DecodeParms << /EarlyChange 0 >> >>", encoded)),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+        var result = new PdfResumeTextExtractor().Extract(pdf, default);
+        Assert.Contains("HelloEC0", result.Text);
+    }
+
+    [Fact]
+    public void PdfXrefStreamBomb_IsRejected()
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var compressed = ZlibCompress(bombPlain);
+        using var output = new MemoryStream();
+        void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+        void WriteBytes(byte[] value) => output.Write(value);
+        var offsets = new long[7];
+        Write("%PDF-1.5\n");
+        offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+        offsets[4] = output.Position;
+        Write($"4 0 obj\n<< /Length {compressed.Length} /Filter /FlateDecode >>\nstream\n");
+        WriteBytes(compressed);
+        Write("\nendstream\nendobj\n");
+        offsets[5] = output.Position; Write("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        var xrefEntries = new List<byte> { 0, 0, 0, 0, 0, 0xFF, 0xFF };
+        for (var i = 1; i <= 5; i++)
+        {
+            xrefEntries.Add(1);
+            xrefEntries.AddRange(BitConverter.GetBytes((uint)offsets[i]).Reverse());
+            xrefEntries.AddRange(BitConverter.GetBytes((ushort)0).Reverse());
+        }
+        offsets[6] = output.Position;
+        xrefEntries.Add(1);
+        xrefEntries.AddRange(BitConverter.GetBytes((uint)offsets[6]).Reverse());
+        xrefEntries.AddRange(BitConverter.GetBytes((ushort)0).Reverse());
+        var xrefData = ZlibCompress(xrefEntries.ToArray());
+        Write($"6 0 obj\n<< /Type /XRef /Size 7 /Root 1 0 R /W [1 4 2] /Length {xrefData.Length} /Filter /FlateDecode >>\nstream\n");
+        WriteBytes(xrefData);
+        Write("\nendstream\nendobj\n");
+        Write($"startxref\n{offsets[6]}\n%%EOF\n");
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(output.ToArray(), default));
+        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+    }
+
+    [Fact]
+    public void PdfChainedImageCodecWithIndirectSubtype_IsExempt()
+    {
+        var jpegBytes = System.Text.Encoding.ASCII.GetBytes("fake-jpeg-bytes");
+        var hex = Convert.ToHexString(jpegBytes).ToLowerInvariant() + ">";
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (4, StreamBody($"<< /Length {hex.Length} /Filter [/ASCIIHexDecode /DCTDecode] /Subtype 8 0 R /Width 1 /Height 1 >>", System.Text.Encoding.ASCII.GetBytes(hex))),
+            (8, "/Image"));
+        PdfStreamScanner.EnforceDecodedCap(pdf, 10 * 1024 * 1024, default);
+    }
+
+    [Fact]
+    public void PdfChainedImageCodecWithBombPrefix_IsRejected()
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var compressed = ZlibCompress(bombPlain);
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (4, StreamBody($"<< /Length {compressed.Length} /Filter [/FlateDecode /DCTDecode] /Subtype /Image /Width 1 /Height 1 >>", compressed)));
+        var ex = Assert.Throws<InvalidDataException>(
+            () => PdfStreamScanner.EnforceDecodedCap(pdf, 10 * 1024 * 1024, default));
+        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+    }
+
+    private static byte[] BuildDuplicateGenerationPdf(bool sameGeneration)
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var compressed = ZlibCompress(bombPlain);
+        using var output = new MemoryStream();
+        void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+        var offsets = new long[8];
+        Write("%PDF-1.4\n");
+        offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>\nendobj\n");
+        offsets[4] = output.Position;
+        Write($"4 0 obj\n<< /Length {compressed.Length} /Filter 7 0 R >>\nstream\n");
+        output.Write(compressed);
+        Write("\nendstream\nendobj\n");
+        offsets[5] = output.Position; Write("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        offsets[7] = output.Position; Write("7 0 obj\n/FlateDecode\nendobj\n");
+        Write(sameGeneration ? "7 0 obj\n/RunLengthDecode\nendobj\n" : "7 1 obj\n/RunLengthDecode\nendobj\n");
+        var xref = output.Position;
+        Write("xref\n0 8\n0000000000 65535 f \n");
+        for (var i = 1; i <= 7; i++)
+            Write(offsets[i] == 0 ? "0000000000 65535 f \n" : $"{offsets[i]:D10} 00000 n \n");
+        Write($"trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return output.ToArray();
+    }
+
+    private static byte[] BuildIndirectLengthPhantomPdf()
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        var bombCompressed = ZlibCompress(bombPlain);
+        var fakeLength = 0;
+        byte[]? pdf = null;
+        for (var iteration = 0; iteration < 8 && pdf is null; iteration++)
+        {
+            var phantom = $"5 0 obj\n<< /Length 4 /Filter /RunLengthDecode >>\nstream\nABCD\nendobj\n6 0 obj\n<< /Length {fakeLength} /Filter /RunLengthDecode >>\nstream\n" + new string('x', 50);
+            var plain = System.Text.Encoding.ASCII.GetBytes(phantom);
+            var decoyData = StoredZlibCompress(plain);
+            using var output = new MemoryStream();
+            void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+            var offsets = new long[11];
+            Write("%PDF-1.4\n");
+            offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+            offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 5 0 R >>\nendobj\n");
+            offsets[4] = output.Position;
+            Write("4 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n");
+            output.Write(decoyData);
+            Write("\nendstream\nendobj\n");
+            offsets[5] = output.Position;
+            Write($"5 0 obj\n<< /Length {bombCompressed.Length} /Filter /FlateDecode >>\nstream\n");
+            output.Write(bombCompressed);
+            Write("\nendstream\nendobj\n");
+            output.Write(new byte[300]);
+            var bombEnd = output.Position;
+            offsets[7] = output.Position; Write("7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+            offsets[10] = output.Position; Write($"10 0 obj\n{decoyData.Length}\nendobj\n");
+            var built = output.ToArray();
+            var builtText = System.Text.Encoding.Latin1.GetString(built);
+            var fakeHeader = $"6 0 obj\n<< /Length {fakeLength} /Filter /RunLengthDecode >>\nstream\n";
+            var fakeHeaderAt = builtText.IndexOf(fakeHeader, StringComparison.Ordinal);
+            Assert.True(fakeHeaderAt >= 0, "stored decoy payload must appear verbatim in the file");
+            var required = bombEnd - (fakeHeaderAt + fakeHeader.Length);
+            if (required == fakeLength)
+            {
+                var xref = output.Position;
+                Write("xref\n0 11\n0000000000 65535 f \n");
+                for (var i = 1; i <= 10; i++)
+                    Write(offsets[i] == 0 ? "0000000000 65535 f \n" : $"{offsets[i]:D10} 00000 n \n");
+                Write($"trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+                pdf = output.ToArray();
+            }
+            else fakeLength = (int)required;
+        }
+        Assert.True(pdf is not null, "phantom fake length did not converge");
+        return pdf!;
+    }
+
     private static byte[] StreamBody(string dict, byte[] data)
     {
         using var output = new MemoryStream();
@@ -301,7 +520,11 @@ public sealed class ResumeDocumentSafetyTests
         return output.ToArray();
     }
 
-    private static byte[] LzwCompress(byte[] plain)
+    private static byte[] LzwCompress(byte[] plain) => LzwCompressCore(plain, earlyChange: true);
+
+    private static byte[] LzwCompressEc0(byte[] plain) => LzwCompressCore(plain, earlyChange: false);
+
+    private static byte[] LzwCompressCore(byte[] plain, bool earlyChange)
     {
         using var output = new MemoryStream();
         var bitBuffer = 0;
@@ -340,7 +563,7 @@ public sealed class ResumeDocumentSafetyTests
             if (nextCode < 4096)
             {
                 dictionary[(prefix, b)] = nextCode++;
-                if (codeLength < 12 && nextCode == (1 << codeLength)) codeLength++;
+                if (codeLength < 12 && nextCode == (1 << codeLength) + (earlyChange ? 0 : 1)) codeLength++;
             }
             else
             {

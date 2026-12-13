@@ -47,11 +47,13 @@ internal static class PdfStreamScanner
     {
         public required List<(string DictionaryText, byte[] Data, IReadOnlyList<string> Filters, bool? LzwEarlyChange)> Streams { get; init; }
         public required List<string> ObjectTexts { get; init; }
+        public required IReadOnlyDictionary<(int Number, int Generation), string> ObjectsByKey { get; init; }
     }
 
     private sealed class RawObject
     {
         public required int Number { get; init; }
+        public required int Generation { get; init; }
         public required string DictText { get; init; }
         public string? BodyText { get; init; }
         public int DataStart { get; init; } = -1;
@@ -64,12 +66,17 @@ internal static class PdfStreamScanner
         var total = 0L;
         foreach (var stream in parsed.Streams)
         {
-            // Image-codec streams (DCT/JPX/CCITT/JBIG2) hold pixel data only:
-            // PdfPig never turns them into text, so they cannot expand GetText
-            // output and stay exempt. Every other stream must decode within
+            // Only the terminal filter of an image stream (DCT/JPX/CCITT/JBIG2
+            // with /Subtype /Image) is exempt: PdfPig never turns pixel data
+            // into text. Filters before it (e.g. ASCII85) still decode and
+            // count toward the budget. Every other stream must decode within
             // budget; unknown filters and unresolvable references fail closed.
-            if (IsImageCodecStream(stream.DictionaryText, stream.Filters))
+            if (IsTerminalImageCodecStream(stream.DictionaryText, stream.Filters, parsed.ObjectsByKey))
+            {
+                if (stream.Filters.Count > 1)
+                    total += DecodeCapped(stream.Data, stream.Filters.Take(stream.Filters.Count - 1).ToArray(), stream.LzwEarlyChange, maxDecodedBytes - total, ct);
                 continue;
+            }
             total += DecodeCapped(stream.Data, stream.Filters, stream.LzwEarlyChange, maxDecodedBytes - total, ct);
             if (total > maxDecodedBytes)
                 throw new InvalidDataException(CapExceededMessage);
@@ -87,7 +94,7 @@ internal static class PdfStreamScanner
             var objAt = text.IndexOf("obj", position, StringComparison.Ordinal);
             if (objAt < 0)
                 break;
-            if (!TryParseHeader(text, objAt, out var number, out var bodyStart))
+            if (!TryParseHeader(text, objAt, out var number, out var generation, out var bodyStart))
             {
                 position = objAt + 3;
                 continue;
@@ -119,6 +126,7 @@ internal static class PdfStreamScanner
             rawObjects.Add(new RawObject
             {
                 Number = number,
+                Generation = generation,
                 DictText = dictText,
                 BodyText = text[bodyStart..Math.Min(endObjAt, text.Length)],
                 DataStart = dataStart,
@@ -127,9 +135,12 @@ internal static class PdfStreamScanner
             position = Math.Min(endObjAt + 6, text.Length);
         }
 
-        var objectsByNumber = new Dictionary<int, string>();
+        // Key by (number, generation): PdfPig resolves references through the
+        // xref entry for that exact generation, so a later duplicate object
+        // with another generation must never shadow the referenced one.
+        var objectsByKey = new Dictionary<(int Number, int Generation), string>();
         foreach (var raw in rawObjects)
-            objectsByNumber[raw.Number] = raw.BodyText ?? raw.DictText;
+            AddObjectBody(objectsByKey, (raw.Number, raw.Generation), raw.BodyText ?? raw.DictText);
 
         var objectTexts = rawObjects.Select(raw => raw.DictText).ToList();
 
@@ -139,23 +150,23 @@ internal static class PdfStreamScanner
             ct.ThrowIfCancellationRequested();
             if (!DecodeNameEscapes(raw.DictText).Contains("/ObjStm", StringComparison.Ordinal))
                 continue;
-            var filters = ResolveFilters(raw.DictText, objectsByNumber);
-            var data = Slice(pdf, raw, objectsByNumber);
-            var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct, ResolveLzwEarlyChange(raw.DictText, objectsByNumber));
+            var filters = ResolveFilters(raw.DictText, objectsByKey);
+            var data = Slice(pdf, raw, objectsByKey);
+            var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct, ResolveLzwEarlyChange(raw.DictText, objectsByKey));
             if (decoded is null)
                 continue;
-            ExpandObjectStream(decoded, raw.DictText, objectsByNumber, objectTexts);
+            ExpandObjectStream(decoded, raw.DictText, objectsByKey, objectTexts);
         }
 
         var streams = new List<(string, byte[], IReadOnlyList<string>, bool?)>();
         foreach (var raw in rawObjects.Where(raw => raw.DataStart >= 0))
         {
             ct.ThrowIfCancellationRequested();
-            var filters = ResolveFilters(raw.DictText, objectsByNumber);
-            streams.Add((raw.DictText, Slice(pdf, raw, objectsByNumber), filters, ResolveLzwEarlyChange(raw.DictText, objectsByNumber)));
+            var filters = ResolveFilters(raw.DictText, objectsByKey);
+            streams.Add((raw.DictText, Slice(pdf, raw, objectsByKey), filters, ResolveLzwEarlyChange(raw.DictText, objectsByKey)));
         }
 
-        return new ParsedPdf { Streams = streams, ObjectTexts = objectTexts };
+        return new ParsedPdf { Streams = streams, ObjectTexts = objectTexts, ObjectsByKey = objectsByKey };
     }
 
     public static bool HasJavaScriptAction(IEnumerable<string> objectTexts)
@@ -247,9 +258,30 @@ internal static class PdfStreamScanner
     private static bool IsPdfNameTerminator(char c) =>
         IsPdfWhitespace(c) || c is '(' or ')' or '<' or '>' or '[' or ']' or '{' or '}' or '/' or '%';
 
-    private static bool IsImageCodecStream(string dictText, IReadOnlyList<string> filters)
+    // Same (number, generation) twice with different bodies means the file
+    // disagrees with itself about what a reference resolves to; PdfPig picks
+    // by xref offset while a linear scan picks by position, so fail closed.
+    // This also stops an ObjStm member shadowing a plain object.
+    private static void AddObjectBody(
+        Dictionary<(int Number, int Generation), string> objectsByKey,
+        (int Number, int Generation) key, string body)
     {
-        if (filters.Count == 0 || filters.Any(filter => filter is not ("DCTDecode" or "JPXDecode" or "CCITTFaxDecode" or "JBIG2Decode")))
+        if (objectsByKey.TryGetValue(key, out var existing))
+        {
+            if (!string.Equals(existing.Trim(), body.Trim(), StringComparison.Ordinal))
+                throw new InvalidDataException($"Duplicate PDF object {key.Number} {key.Generation} with differing bodies.");
+            return;
+        }
+        objectsByKey[key] = body;
+    }
+
+    private static bool IsTerminalImageCodecStream(
+        string dictText, IReadOnlyList<string> filters,
+        IReadOnlyDictionary<(int Number, int Generation), string> objectsByKey)
+    {
+        if (filters.Count == 0)
+            return false;
+        if (filters[^1] is not ("DCTDecode" or "JPXDecode" or "CCITTFaxDecode" or "JBIG2Decode"))
             return false;
         var decoded = DecodeNameEscapes(dictText);
         var index = 0;
@@ -261,10 +293,21 @@ internal static class PdfStreamScanner
                 index = after;
                 continue;
             }
-            var slash = decoded.IndexOf('/', after);
-            return slash >= 0 && TryReadPdfName(decoded, slash, out var subtype, out _) && subtype == "Image";
+            var value = decoded[after..].TrimStart();
+            if (value.StartsWith('/'))
+                return TryReadPdfName(value, 0, out var subtype, out _) && subtype == "Image";
+            var (number, generation) = ParseIndirectReference(value);
+            return number >= 0 && generation >= 0
+                && objectsByKey.TryGetValue((number, generation), out var target)
+                && IsImageNameValue(target);
         }
         return false;
+    }
+
+    private static bool IsImageNameValue(string text)
+    {
+        var trimmed = text.TrimStart();
+        return trimmed.StartsWith('/') && TryReadPdfName(trimmed, 0, out var name, out _) && name == "Image";
     }
 
     private static bool IsStreamKeyword(string text, int streamAt)
@@ -282,8 +325,12 @@ internal static class PdfStreamScanner
 
     private static int FallbackDataEnd(string text, int dataStart, int endObjAt)
     {
+        // The first endobj after the header may sit inside stream data
+        // (phantom objects), so it cannot bound the endstream search: an
+        // indirect-length stream's real endstream can lie past it. Slice()
+        // bounds the counted bytes by the resolved indirect length.
         var endstreamAt = text.IndexOf("endstream", dataStart, StringComparison.Ordinal);
-        if (endstreamAt >= 0 && endstreamAt <= endObjAt)
+        if (endstreamAt >= 0)
         {
             var end = endstreamAt;
             while (end > dataStart && text[end - 1] is '\n' or '\r') end--;
@@ -295,21 +342,44 @@ internal static class PdfStreamScanner
     private static int? ResolveDataEndByDirectLength(
         ReadOnlySpan<byte> pdf, string text, string dictText, int dataStart)
     {
-        var length = ParseDirectIntValue(dictText, "Length");
-        if (length is null || length < 0)
+        // An indirect /Length ("10 0 R") is not a direct length: its leading
+        // digits must never position the scan (that desyncs object parsing
+        // from the xref view PdfPig uses). Fall back to endstream search;
+        // Slice() applies the resolved indirect length afterwards.
+        var length = ParseDirectLongValue(dictText, "Length");
+        if (length is null || length.Value < 0)
             return null;
-        var end = dataStart + length.Value;
-        return end <= pdf.Length ? end : pdf.Length;
+        var end = (long)dataStart + length.Value;
+        return end <= pdf.Length ? (int)end : pdf.Length;
     }
 
-    private static byte[] Slice(ReadOnlySpan<byte> pdf, RawObject raw, Dictionary<int, string> objectsByNumber)
+    private static bool IsIndirectReferenceString(string value)
+    {
+        var parts = value.TrimStart().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        return parts.Length >= 3 && parts[2] == "R"
+            && int.TryParse(parts[0], out _) && int.TryParse(parts[1], out _);
+    }
+
+    private static long? ParseDirectLongValue(string dictText, string key)
+    {
+        var value = FindValueToken(dictText, key);
+        if (value is null || IsIndirectReferenceString(value))
+            return null;
+        var trimmed = value.TrimStart();
+        var end = 0;
+        while (end < trimmed.Length && char.IsDigit(trimmed[end])) end++;
+        return end > 0 && long.TryParse(trimmed[..end], out var parsed) ? parsed : null;
+    }
+
+    private static byte[] Slice(ReadOnlySpan<byte> pdf, RawObject raw, Dictionary<(int Number, int Generation), string> objectsByKey)
     {
         var end = raw.DataEnd;
         var indirectLength = ParseIndirectLength(raw.DictText);
-        if (indirectLength is { } length && objectsByNumber.TryGetValue(length, out var body)
-            && int.TryParse(FirstInteger(body), out var resolvedLength) && resolvedLength >= 0)
+        if (indirectLength is { } length && objectsByKey.TryGetValue(length, out var body)
+            && long.TryParse(FirstInteger(body), out var resolvedLength) && resolvedLength >= 0)
         {
-            end = Math.Min(pdf.Length, raw.DataStart + resolvedLength);
+            var resolvedEnd = (long)raw.DataStart + resolvedLength;
+            end = resolvedEnd >= pdf.Length ? pdf.Length : (int)resolvedEnd;
         }
         if (end < raw.DataStart)
             end = raw.DataStart;
@@ -329,7 +399,7 @@ internal static class PdfStreamScanner
     private static int? ParseDirectIntValue(string dictText, string key)
     {
         var value = FindValueToken(dictText, key);
-        if (value is null)
+        if (value is null || IsIndirectReferenceString(value))
             return null;
         var trimmed = value.TrimStart();
         var end = 0;
@@ -337,13 +407,14 @@ internal static class PdfStreamScanner
         return end > 0 && int.TryParse(trimmed[..end], out var parsed) ? parsed : null;
     }
 
-    private static int? ParseIndirectLength(string dictText)
+    private static (int Number, int Generation)? ParseIndirectLength(string dictText)
     {
         var value = FindValueToken(dictText, "Length");
         if (value is null)
             return null;
         var parts = value.TrimStart().Split([' ', '\t', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length >= 3 && parts[2] == "R" && int.TryParse(parts[0], out var number) ? number : null;
+        return parts.Length >= 3 && parts[2] == "R" && int.TryParse(parts[0], out var number) && int.TryParse(parts[1], out var generation)
+            ? (number, generation) : null;
     }
 
     private static (int Number, int Generation) ParseIndirectReference(string value)
@@ -372,25 +443,25 @@ internal static class PdfStreamScanner
         return null;
     }
 
-    private static IReadOnlyList<string> ResolveFilters(string dictText, Dictionary<int, string> objectsByNumber)
+    private static IReadOnlyList<string> ResolveFilters(string dictText, Dictionary<(int Number, int Generation), string> objectsByKey)
     {
         var value = FindValueToken(dictText, "Filter") ?? FindValueToken(dictText, "F");
         if (value is null)
             return [];
         // null means the reference chain could not be fully resolved; the
         // sentinel makes DecodeCapped fail closed instead of skipping it.
-        return ParseFilterValue(value, objectsByNumber, new HashSet<int>()) ?? [UnresolvedFilter];
+        return ParseFilterValue(value, objectsByKey, new HashSet<(int Number, int Generation)>()) ?? [UnresolvedFilter];
     }
 
     private static IReadOnlyList<string>? ParseFilterValue(
-        string value, Dictionary<int, string> objectsByNumber, HashSet<int> visited)
+        string value, Dictionary<(int Number, int Generation), string> objectsByKey, HashSet<(int Number, int Generation)> visited)
     {
         var trimmed = value.TrimStart();
         if (trimmed.StartsWith('['))
         {
             var close = trimmed.IndexOf(']');
             var inside = close >= 0 ? trimmed[1..close] : trimmed[1..];
-            return ParseFilterArray(inside, objectsByNumber, visited);
+            return ParseFilterArray(inside, objectsByKey, visited);
         }
         if (trimmed.StartsWith('/'))
         {
@@ -398,17 +469,17 @@ internal static class PdfStreamScanner
                 ? [NormalizeFilter(name)]
                 : null;
         }
-        var (number, _) = ParseIndirectReference(trimmed);
-        if (number < 0)
+        var (number, generation) = ParseIndirectReference(trimmed);
+        if (number < 0 || generation < 0)
             return null;
-        var branch = new HashSet<int>(visited);
-        if (!branch.Add(number) || !objectsByNumber.TryGetValue(number, out var target))
+        var branch = new HashSet<(int Number, int Generation)>(visited);
+        if (!branch.Add((number, generation)) || !objectsByKey.TryGetValue((number, generation), out var target))
             return null;
-        return ParseFilterValue(target, objectsByNumber, branch);
+        return ParseFilterValue(target, objectsByKey, branch);
     }
 
     private static IReadOnlyList<string>? ParseFilterArray(
-        string inside, Dictionary<int, string> objectsByNumber, HashSet<int> visited)
+        string inside, Dictionary<(int Number, int Generation), string> objectsByKey, HashSet<(int Number, int Generation)> visited)
     {
         var filters = new List<string>();
         var index = 0;
@@ -430,13 +501,13 @@ internal static class PdfStreamScanner
             }
             if (char.IsDigit(current))
             {
-                var (number, _) = ParseIndirectReference(inside[index..]);
-                if (number < 0)
+                var (number, generation) = ParseIndirectReference(inside[index..]);
+                if (number < 0 || generation < 0)
                     return null;
-                var branch = new HashSet<int>(visited);
-                if (!branch.Add(number) || !objectsByNumber.TryGetValue(number, out var target))
+                var branch = new HashSet<(int Number, int Generation)>(visited);
+                if (!branch.Add((number, generation)) || !objectsByKey.TryGetValue((number, generation), out var target))
                     return null;
-                var resolved = ParseFilterValue(target, objectsByNumber, branch);
+                var resolved = ParseFilterValue(target, objectsByKey, branch);
                 if (resolved is null)
                     return null;
                 filters.AddRange(resolved);
@@ -456,7 +527,7 @@ internal static class PdfStreamScanner
     }
 
     /// <summary>EarlyChange as PdfPig reads it: default true, 0/1 from DecodeParms (direct or indirect). Null when present but unresolvable.</summary>
-    private static bool? ResolveLzwEarlyChange(string dictText, Dictionary<int, string> objectsByNumber)
+    private static bool? ResolveLzwEarlyChange(string dictText, Dictionary<(int Number, int Generation), string> objectsByKey)
     {
         var direct = ParseEarlyChangeValue(FindValueToken(dictText, "EarlyChange"));
         if (direct is not null)
@@ -472,8 +543,8 @@ internal static class PdfStreamScanner
         }
         if (trimmed.Length > 0 && char.IsDigit(trimmed[0]))
         {
-            var (number, _) = ParseIndirectReference(trimmed);
-            if (number < 0 || !objectsByNumber.TryGetValue(number, out parmsText))
+            var (number, generation) = ParseIndirectReference(trimmed);
+            if (number < 0 || generation < 0 || !objectsByKey.TryGetValue((number, generation), out parmsText))
                 return null;
         }
         else
@@ -486,8 +557,8 @@ internal static class PdfStreamScanner
 
     private static int? ParseEarlyChangeValue(string? value)
     {
-        if (value is null)
-            return null;
+        if (value is null || IsIndirectReferenceString(value))
+            return -1;
         var trimmed = value.TrimStart();
         var end = 0;
         while (end < trimmed.Length && char.IsDigit(trimmed[end])) end++;
@@ -508,7 +579,7 @@ internal static class PdfStreamScanner
     };
 
     private static void ExpandObjectStream(
-        byte[] decoded, string dictText, Dictionary<int, string> objectsByNumber, List<string> objectTexts)
+        byte[] decoded, string dictText, Dictionary<(int Number, int Generation), string> objectsByKey, List<string> objectTexts)
     {
         var first = ParseDirectIntValue(dictText, "First") ?? -1;
         var count = ParseDirectIntValue(dictText, "N") ?? 0;
@@ -529,7 +600,9 @@ internal static class PdfStreamScanner
             if (start < 0 || start > decoded.Length || end < start || end > decoded.Length)
                 continue;
             var body = Encoding.Latin1.GetString(decoded, start, end - start);
-            objectsByNumber[pairs[i].Number] = body;
+            // Compressed objects always carry generation 0. AddObjectBody
+            // fails closed if that member shadows a plain object.
+            AddObjectBody(objectsByKey, (pairs[i].Number, 0), body);
             objectTexts.Add(body);
         }
     }
@@ -819,9 +892,10 @@ internal static class PdfStreamScanner
         return output.ToArray();
     }
 
-    private static bool TryParseHeader(string text, int objAt, out int number, out int bodyStart)
+    private static bool TryParseHeader(string text, int objAt, out int number, out int generation, out int bodyStart)
     {
         number = -1;
+        generation = -1;
         bodyStart = objAt + 3;
         // Scan backwards over PDF whitespace and comments: <num> <gen> obj
         // may be separated by newlines, tabs, or % comments, all of which
@@ -831,7 +905,8 @@ internal static class PdfStreamScanner
             return false;
         var genEnd = cursor + 1;
         while (cursor >= 0 && char.IsDigit(text[cursor])) cursor--;
-        if (genEnd == cursor + 1)
+        var genStart = cursor + 1;
+        if (genEnd == genStart)
             return false;
         if (!SkipPdfSpaceBackward(text, ref cursor) || cursor < 0 || !char.IsDigit(text[cursor]))
             return false;
@@ -841,7 +916,8 @@ internal static class PdfStreamScanner
             return false;
         if (cursor >= 0 && char.IsLetter(text[cursor]))
             return false;
-        return int.TryParse(text[(cursor + 1)..numEnd], out number);
+        return int.TryParse(text[(cursor + 1)..numEnd], out number)
+            && int.TryParse(text[genStart..genEnd], out generation);
     }
 
     private static bool SkipPdfSpaceBackward(string text, ref int cursor)
