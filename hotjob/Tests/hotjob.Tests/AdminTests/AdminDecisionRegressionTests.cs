@@ -100,7 +100,7 @@ public sealed class AdminDecisionRegressionTests
         await using var fx = await TestFixture.CreateAsync();
         var adminId = await SignInAdminAsync(fx);
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var user = await fx.SeedUserAsync("join@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("join@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var member = new Employer { UserId = user.Id, CompanyProfileId = company.Id, FullName = "Joiner", MembershipStatus = MembershipStatus.Pending };
         fx.Db.Employers.Add(member);
         await fx.Db.SaveChangesAsync();
@@ -132,13 +132,13 @@ public sealed class AdminDecisionRegressionTests
         };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
-        var ownerUser = await fx.SeedUserAsync("owner11@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var ownerUser = await fx.SeedUserAsync("owner11@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = ownerUser.Id, CompanyProfileId = company.Id, FullName = "Owner", IsOwner = true,
             MembershipStatus = MembershipStatus.Active, IsActive = scenario != "deactivated-owner"
         });
-        var joinerUser = await fx.SeedUserAsync("joiner11@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var joinerUser = await fx.SeedUserAsync("joiner11@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var joiner = new Employer { UserId = joinerUser.Id, CompanyProfileId = company.Id, FullName = "Joiner", MembershipStatus = MembershipStatus.Pending };
         fx.Db.Employers.Add(joiner);
         await fx.Db.SaveChangesAsync();
@@ -349,7 +349,7 @@ public sealed class AdminDecisionRegressionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await SignInAdminAsync(fx);
-        var spammer = await fx.SeedUserAsync("spammer@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var spammer = await fx.SeedUserAsync("spammer@example.com", "Str0ng!Pass1", AppRoles.Candidate);
 
         // Two admins (or a double click) both press "Disable".
         Assert.True((await fx.CreateAdminService().SetUserActiveAsync(spammer.Id, active: false)).Success);
@@ -366,7 +366,7 @@ public sealed class AdminDecisionRegressionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         await SignInAdminAsync(fx);
-        var user = await fx.SeedUserAsync("stale@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("stale@example.com", "Str0ng!Pass1", AppRoles.Candidate);
 
         // Circuit A (fx.Db lives as long as the admin's tab) disables the user and keeps it tracked.
         var circuitA = fx.CreateAdminService();
@@ -394,7 +394,7 @@ public sealed class AdminDecisionRegressionTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 11, 15, 0, 0, 0, TimeSpan.Zero));
-        var user = await fx.SeedUserAsync("upgrader@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("upgrader@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         Assert.True((await fx.RoleManager.CreateAsync(new IdentityRole(AppRoles.Employer))).Succeeded);
         Assert.True((await fx.UserManager.AddToRoleAsync(user, AppRoles.Employer)).Succeeded);
         user.CreatedAt = new DateTime(2026, 8, 10, 0, 0, 0, DateTimeKind.Utc);

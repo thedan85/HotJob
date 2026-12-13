@@ -7,10 +7,12 @@ using Microsoft.AspNetCore.Authentication.Google;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace hotjob.Controllers;
 
 [ApiController]
+[ApiValidationEnvelope]
 [Route("api/auth")]
 [IgnoreAntiforgeryToken]
 public sealed class AuthController(
@@ -29,6 +31,7 @@ public sealed class AuthController(
     /// <response code="401">Bad credentials, locked out, or disabled account.</response>
     [HttpPost("login")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(IReadOnlyList<string>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(IReadOnlyList<string>), StatusCodes.Status401Unauthorized)]
@@ -130,6 +133,7 @@ public sealed class AuthController(
     [ProducesResponseType(typeof(IReadOnlyList<string>), StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Me(CancellationToken cancellationToken)
     {
+        Response.Headers["Cache-Control"] = "no-store";
         var result = await authService.GetSessionAsync(Request.Cookies[RefreshCookieName], cancellationToken);
         if (!result.Success)
         {
@@ -204,6 +208,7 @@ public sealed class AuthController(
             ServiceErrorType.Conflict => new ConflictObjectResult(result.Errors),
             ServiceErrorType.NotFound => new NotFoundObjectResult(result.Errors),
             ServiceErrorType.Unauthorized => new UnauthorizedObjectResult(result.Errors),
+            ServiceErrorType.ServiceUnavailable => new ObjectResult(result.Errors) { StatusCode = StatusCodes.Status503ServiceUnavailable },
             _ => new BadRequestObjectResult(result.Errors)
         };
 }

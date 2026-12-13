@@ -114,7 +114,7 @@ public sealed class MatchTrainingTests
         var clock = new FakeTimeProvider(Start);
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "train-success@example.com", ("C#", 5));
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var trainer = await fx.SeedUserAsync("trainer@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var trainer = await fx.SeedUserAsync("trainer@example.com", "Str0ng!Pass1", AppRoles.Admin);
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
         await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);

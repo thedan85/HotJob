@@ -113,7 +113,7 @@ public sealed class CompanyVisibilityRegressionTests
         await fx.Db.SaveChangesAsync();
 
         var employerUser = await fx.SeedUserAsync(
-            $"guard-{companyStatus}-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Employer);
+            $"guard-{companyStatus}-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = employerUser.Id,
@@ -123,7 +123,7 @@ public sealed class CompanyVisibilityRegressionTests
             IsOwner = true
         });
         var candidateUser = await fx.SeedUserAsync(
-            $"cand-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            $"cand-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = candidateUser.Id, FullName = "Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -160,7 +160,7 @@ public sealed class CompanyVisibilityRegressionTests
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
 
-        var user = await fx.SeedUserAsync($"history-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync($"history-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "History Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();

@@ -627,7 +627,7 @@ public sealed class NotificationCircuitTests
         var company = new CompanyProfile { CompanyName = "Overlap Co", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
-        var employer = await fx.SeedUserAsync("overlap-employer@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var employer = await fx.SeedUserAsync("overlap-employer@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = employer.Id,
@@ -636,7 +636,7 @@ public sealed class NotificationCircuitTests
             MembershipStatus = MembershipStatus.Active,
             IsActive = true
         });
-        var candidate = await fx.SeedUserAsync("overlap-candidate@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var candidate = await fx.SeedUserAsync("overlap-candidate@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidateProfile = new Candidate { UserId = candidate.Id, FullName = "Candidate" };
         fx.Db.Candidates.Add(candidateProfile);
         var job = new JobPosting

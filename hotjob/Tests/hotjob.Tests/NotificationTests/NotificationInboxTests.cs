@@ -28,7 +28,7 @@ public sealed class NotificationInboxTests
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
 
-        var foreign = await fx.SeedUserAsync("foreign@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var foreign = await fx.SeedUserAsync("foreign@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         fx.Db.Notifications.Add(new Notification { UserId = foreign.Id, Title = "Foreign", CreatedAt = Stamp });
         await fx.Db.SaveChangesAsync();
 
@@ -56,16 +56,16 @@ public sealed class NotificationInboxTests
             Assert.DoesNotContain(result.Data.Items, item => item.Id == alert.Id || item.Title == "Foreign");
         }
 
-        var employerOnly = await fx.SeedUserAsync("employer@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var employerOnly = await fx.SeedUserAsync("employer@example.com", "Str0ng!Pass1", AppRoles.Employer);
         await AddEmployerProfileAsync(fx, employerOnly, company);
         await AssertInboxAsync(employerOnly);
 
-        var candidate = await fx.SeedUserAsync("candidate@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var candidate = await fx.SeedUserAsync("candidate@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         fx.Db.Candidates.Add(new Candidate { UserId = candidate.Id, FullName = "Candidate" });
         await fx.Db.SaveChangesAsync();
         await AssertInboxAsync(candidate);
 
-        var dual = await fx.SeedUserAsync("dual@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var dual = await fx.SeedUserAsync("dual@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         await EnsureRoleAsync(fx, AppRoles.Employer);
         Assert.True((await fx.UserManager.AddToRoleAsync(dual, AppRoles.Employer)).Succeeded);
         fx.Db.Candidates.Add(new Candidate { UserId = dual.Id, FullName = "Dual" });
@@ -73,14 +73,14 @@ public sealed class NotificationInboxTests
         await AddEmployerProfileAsync(fx, dual, company);
         await AssertInboxAsync(dual);
 
-        var admin = await fx.SeedUserAsync("admin@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var admin = await fx.SeedUserAsync("admin@example.com", "Str0ng!Pass1", AppRoles.Admin);
         await AssertInboxAsync(admin);
 
-        var rejected = await fx.SeedUserAsync("rejected@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var rejected = await fx.SeedUserAsync("rejected@example.com", "Str0ng!Pass1", AppRoles.Employer);
         await AddEmployerProfileAsync(fx, rejected, company, MembershipStatus.Rejected);
         await AssertInboxAsync(rejected);
 
-        var inactive = await fx.SeedUserAsync("inactive@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var inactive = await fx.SeedUserAsync("inactive@example.com", "Str0ng!Pass1", AppRoles.Employer);
         await AddEmployerProfileAsync(fx, inactive, company, MembershipStatus.Active, isActive: false);
         await AssertInboxAsync(inactive);
     }

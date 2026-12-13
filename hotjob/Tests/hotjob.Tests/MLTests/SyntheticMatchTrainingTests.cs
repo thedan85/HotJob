@@ -23,7 +23,7 @@ public sealed class SyntheticMatchTrainingTests
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        var admin = await fx.SeedUserAsync("synthetic-admin@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var admin = await fx.SeedUserAsync("synthetic-admin@example.com", "Str0ng!Pass1", AppRoles.Admin);
 
         var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
         var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");

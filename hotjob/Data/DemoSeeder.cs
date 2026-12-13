@@ -899,7 +899,7 @@ public static class DemoSeeder
                     await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
             var ownerUser = await EnsureUserAsync(
-                userManager, $"owner.{slug}@example.com", "Owner123!", AppRoles.Employer, logger).ConfigureAwait(false);
+                userManager, $"owner.{slug}@example.com", "Owner123!Pass", AppRoles.Employer, logger).ConfigureAwait(false);
             var employer = await db.Employers
                 .FirstOrDefaultAsync(e => e.UserId == ownerUser.Id, cancellationToken)
                 .ConfigureAwait(false);

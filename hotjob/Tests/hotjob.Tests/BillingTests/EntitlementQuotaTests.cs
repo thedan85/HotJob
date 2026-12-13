@@ -30,7 +30,7 @@ public sealed class EntitlementQuotaTests
     private static async Task<(string UserId, int SkillId, int CategoryId, CompanyProfile Company)>
         SeedEmployerAsync(TestFixture fx)
     {
-        var user = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile
         {
             CompanyName = $"Co {Guid.NewGuid():N}",

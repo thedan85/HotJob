@@ -176,7 +176,7 @@ public sealed class AdminAuditHooksTests
         var company = new CompanyProfile { CompanyName = "Acme", Status = CompanyStatus.Pending };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
-        var admin = await fx.SeedUserAsync("admin@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var admin = await fx.SeedUserAsync("admin@example.com", "Str0ng!Pass1", AppRoles.Admin);
         fx.SignInAdmin(admin.Id, "admin@example.com");
         var service = fx.CreateCompanyAdminService();
 

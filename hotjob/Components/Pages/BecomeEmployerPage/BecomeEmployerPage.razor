@@ -10,6 +10,7 @@
 @using hotjob.Services.Account
 @using hotjob.Services.Authentication
 @using hotjob.Services.Common
+@using hotjob.Models.Users
 @using hotjob.Services.Company
 @inject AuthSession AuthSession
 @inject IAccountService AccountService
@@ -317,18 +318,29 @@
         try
         {
             userId = currentUserId;
-            alreadyEmployer = state.User.IsInRole("Employer");
             loadedFor = loadKey;
+
+            // The loaded profile decides, not the role claim alone: a Rejected
+            // membership can upgrade again. With no employer row on file, fall
+            // back to the claim (role without a row cannot happen in normal flow).
+            var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
+            if (profile.Success && profile.Data!.Employer is { } employerProfile)
+            {
+                alreadyEmployer = employerProfile.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending;
+            }
+            else
+            {
+                alreadyEmployer = state.User.IsInRole("Employer");
+            }
+
+            if (profile.Success)
+            {
+                form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
+                form.Position = profile.Data.Candidate?.Position;
+            }
 
             if (!alreadyEmployer)
             {
-                var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
-                if (profile.Success)
-                {
-                    form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
-                    form.Position = profile.Data.Candidate?.Position;
-                }
-
                 var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = 1 }));
                 if (result.Success)
                 {
@@ -433,9 +445,8 @@
             return;
         }
 
-        if (state.User.IsInRole("Employer"))
+        if (alreadyEmployer)
         {
-            alreadyEmployer = true;
             message = "You are already an employer.";
             return;
         }

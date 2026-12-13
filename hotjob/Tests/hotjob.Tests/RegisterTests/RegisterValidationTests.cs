@@ -9,7 +9,7 @@ public sealed class RegisterValidationTests
     private static RegisterAccountRequest ValidCandidate(string email = "cand@example.com") => new()
     {
         Email = email,
-        Password = "Str0ng!Pass",
+        Password = "Str0ng!Pass1",
         FullName = "Test Candidate",
         AccountType = AccountType.Candidate
     };
@@ -17,7 +17,7 @@ public sealed class RegisterValidationTests
     private static RegisterAccountRequest ValidEmployerNewCompany(string email = "emp@example.com") => new()
     {
         Email = email,
-        Password = "Str0ng!Pass",
+        Password = "Str0ng!Pass1",
         FullName = "Test Employer",
         Position = "HR",
         AccountType = AccountType.Employer,
@@ -70,6 +70,20 @@ public sealed class RegisterValidationTests
         var result = await fx.Service.RegisterAsync(req);
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task Register_SixCharComplexPassword_Rejected()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var req = ValidCandidate();
+        req.Password = "Aa1!aa";
+
+        var result = await fx.Service.RegisterAsync(req);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Null(await fx.UserManager.FindByEmailAsync(req.Email));
     }
 
     [Fact]

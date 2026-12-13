@@ -105,7 +105,7 @@ public sealed class AccountLockSafetyTests
         var admin = await fx.SeedUserAsync("admin@example.com", role: AppRoles.Admin);
         var target = await fx.SeedUserAsync("target@example.com");
         var login = await fx.AuthService.LoginAsync(
-            new hotjob.DTOs.Authentication.LoginRequest { Email = "target@example.com", Password = "Str0ng!Pass" });
+            new hotjob.DTOs.Authentication.LoginRequest { Email = "target@example.com", Password = "Str0ng!Pass1" });
         Assert.True(login.Success);
         fx.SignInAdmin(admin.Id, admin.Email!);
         Assert.True((await fx.CreateAdminService().SetUserActiveAsync(target.Id, active: false)).Success);
@@ -200,6 +200,29 @@ public sealed class AccountLockSafetyTests
         Assert.True(provider.SignIn(Tokens(fx, user)));
         Assert.True(await handler.RevalidateAsync(CancellationToken.None));
         Assert.True(session.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Circuit_SignsOutAfterAccessTokenExpiry()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+        Assert.True(session.IsAuthenticated);
+
+        clock.Advance(TimeSpan.FromMinutes(61));
+
+        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.False(session.IsAuthenticated);
     }
 
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)

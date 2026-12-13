@@ -17,6 +17,9 @@ public sealed class SeedOptions
 {
     public const string SectionName = "Seed";
 
+    /// <summary>Explicit opt-in to identity/demo seeding outside Development.</summary>
+    public bool Enabled { get; set; }
+
     public List<SeedAdminAccount> Admins { get; set; } = [];
 
     /// <summary>Admin email used for the initial admin account.</summary>

@@ -363,7 +363,7 @@ internal static class BroadcastTestSupport
     internal static async Task<ApplicationUser> SignInAdminAsync(TestFixture fx, string? email = null)
     {
         var admin = await fx.SeedUserAsync(
-            email ?? $"admin-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Admin);
+            email ?? $"admin-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Admin);
         // HttpContextAccessor is AsyncLocal: setting it inside an async helper is lost to the caller.
         // The circuit provider is a plain field and survives the helper boundary.
         fx.SignInAdminOnCircuit(admin.Id, admin.Email!);
@@ -377,7 +377,7 @@ internal static class BroadcastTestSupport
     {
         var user = await fx.SeedUserAsync(
             $"{prefix}-{Guid.NewGuid():N}@example.com",
-            "Str0ng!Pass",
+            "Str0ng!Pass1",
             roles.FirstOrDefault() ?? AppRoles.Candidate);
         foreach (var role in roles.Skip(1))
             Assert.True((await fx.UserManager.AddToRoleAsync(user, role)).Succeeded);

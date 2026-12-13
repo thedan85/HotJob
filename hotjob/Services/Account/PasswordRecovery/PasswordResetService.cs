@@ -28,8 +28,12 @@ public sealed partial class PasswordResetService(
         var address = email?.Trim();
         if (!cancellationToken.IsCancellationRequested &&
             address is { Length: > 0 and <= 254 } && new EmailAddressAttribute().IsValid(address) &&
-            limiter.TryAcquire(address, caller.IpAddress) && link.ResolveBaseUrl(baseUrl) is { } origin)
-            queue.TryEnqueue(new PasswordResetJob(address, origin));
+            limiter.TryAcquire(address, caller.IpAddress) && link.ResolveBaseUrl(baseUrl) is { } origin
+            && !queue.TryEnqueue(new PasswordResetJob(address, origin)))
+        {
+            // Generic response stays uniform; only the drop is logged (no email/token).
+            logger.LogWarning("Password reset enqueue dropped: queue full.");
+        }
 
         return Task.FromResult(ServiceResult<string>.Ok(RequestNotice));
     }

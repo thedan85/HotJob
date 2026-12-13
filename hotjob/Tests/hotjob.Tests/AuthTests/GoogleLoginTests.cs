@@ -15,7 +15,7 @@ public sealed class GoogleLoginTests
     public async Task LinkedGoogle_UnconfirmedMatchingEmail_RemovesPasswordBeforeConfirming()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("linked@example.com", "Str0ng!Pass");
+        var user = await fx.SeedUserAsync("linked@example.com", "Str0ng!Pass1");
         Assert.True((await fx.UserManager.AddLoginAsync(user,
             new UserLoginInfo("Google", ProviderKey, "Google"))).Succeeded);
         user.EmailConfirmed = false;
@@ -30,7 +30,7 @@ public sealed class GoogleLoginTests
     public async Task LinkedGoogle_UnconfirmedDifferentEmail_CannotIssueTokens()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass");
+        var user = await fx.SeedUserAsync("other@example.com", "Str0ng!Pass1");
         Assert.True((await fx.UserManager.AddLoginAsync(user,
             new UserLoginInfo("Google", ProviderKey, "Google"))).Succeeded);
         user.EmailConfirmed = false;
@@ -61,7 +61,7 @@ public sealed class GoogleLoginTests
     public async Task GoogleLogin_UnconfirmedLocalAccount_RemovesUntrustedPasswordAndConfirmsEmail()
     {
         await using var fx = await TestFixture.CreateAsync();
-        const string password = "Str0ng!Pass";
+        const string password = "Str0ng!Pass1";
         var user = await fx.SeedUserAsync("unconfirmed@example.com", password);
         user.EmailConfirmed = false;
         Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
@@ -131,7 +131,7 @@ public sealed class GoogleLoginTests
     public async Task GoogleLogin_LinkedAccount_PasswordLoginStillWorks()
     {
         await using var fx = await TestFixture.CreateAsync();
-        const string password = "Str0ng!Pass";
+        const string password = "Str0ng!Pass1";
         var user = await fx.SeedUserAsync("both@example.com", password);
 
         var google = await fx.AuthService.LoginWithGoogleAsync(

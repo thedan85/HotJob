@@ -91,9 +91,9 @@ public sealed class SharedBaseUrlFlowTests
             Assert.Equal(3, sender.Messages.Count);
             var urls = sender.Messages.Select(mail => WebUtility.HtmlDecode(
                 Regex.Match(mail.Body, "href=\"([^\"]+)\"").Groups[1].Value)).ToArray();
-            Assert.StartsWith(expected + "/reset-password?", urls[0]);
-            Assert.StartsWith(expected + "/confirm-email?", urls[1]);
-            Assert.StartsWith(expected + "/confirm-email?", urls[2]);
+            Assert.StartsWith(expected + "/reset-password#", urls[0]);
+            Assert.StartsWith(expected + "/confirm-email#", urls[1]);
+            Assert.StartsWith(expected + "/confirm-email#", urls[2]);
             Assert.All(urls, url => Assert.Equal(new Uri(expected).Authority, new Uri(url).Authority));
             Assert.Empty(log.Messages);
         }

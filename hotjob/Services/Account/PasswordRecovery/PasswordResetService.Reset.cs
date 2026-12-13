@@ -39,6 +39,9 @@ public sealed partial class PasswordResetService
             if (user is null || !user.IsActive || !await userManager.HasPasswordAsync(user))
                 return Invalid();
 
+            if (await userManager.CheckPasswordAsync(user, newPassword))
+                return ServiceResult.Fail(ServiceErrorType.Validation, "New password must differ from your current password.");
+
             // Identity verifies the protected token, validates policy, and rotates the stamp.
             // https://github.com/dotnet/aspnetcore/blob/v10.0.0/src/Identity/Extensions.Core/src/UserManager.cs
             var result = await userManager.ResetPasswordAsync(user, decoded, newPassword);
@@ -66,7 +69,7 @@ public sealed partial class PasswordResetService
             // The transaction has been disposed/rolled back before clearing tracked changes.
             dbContext.ChangeTracker.Clear();
             logger.LogWarning("Password reset failed ({FailureType}).", exception.GetType().Name);
-            return ServiceResult.Fail(ServiceErrorType.Validation, TemporaryFailure);
+            return ServiceResult.Fail(ServiceErrorType.ServiceUnavailable, TemporaryFailure);
         }
     }
 

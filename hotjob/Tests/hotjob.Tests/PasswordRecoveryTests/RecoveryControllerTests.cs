@@ -3,6 +3,7 @@ using hotjob.DTOs.Authentication;
 using hotjob.Services.Account;
 using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Common;
+using hotjob.Services.Common;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -37,11 +38,26 @@ public sealed class RecoveryControllerTests
             ResetResult = succeeds ? ServiceResult.Ok() : ServiceResult.Fail(ServiceErrorType.Validation, PasswordResetService.InvalidLink)
         };
         var response = await new AccountController(null!).ResetPassword(
-            new ResetPasswordRequest { Email = "user@example.test", Token = "dummy", NewPassword = "New123!Pass" },
+            new ResetPasswordRequest { Email = "user@example.test", Token = "dummy", NewPassword = "New123!Pass1" },
             recovery, CancellationToken.None);
         if (succeeds) Assert.IsType<NoContentResult>(response);
         else Assert.Equal([PasswordResetService.InvalidLink],
             Assert.IsAssignableFrom<IReadOnlyList<string>>(Assert.IsType<BadRequestObjectResult>(response).Value));
         Assert.NotNull(typeof(AccountController).GetMethod("ResetPassword")!.GetCustomAttributes(typeof(AllowAnonymousAttribute), false).SingleOrDefault());
+    }
+
+    [Fact]
+    public async Task Reset_ServiceUnavailable_Returns503()
+    {
+        var recovery = new StubRecoveryService
+        {
+            ResetResult = ServiceResult.Fail(ServiceErrorType.ServiceUnavailable, PasswordResetService.TemporaryFailure)
+        };
+        var response = await new AccountController(null!).ResetPassword(
+            new ResetPasswordRequest { Email = "user@example.test", Token = "dummy", NewPassword = "New123!Pass1" },
+            recovery, CancellationToken.None);
+
+        var objectResult = Assert.IsType<ObjectResult>(response);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, objectResult.StatusCode);
     }
 }

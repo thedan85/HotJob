@@ -1,10 +1,14 @@
 using System.Security.Claims;
+using HotJob.Dtos;
 using hotjob.Controllers;
 using hotjob.DTOs.Authentication;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.AspNetCore.Authentication;
@@ -147,7 +151,7 @@ public sealed class AuthControllerTests
         var controller = CreateController(stub);
 
         var action = await controller.Login(
-            new LoginRequest { Email = "user@example.com", Password = "Str0ng!Pass" },
+            new LoginRequest { Email = "user@example.com", Password = "Str0ng!Pass1" },
             CancellationToken.None);
 
         var ok = Assert.IsType<OkObjectResult>(action);
@@ -345,8 +349,28 @@ public sealed class AuthControllerTests
         Assert.Equal("session-cookie", stub.SeenSessionToken);
         Assert.Equal("user-1", body.UserId);
         Assert.Equal("Display Name", body.DisplayName);
+        Assert.Equal("no-store", controller.Response.Headers["Cache-Control"].ToString());
         // The refresh token must never leak into the JSON body (HttpOnly cookie only).
         Assert.DoesNotContain("session-cookie", System.Text.Json.JsonSerializer.Serialize(body));
+    }
+
+    [Fact]
+    public void AuthController_HasValidationEnvelope()
+    {
+        Assert.Single(typeof(AuthController).GetCustomAttributes(typeof(ApiValidationEnvelopeAttribute), inherit: false));
+
+        var httpContext = new DefaultHttpContext();
+        var context = new ActionExecutingContext(
+            new ActionContext(httpContext, new RouteData(), new ActionDescriptor()),
+            [], new Dictionary<string, object?>(), new object());
+        context.ModelState.AddModelError("Email", "The Email field is required.");
+
+        new ApiValidationEnvelopeAttribute().OnActionExecuting(context);
+
+        var badRequest = Assert.IsType<BadRequestObjectResult>(context.Result);
+        var envelope = Assert.IsType<ApiResponse<object>>(badRequest.Value);
+        Assert.False(envelope.Success);
+        Assert.Contains("The Email field is required.", envelope.Errors);
     }
 
     [Fact]
@@ -362,6 +386,7 @@ public sealed class AuthControllerTests
 
         Assert.IsType<UnauthorizedObjectResult>(action);
         Assert.Null(stub.SeenSessionToken);
+        Assert.Equal("no-store", controller.Response.Headers["Cache-Control"].ToString());
     }
 
     [Fact]

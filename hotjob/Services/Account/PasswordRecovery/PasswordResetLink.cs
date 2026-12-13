@@ -6,5 +6,5 @@ public sealed class PasswordResetLink(hotjob.Services.Email.PublicBaseUrlProvide
 
     public static string Build(string baseUrl, string email, string token) =>
         new Uri(new Uri(baseUrl.TrimEnd('/') + "/"), "reset-password").AbsoluteUri +
-        $"?email={Uri.EscapeDataString(email)}&token={Uri.EscapeDataString(token)}";
+        $"#email={Uri.EscapeDataString(email)}&token={Uri.EscapeDataString(token)}";
 }

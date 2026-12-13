@@ -11,7 +11,7 @@ public sealed class AdminTrainingLogTests
     public async Task GetTrainingLogs_ReturnsNewestFirstWithTrainer()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var trainer = await fx.SeedUserAsync("trainer@example.com", "Str0ng!Pass", "Admin");
+        var trainer = await fx.SeedUserAsync("trainer@example.com", "Str0ng!Pass1", "Admin");
 
         fx.Db.ModelTrainingLogs.AddRange(
             new ModelTrainingLog

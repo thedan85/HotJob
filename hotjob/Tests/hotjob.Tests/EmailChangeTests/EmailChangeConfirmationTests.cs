@@ -21,12 +21,12 @@ public sealed class EmailChangeConfirmationTests
         await using var fx = await TestFixture.CreateAsync();
         var user = await EmailChangeServiceTests.CreateCandidate(fx);
         var oldReset = await fx.UserManager.GeneratePasswordResetTokenAsync(user);
-        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
+        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
         Assert.True(login.Success);
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var code = Code(sender);
         Assert.False((await service.ConfirmAsync(begin.Data!, "xxxxxx")).Success);
         Assert.True((await service.ConfirmAsync(begin.Data!, code)).Success);
@@ -41,8 +41,8 @@ public sealed class EmailChangeConfirmationTests
         Assert.Equal("old@example.test", sender.Messages[1].To);
         Assert.Contains("n***@example.test", sender.Messages[1].Body);
         Assert.DoesNotContain(code, sender.Messages[1].Body);
-        Assert.True((await fx.AuthService.LoginAsync(new LoginRequest { Email = "new@example.test", Password = "Str0ng!Pass" })).Success);
-        Assert.False((await fx.AuthService.LoginAsync(new LoginRequest { Email = "old@example.test", Password = "Str0ng!Pass" })).Success);
+        Assert.True((await fx.AuthService.LoginAsync(new LoginRequest { Email = "new@example.test", Password = "Str0ng!Pass1" })).Success);
+        Assert.False((await fx.AuthService.LoginAsync(new LoginRequest { Email = "old@example.test", Password = "Str0ng!Pass1" })).Success);
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var code = Code(sender);
         var other = await fx.SeedUserAsync("other@example.test");
         EmailChangeServiceTests.SignIn(fx, other.Id);
@@ -73,8 +73,8 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
-        Assert.True((await fx.UserManager.ChangePasswordAsync(user, "Str0ng!Pass", "N3w!Password")).Succeeded);
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
+        Assert.True((await fx.UserManager.ChangePasswordAsync(user, "Str0ng!Pass1", "N3w!Password")).Succeeded);
         Assert.False((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
     }
 
@@ -86,7 +86,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         for (var i = 0; i < 5; i++) Assert.False((await service.ConfirmAsync(begin.Data!, "bad")).Success);
         Assert.False((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
     }
@@ -96,13 +96,13 @@ public sealed class EmailChangeConfirmationTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await EmailChangeServiceTests.CreateCandidate(fx);
-        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
+        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = new EmailChangeService(fx.AuthStateProvider, fx.UserManager, fx.Db, new CircuitDbGate(),
             new EmailChangeChallengeStore(TimeProvider.System), new EmailChangeEmail(sender),
             new FailAfterRevocation(fx.AuthService), NullLogger<EmailChangeService>.Instance);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.False((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
         fx.Db.ChangeTracker.Clear();
         var reloaded = await fx.UserManager.FindByIdAsync(user.Id);
@@ -123,7 +123,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.True((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
         fx.Db.ChangeTracker.Clear();
         var stored = await fx.Db.Candidates.SingleAsync(c => c.UserId == user.Id);
@@ -148,7 +148,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var code = Code(sender);
         var results = await Task.WhenAll(service.ConfirmAsync(begin.Data!, code), service.ConfirmAsync(begin.Data!, code));
         Assert.Single(results, result => result.Success);
@@ -163,7 +163,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         var code = Code(sender);
         sender.Fail = true;
         Assert.True((await service.ConfirmAsync(begin.Data!, code)).Success);
@@ -179,7 +179,7 @@ public sealed class EmailChangeConfirmationTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.True((await fx.UserManager.AddLoginAsync(user, new UserLoginInfo("Google", "provider-key", "Google"))).Succeeded);
         Assert.False((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
     }
@@ -193,7 +193,7 @@ public sealed class EmailChangeConfirmationTests
         var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender, new EmailChangeChallengeStore(clock), clock);
-        var begin = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var begin = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         clock.Advance(TimeSpan.FromMinutes(10));
         Assert.False((await service.ConfirmAsync(begin.Data!, Code(sender))).Success);
     }

@@ -45,6 +45,13 @@ public sealed class AccountStatusCircuitHandler(
         if (string.IsNullOrEmpty(userId))
             return true;
 
+        if (timeProvider.GetUtcNow().UtcDateTime >= tokens!.AccessTokenExpiresAtUtc)
+        {
+            logger.LogInformation("Signing out circuit for user {UserId}: access token expired.", userId);
+            authStateProvider.SignOut();
+            return false;
+        }
+
         // Own scope: the circuit's DbContext may be in use by a component right now.
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();

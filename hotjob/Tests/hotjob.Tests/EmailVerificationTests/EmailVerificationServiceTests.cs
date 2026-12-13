@@ -60,7 +60,8 @@ public sealed class EmailVerificationServiceTests
         var url = EmailVerificationLink.Build("https://example.test/app/", "id+&", "token/+=",
             "a+b@example.test");
         var uri = new Uri(url);
-        var query = QueryHelpers.ParseQuery(uri.Query);
+        Assert.Empty(uri.Query);
+        var query = QueryHelpers.ParseQuery(uri.Fragment.TrimStart('#'));
         Assert.Equal("/app/confirm-email", uri.AbsolutePath);
         Assert.Equal("id+&", query["userId"].ToString());
         Assert.Equal("token/+=", query["token"].ToString());

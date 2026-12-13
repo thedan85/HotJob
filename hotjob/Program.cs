@@ -41,7 +41,8 @@ builder.Services.AddSingleton<VerificationResendQueue>();
 builder.Services.AddSingleton(sp => new VerificationResendService(
     sp.GetRequiredService<VerificationResendQueue>(),
     new PasswordResetRateLimiter(sp.GetRequiredService<TimeProvider>()),
-    sp.GetRequiredService<PublicBaseUrlProvider>()));
+    sp.GetRequiredService<PublicBaseUrlProvider>(),
+    sp.GetRequiredService<ILogger<VerificationResendService>>()));
 builder.Services.AddHostedService<VerificationResendWorker>();
 
 builder.Services.AddRazorComponents()
@@ -101,6 +102,7 @@ builder.Services.AddSwaggerGen(options =>
 });
 builder.Services.AddAuthorization();
 builder.Services.AddAuthorizationCore();
+builder.Services.AddAuthRateLimiter();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddHttpContextAccessor();
 builder.Services.Configure<SeedOptions>(
@@ -139,7 +141,7 @@ var jwtAudience = jwtSection["Audience"];
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     {
         options.User.RequireUniqueEmail = true;
-        options.Password.RequiredLength = 6;
+        options.Password.RequiredLength = 12;
         options.Password.RequireDigit = true;
         options.Password.RequireUppercase = true;
         options.Password.RequireLowercase = true;
@@ -275,20 +277,28 @@ await using (var scope = app.Services.CreateAsyncScope())
         db,
         logger,
         cancellationToken);
-    await IdentitySeeder.SeedAsync(
-        services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
+    var seedOptions = services.GetRequiredService<IOptions<SeedOptions>>().Value;
+    if (app.Environment.IsDevelopment() || seedOptions.Enabled)
+    {
+        await IdentitySeeder.SeedAsync(
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+                db,
+            seedOptions,
+            logger,
+            cancellationToken);
+        await DemoSeeder.SeedAsync(
             db,
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
-    await DemoSeeder.SeedAsync(
-        db,
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
-        services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            seedOptions,
+            logger,
+            cancellationToken);
+    }
+    else
+    {
+        logger.LogInformation("Identity/demo seeding skipped: not Development and Seed:Enabled is false.");
+    }
 }
 
 // Configure the HTTP request pipeline.
@@ -322,6 +332,7 @@ app.UseExceptionHandler();
 app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.UseAntiforgery();
 
 app.MapControllers();

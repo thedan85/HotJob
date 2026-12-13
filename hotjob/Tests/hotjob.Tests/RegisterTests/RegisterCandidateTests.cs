@@ -12,7 +12,7 @@ public sealed class RegisterCandidateTests
     private static RegisterAccountRequest ValidCandidate(string email = "cand@example.com") => new()
     {
         Email = email,
-        Password = "Str0ng!Pass",
+        Password = "Str0ng!Pass1",
         FullName = "Test Candidate",
         AccountType = AccountType.Candidate
     };
@@ -61,7 +61,7 @@ public sealed class RegisterCandidateTests
     }
 
     [Fact]
-    public async Task RegisterCandidate_DuplicateEmail_ReturnsConflict()
+    public async Task RegisterCandidate_DuplicateEmail_ReturnsGenericAccepted()
     {
         await using var fx = await TestFixture.CreateAsync();
         var first = await fx.Service.RegisterAsync(ValidCandidate("dup@example.com"));
@@ -69,27 +69,27 @@ public sealed class RegisterCandidateTests
 
         var second = await fx.Service.RegisterAsync(ValidCandidate("dup@example.com"));
 
-        Assert.False(second.Success);
-        Assert.Equal(ServiceErrorType.Conflict, second.ErrorType);
-        Assert.Contains(second.Errors, e => e.Contains("already exists", StringComparison.OrdinalIgnoreCase));
+        // Indistinguishable from a fresh acceptance: no enumeration oracle.
+        Assert.True(second.Success, string.Join("; ", second.Errors));
+        Assert.Equal(first.Data!.Email, second.Data!.Email);
+        Assert.Equal(first.Data.HasCandidateProfile, second.Data.HasCandidateProfile);
+        Assert.Equal(first.Data.HasEmployerProfile, second.Data.HasEmployerProfile);
+        Assert.Empty(second.Errors);
+        Assert.Equal(1, await fx.Db.Users.CountAsync(u => u.Email == "dup@example.com"));
+        Assert.Equal(1, await fx.Db.Candidates.CountAsync());
     }
 
     [Fact]
-    public async Task RegisterCandidate_DuplicateEmail_DifferentCase_ConflictOrValidation()
+    public async Task RegisterCandidate_DuplicateEmail_DifferentCase_ReturnsGenericAccepted()
     {
-        // Documents current behaviour: FindByEmailAsync is case-insensitive (Identity normalization),
-        // but the Trim-only check at service level may differ from store normalization.
         await using var fx = await TestFixture.CreateAsync();
         var first = await fx.Service.RegisterAsync(ValidCandidate("Case@Test.com"));
         Assert.True(first.Success);
 
         var second = await fx.Service.RegisterAsync(ValidCandidate("case@test.com"));
 
-        Assert.False(second.Success);
-        // Either an explicit Conflict pre-check or an Identity DuplicateEmail/Validation failure is acceptable.
-        Assert.True(
-            second.ErrorType is ServiceErrorType.Conflict or ServiceErrorType.Validation,
-            $"Expected Conflict or Validation, got {second.ErrorType}: {string.Join("; ", second.Errors)}");
+        Assert.True(second.Success, string.Join("; ", second.Errors));
+        Assert.Equal(1, await fx.Db.Users.CountAsync());
     }
 
     [Fact]

@@ -84,7 +84,7 @@ public sealed class InterviewNotificationTests
 
     private static async Task<string> SeedEmployerAsync(TestFixture fx, int companyId)
     {
-        var user = await fx.SeedUserAsync($"hr-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync($"hr-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = user.Id,
@@ -115,7 +115,7 @@ public sealed class InterviewNotificationTests
         TestFixture fx, bool active = true)
     {
         var user = await fx.SeedUserAsync(
-            $"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            $"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         if (!active)
         {
             user.IsActive = false;

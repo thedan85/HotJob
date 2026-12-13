@@ -12,7 +12,7 @@ public sealed class RegisterEmployerTests
     private static RegisterAccountRequest NewCompanyEmployer(string email, string company = "Acme Corp") => new()
     {
         Email = email,
-        Password = "Str0ng!Pass",
+        Password = "Str0ng!Pass1",
         FullName = "Owner Person",
         Position = "Founder",
         AccountType = AccountType.Employer,
@@ -73,7 +73,7 @@ public sealed class RegisterEmployerTests
         var joiner = new RegisterAccountRequest
         {
             Email = "joiner@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Joiner Person",
             AccountType = AccountType.Employer,
             CompanyProfileId = companyId
@@ -95,7 +95,7 @@ public sealed class RegisterEmployerTests
         var req = new RegisterAccountRequest
         {
             Email = "ghost@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Ghost Person",
             AccountType = AccountType.Employer,
             CompanyProfileId = 999999
@@ -121,7 +121,7 @@ public sealed class RegisterEmployerTests
         var result = await fx.Service.RegisterAsync(new RegisterAccountRequest
         {
             Email = "rej@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Rej Person",
             AccountType = AccountType.Employer,
             CompanyProfileId = banned.Id
@@ -169,7 +169,7 @@ public sealed class RegisterEmployerTests
         var result = await fx.Service.RegisterAsync(new RegisterAccountRequest
         {
             Email = "ok@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Ok Person",
             AccountType = AccountType.Employer,
             CompanyProfileId = approved.Id
