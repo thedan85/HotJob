@@ -117,6 +117,7 @@ public sealed class EmployerInterviewsPageTests
             collection.AddAuthorizationCore();
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
+            collection.AddSingleton<hotjob.Services.Authentication.CvDownloadTicketService>(new hotjob.Services.Authentication.CvDownloadTicketService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient" }), TimeProvider.System));
             collection.AddSingleton<AuthenticationStateProvider>(new TestAuthProvider());
             collection.AddSingleton<IApplicantService>(new FakeApplicants());
             collection.AddSingleton<IInterviewService>(interviews);

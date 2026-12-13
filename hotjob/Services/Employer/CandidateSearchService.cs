@@ -64,32 +64,30 @@ public sealed class CandidateSearchService(
         int totalCount;
         if (query.MinYears is { } minYears && minYears > 0)
         {
-            // Per-skill max is aggregated in the database; only the small
-            // (candidate, skill, maxYears) rows are materialized to apply the
-            // MinYears sum filter, then paging happens before detail fetches.
-            var basics = await orderedQuery
-                .Select(candidate => new { candidate.Id, candidate.BoostUntil })
-                .ToListAsync(cancellationToken);
-            var basicIds = basics.Select(row => row.Id).ToList();
-            var aggregated = basicIds.Count == 0
-                ? new List<SkillRow>()
-                : await dbContext.ResumeSkills
-                    .AsNoTracking()
-                    .Where(skill => basicIds.Contains(skill.Resume.CandidateId)
-                        && (skillIdSet.Count == 0 || skillIdSet.Contains(skill.SkillId)))
-                    .GroupBy(skill => new { skill.Resume.CandidateId, skill.SkillId, skill.Skill.Name })
-                    .Select(group => new SkillRow(
-                        group.Key.CandidateId, group.Key.SkillId, group.Key.Name, group.Max(skill => skill.YearsOfExperience)))
-                    .ToListAsync(cancellationToken);
-            var matchingYearsByCandidate = aggregated
-                .GroupBy(row => row.CandidateId)
-                .ToDictionary(group => group.Key, group => group.Sum(row => row.YearsOfExperience));
-            var filteredIds = basics
-                .Where(row => matchingYearsByCandidate.GetValueOrDefault(row.Id) >= minYears)
+            // Push the per-skill-max sum into a database subquery so count/skip/take
+            // happen before any candidate rows are materialized.
+            var withYears = candidates
+                .Select(candidate => new
+                {
+                    candidate.Id,
+                    candidate.BoostUntil,
+                    MatchingYears = (skillIdSet.Count == 0
+                            ? candidate.Resumes.SelectMany(resume => resume.ResumeSkills)
+                            : candidate.Resumes.SelectMany(resume => resume.ResumeSkills
+                                .Where(skill => skillIdSet.Contains(skill.SkillId))))
+                        .GroupBy(skill => skill.SkillId)
+                        .Select(group => group.Max(skill => skill.YearsOfExperience))
+                        .Sum()
+                })
+                .Where(row => row.MatchingYears >= minYears)
+                .OrderByDescending(row => row.BoostUntil != null && row.BoostUntil > now)
+                .ThenByDescending(row => row.Id);
+            totalCount = await withYears.CountAsync(cancellationToken);
+            var pageIds = await withYears
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
                 .Select(row => row.Id)
-                .ToList();
-            totalCount = filteredIds.Count;
-            var pageIds = filteredIds.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+                .ToListAsync(cancellationToken);
             var pageRows = pageIds.Count == 0
                 ? new List<CandidateRow>()
                 : await orderedQuery

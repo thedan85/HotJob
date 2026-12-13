@@ -18,7 +18,9 @@ internal sealed class DocxArchiveGuard
             if (!names.Add(name) || name.StartsWith('/') || name.Contains('\\') || name.Contains(':')
                 || name.Split('/').Any(p => p is "." or "..")) throw new InvalidDataException();
             if (name.Contains("vbaproject", StringComparison.OrdinalIgnoreCase)
-                || name.Split('/').Any(part => part.StartsWith("activeX", StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException();
+                || name.Split('/').Any(part => part.StartsWith("activeX", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(part, "embeddings", StringComparison.OrdinalIgnoreCase)
+                    || part.StartsWith("oleObject", StringComparison.OrdinalIgnoreCase))) throw new InvalidDataException();
             if (entry.Length > 10 * 1024 * 1024 || entry.Length > Math.Max(1, entry.CompressedLength) * 200L)
                 throw new InvalidDataException();
             using var content = entry.Open();

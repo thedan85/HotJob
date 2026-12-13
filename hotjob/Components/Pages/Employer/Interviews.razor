@@ -18,6 +18,7 @@
 @inject CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
+@inject hotjob.Services.Authentication.CvDownloadTicketService DownloadTickets
 
 <PageTitle>Applicants | HotJob</PageTitle>
 
@@ -212,7 +213,7 @@
                                             }
                                             @if (SafeUrl(selected.SnapshotFileUrl) is { } snapshotUrl)
                                             {
-                                                <a href="@UploadUrlPolicy.WithAccessToken(snapshotUrl, AuthSession.Tokens?.AccessToken)" target="_blank" rel="noopener noreferrer">Open resume snapshot</a>
+                                                <a href="@DownloadTickets.UrlFor(AuthSession.Tokens?.UserId, AuthSession.Tokens?.StampFingerprint, snapshotUrl)" target="_blank" rel="noopener noreferrer">Open resume snapshot</a>
                                             }
                                         </div>
                                     </div>

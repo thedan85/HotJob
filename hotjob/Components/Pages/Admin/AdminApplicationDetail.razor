@@ -6,6 +6,7 @@
 @using hotjob.Services.Common
 @inject IAdminApplicationService ApplicationService
 @inject AuthSession AuthSession
+@inject hotjob.Services.Authentication.CvDownloadTicketService DownloadTickets
 
 <PageTitle>Application detail | HotJob</PageTitle>
 
@@ -67,7 +68,7 @@
                             <div><dt>Title</dt><dd>@cv.Title</dd></div>
                             @if (!string.IsNullOrWhiteSpace(cv.FileUrl))
                             {
-                                <div><dt>File</dt><dd><a href="@UploadUrlPolicy.WithAccessToken(cv.FileUrl, AuthSession.Tokens?.AccessToken)" target="_blank" rel="noopener">Open attached CV</a></dd></div>
+                                <div><dt>File</dt><dd><a href="@DownloadTickets.UrlFor(AuthSession.Tokens?.UserId, AuthSession.Tokens?.StampFingerprint, cv.FileUrl)" target="_blank" rel="noopener">Open attached CV</a></dd></div>
                             }
                         </dl>
                         @if (!string.IsNullOrWhiteSpace(cv.Summary))
@@ -109,7 +110,7 @@
                         <p class="workspace-sub">@detail.SnapshotSummary</p>
                         @if (!string.IsNullOrWhiteSpace(detail.SnapshotFileUrl))
                         {
-                            <a href="@UploadUrlPolicy.WithAccessToken(detail.SnapshotFileUrl, AuthSession.Tokens?.AccessToken)" target="_blank" rel="noopener">Open attached CV</a>
+                            <a href="@DownloadTickets.UrlFor(AuthSession.Tokens?.UserId, AuthSession.Tokens?.StampFingerprint, detail.SnapshotFileUrl)" target="_blank" rel="noopener">Open attached CV</a>
                         }
                     }
                     else

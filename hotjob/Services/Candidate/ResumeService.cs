@@ -183,6 +183,8 @@ public sealed class ResumeService(
         if (!candidate.Success)
             return ServiceResult.Fail(candidate.ErrorType!.Value, candidate.Errors);
 
+        await DrainPendingRechecksAsync(candidate.Data, cancellationToken);
+
         string? storedFileUrl;
         await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
@@ -278,6 +280,8 @@ public sealed class ResumeService(
         var candidate = await ResolveCandidateAsync(userId, cancellationToken);
         if (!candidate.Success)
             return ServiceResult<ResumeDetailDto>.Fail(candidate.ErrorType!.Value, candidate.Errors);
+        await DrainPendingRechecksAsync(candidate.Data, cancellationToken);
+
         if (length > CvFileStorage.MaxFileSizeBytes)
         {
             return ServiceResult<ResumeDetailDto>.Fail(
@@ -339,6 +343,8 @@ public sealed class ResumeService(
         var candidate = await ResolveCandidateAsync(userId, cancellationToken);
         if (!candidate.Success)
             return ServiceResult<ResumeDetailDto>.Fail(candidate.ErrorType!.Value, candidate.Errors);
+
+        await DrainPendingRechecksAsync(candidate.Data, cancellationToken);
 
         string? previousUrl = null;
         await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
@@ -419,22 +425,8 @@ public sealed class ResumeService(
 
         try
         {
-            if (await dbContext.Resumes.AnyAsync(row => row.FileUrl == fileUrl, cancellationToken)
-                || await dbContext.Applications.AnyAsync(
-                    row => row.SnapshotFileUrl == fileUrl, cancellationToken))
+            if (await IsFileStillReferencedAsync(fileUrl, candidateId, cancellationToken))
                 return;
-
-            // JSON may be escaped or use camelCase. Parse it rather than searching its raw text.
-            // Null JSON is legacy data covered by SnapshotFileUrl; unknown non-null JSON is unsafe.
-            var snapshots = await dbContext.Applications.AsNoTracking()
-                .Where(row => row.CandidateId == candidateId && row.SnapshotJson != null)
-                .Select(row => row.SnapshotJson!)
-                .ToListAsync(cancellationToken);
-            foreach (var json in snapshots)
-            {
-                if (SnapshotMayReferenceFile(json, fileUrl))
-                    return;
-            }
 
             if (!await fileStorage.DeleteAsync(fileUrl, cancellationToken))
             {
@@ -444,13 +436,85 @@ public sealed class ResumeService(
         }
         catch (Exception)
         {
-            // The database write already succeeded. Keep the file on uncertainty or cleanup failure.
+            // The database write already succeeded. Keep the file on uncertainty or cleanup failure
+            // and record it for a rechecked retry on a later file operation.
             // Do not log snapshot JSON, file URLs or exception messages containing personal data.
             logger.LogWarning("CV cleanup for resume {ResumeId} could not be completed; the saved change remains successful.",
                 resumeId);
+            try
+            {
+                await fileStorage.RecordPendingDeleteAsync(fileUrl, CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                logger.LogWarning("CV cleanup recording for resume {ResumeId} could not be completed.", resumeId);
+            }
         }
     }
 
+    private async Task<bool> IsFileStillReferencedAsync(
+        string fileUrl, int candidateId, CancellationToken cancellationToken)
+    {
+        if (await dbContext.Resumes.AnyAsync(row => row.FileUrl == fileUrl, cancellationToken)
+            || await dbContext.Applications.AnyAsync(
+                row => row.SnapshotFileUrl == fileUrl, cancellationToken))
+            return true;
+
+        // JSON may be escaped or use camelCase. Parse it rather than searching its raw text.
+        // Null JSON is legacy data covered by SnapshotFileUrl; unknown non-null JSON is unsafe.
+        var snapshots = await dbContext.Applications.AsNoTracking()
+            .Where(row => row.CandidateId == candidateId && row.SnapshotJson != null)
+            .Select(row => row.SnapshotJson!)
+            .ToListAsync(cancellationToken);
+        foreach (var json in snapshots)
+        {
+            if (SnapshotMayReferenceFile(json, fileUrl))
+                return true;
+        }
+        return false;
+    }
+
+    private async Task DrainPendingRechecksAsync(int candidateId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var urls = await fileStorage.ReadPendingRecheckUrlsAsync(cancellationToken);
+            foreach (var url in urls)
+            {
+                if (!TryParseOwnerCandidateId(url, out var ownerId) || ownerId != candidateId)
+                    continue;
+
+                bool referenced;
+                try
+                {
+                    referenced = await IsFileStillReferencedAsync(url, candidateId, cancellationToken);
+                }
+                catch (Exception)
+                {
+                    continue;
+                }
+
+                if (!referenced)
+                    await fileStorage.DeleteAsync(url, cancellationToken);
+                await fileStorage.CompletePendingRecheckAsync(url, cancellationToken);
+            }
+        }
+        catch (Exception)
+        {
+            logger.LogWarning("Pending CV cleanup for candidate {CandidateId} could not be completed.", candidateId);
+        }
+    }
+
+    private static bool TryParseOwnerCandidateId(string? fileUrl, out int candidateId)
+    {
+        candidateId = 0;
+        if (string.IsNullOrWhiteSpace(fileUrl)
+            || !fileUrl.StartsWith(CvFileStorage.PublicPrefix, StringComparison.Ordinal))
+            return false;
+        var remainder = fileUrl[CvFileStorage.PublicPrefix.Length..];
+        var slash = remainder.IndexOf('/');
+        return slash > 0 && int.TryParse(remainder[..slash], out candidateId);
+    }
     private static bool SnapshotMayReferenceFile(string json, string fileUrl)
     {
         try

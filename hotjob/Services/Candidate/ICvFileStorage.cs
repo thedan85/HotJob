@@ -30,4 +30,14 @@ public interface ICvFileStorage
     /// <param name="fullPath">Local path when the URL is valid.</param>
     /// <returns>True when the URL resolves inside the storage root.</returns>
     bool TryResolvePath(string? relativeUrl, out string fullPath);
+
+    /// <summary>Records a file whose reference check failed before deletion, for a later rechecked retry. Default: no record.</summary>
+    Task RecordPendingDeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    /// <summary>URLs recorded for rechecked retry. Default: none.</summary>
+    Task<IReadOnlyList<string>> ReadPendingRecheckUrlsAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
+
+    /// <summary>Removes one rechecked-retry record after it completes. Default: no-op.</summary>
+    Task CompletePendingRecheckAsync(string? relativeUrl, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }

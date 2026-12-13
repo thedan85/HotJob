@@ -10,7 +10,7 @@ internal sealed record ValidatedCvFile(byte[] Bytes, string Extension);
 internal static class CvFileValidation
 {
     public const long MaxFileSizeBytes = 5 * 1024 * 1024;
-    private const string InvalidSignature = "The selected file is not a valid PDF, DOC or DOCX file.";
+    private const string InvalidSignature = "The selected file is not a valid PDF or DOCX file.";
 
     public static ServiceResult<string> ValidateMetadata(string? fileName, long? reportedLength)
     {
@@ -22,8 +22,8 @@ internal static class CvFileValidation
             || !string.Equals(name, Path.GetFileName(name), StringComparison.Ordinal))
             return Fail("The file name is invalid.");
         var extension = Path.GetExtension(name).ToLowerInvariant();
-        return extension is ".pdf" or ".doc" or ".docx"
-            ? ServiceResult<string>.Ok(extension) : Fail("Only PDF, DOC and DOCX files are supported.");
+        return extension is ".pdf" or ".docx"
+            ? ServiceResult<string>.Ok(extension) : Fail("Only PDF and DOCX files are supported.");
     }
 
     public static async Task<byte[]> ReadHeaderAsync(Stream file, CancellationToken ct, bool boundWaiting = false)
@@ -49,7 +49,6 @@ internal static class CvFileValidation
             ".pdf" => header.StartsWith("%PDF-"u8),
             ".docx" => header.StartsWith(new byte[] { 0x50, 0x4b, 3, 4 })
                 || header.StartsWith(new byte[] { 0x50, 0x4b, 5, 6 }),
-            ".doc" => header.StartsWith(new byte[] { 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1 }),
             _ => false
         };
         return valid ? ServiceResult.Ok() : ServiceResult.Fail(ServiceErrorType.Validation, InvalidSignature);
@@ -102,12 +101,12 @@ internal static class CvFileValidation
                         if (document.NumberOfPages < 1)
                             return ServiceResult.Fail(ServiceErrorType.Validation, InvalidSignature);
                     }
+                    ct.ThrowIfCancellationRequested();
+                    if (PdfStreamScanner.HasJavaScriptAction(PdfStreamScanner.Parse(bytes, ct).ObjectTexts))
+                        return ServiceResult.Fail(ServiceErrorType.Validation, InvalidSignature);
                     break;
                 case ".docx":
                     new DocxArchiveGuard().Validate(bytes, ct);
-                    break;
-                case ".doc":
-                    // shortcut: legacy .doc has no structural parser here; keep the magic-byte check only.
                     break;
             }
         }

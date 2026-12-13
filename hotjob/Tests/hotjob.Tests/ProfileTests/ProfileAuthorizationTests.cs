@@ -144,6 +144,7 @@ public sealed class ProfileAuthorizationTests
             collection.AddCascadingAuthenticationState();
             collection.AddSingleton(session);
             collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(new hotjob.Services.Authentication.TokenService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient", AccessTokenMinutes = 60 })));
+            collection.AddSingleton<hotjob.Services.Authentication.CvDownloadTicketService>(new hotjob.Services.Authentication.CvDownloadTicketService(Microsoft.Extensions.Options.Options.Create(new hotjob.Services.Authentication.JwtOptions { SecretKey = "test-secret-key-at-least-32-chars-long", Issuer = "HotJobTest", Audience = "HotJobTestClient" }), TimeProvider.System));
             collection.AddSingleton<HotJobAuthStateProvider>();
             collection.AddSingleton<AuthenticationStateProvider>(
                 services => services.GetRequiredService<HotJobAuthStateProvider>());

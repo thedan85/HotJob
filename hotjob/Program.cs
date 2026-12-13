@@ -218,6 +218,10 @@ builder.Services.AddSingleton<hotjob.Services.Account.EmailChange.EmailChangeCha
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.EmailChangeEmail>();
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.IEmailChangeService, hotjob.Services.Account.EmailChange.EmailChangeService>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddSingleton<hotjob.Services.Authentication.CvDownloadTicketService>(services =>
+    new hotjob.Services.Authentication.CvDownloadTicketService(
+        services.GetRequiredService<IOptions<JwtOptions>>(),
+        services.GetRequiredService<TimeProvider>()));
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<AuthSession>();
 builder.Services.AddScoped<HotJobAuthStateProvider>();
@@ -275,13 +279,32 @@ try
             var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
             if (!File.Exists(destination))
+            {
                 File.Move(legacyFile, destination);
+            }
+            else if (new FileInfo(destination).Length == new FileInfo(legacyFile).Length)
+            {
+                // Destination was already migrated by an earlier partial run:
+                // verify by size, then remove the anonymously served copy.
+                File.Delete(legacyFile);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"CV migration destination already exists with a different size: {destination}");
+            }
         }
+
+        if (Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories).Any())
+            throw new InvalidOperationException("Legacy CV files remain under wwwroot after migration.");
     }
 }
 catch (Exception exception)
 {
-    app.Logger.LogError(exception, "Could not migrate legacy CV files out of wwwroot.");
+    // Fail startup rather than serve with CVs still reachable as static files.
+    throw new InvalidOperationException(
+        "Legacy CV migration out of wwwroot failed; refusing to start with anonymously downloadable CVs.",
+        exception);
 }
 
 await using (var scope = app.Services.CreateAsyncScope())

@@ -19,6 +19,7 @@ public sealed class CvFileStorage : ICvFileStorage
     public const string PublicPrefix = UploadUrlPolicy.LocalPrefix;
 
     private const string PendingDeleteFileName = ".pending-delete.txt";
+    private const string RecheckPrefix = "recheck:";
 
     private readonly string fullRoot;
     private readonly string pendingPath;
@@ -59,7 +60,22 @@ public sealed class CvFileStorage : ICvFileStorage
         if (!validated.Success)
             return ServiceResult<string>.Fail(validated.ErrorType!.Value, validated.Errors);
 
-        var structure = CvFileValidation.ValidateStructure(validated.Data!.Bytes, validated.Data.Extension, cancellationToken);
+        ServiceResult structure;
+        using (var structureDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            structureDeadline.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                structure = await Task.Run(
+                    () => CvFileValidation.ValidateStructure(validated.Data!.Bytes, validated.Data.Extension, structureDeadline.Token),
+                    CancellationToken.None).WaitAsync(structureDeadline.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return ServiceResult<string>.Fail(ServiceErrorType.Validation,
+                    "We could not read the file. Please try again or fill in manually.");
+            }
+        }
         if (!structure.Success)
             return ServiceResult<string>.Fail(structure.ErrorType!.Value, structure.Errors);
 
@@ -161,6 +177,85 @@ public sealed class CvFileStorage : ICvFileStorage
         }
     }
 
+    public Task RecordPendingDeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(relativeUrl))
+            return Task.CompletedTask;
+
+        lock (pendingGate)
+        {
+            try
+            {
+                Directory.CreateDirectory(fullRoot);
+                File.AppendAllText(pendingPath, RecheckPrefix + relativeUrl + Environment.NewLine);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(exception, "Could not record a pending CV recheck.");
+            }
+        }
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<string>> ReadPendingRecheckUrlsAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (pendingGate)
+        {
+            if (!File.Exists(pendingPath))
+                return Task.FromResult<IReadOnlyList<string>>([]);
+            try
+            {
+                var urls = File.ReadAllLines(pendingPath)
+                    .Select(line => line.Trim())
+                    .Where(line => line.StartsWith(RecheckPrefix, StringComparison.Ordinal))
+                    .Select(line => line[RecheckPrefix.Length..])
+                    .Where(url => url.Length > 0)
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                return Task.FromResult<IReadOnlyList<string>>(urls);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(exception, "Could not read pending CV rechecks.");
+                return Task.FromResult<IReadOnlyList<string>>([]);
+            }
+        }
+    }
+
+    public Task CompletePendingRecheckAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(relativeUrl))
+            return Task.CompletedTask;
+
+        lock (pendingGate)
+        {
+            if (!File.Exists(pendingPath))
+                return Task.CompletedTask;
+            try
+            {
+                var remaining = File.ReadAllLines(pendingPath)
+                    .Where(line =>
+                    {
+                        var trimmed = line.Trim();
+                        return !string.Equals(trimmed, relativeUrl, StringComparison.Ordinal)
+                            && !string.Equals(trimmed, RecheckPrefix + relativeUrl, StringComparison.Ordinal);
+                    })
+                    .ToList();
+                if (remaining.Count == 0)
+                    File.Delete(pendingPath);
+                else
+                    File.WriteAllLines(pendingPath, remaining);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(exception, "Could not complete a pending CV recheck record.");
+            }
+        }
+        return Task.CompletedTask;
+    }
     private void DrainPendingDeletes()
     {
         lock (pendingGate)
@@ -183,6 +278,12 @@ public sealed class CvFileStorage : ICvFileStorage
             {
                 if (line.Length == 0)
                     continue;
+                if (line.StartsWith(RecheckPrefix, StringComparison.Ordinal))
+                {
+                    // Reference status unknown: only the caller can recheck safely.
+                    remaining.Add(line);
+                    continue;
+                }
                 var fullPath = ResolveFullPath(line);
                 if (fullPath is null || TryDeleteFile(fullPath))
                     continue;

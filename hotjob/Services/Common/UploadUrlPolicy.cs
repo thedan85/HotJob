@@ -6,12 +6,6 @@ public static class UploadUrlPolicy
     /// <summary>Local URL prefix shared with CV upload storage.</summary>
     public const string LocalPrefix = "/uploads/cv/";
 
-    /// <summary>Appends the signed-in user's access token so a browser navigation can reach the authorized CV endpoint.</summary>
-    public static string WithAccessToken(string? url, string? accessToken) =>
-        string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(accessToken)
-            ? url ?? string.Empty
-            : url + (url.Contains('?') ? "&" : "?") + "access_token=" + Uri.EscapeDataString(accessToken);
-
     /// <summary>Accepts HTTP(S) links and local CV upload paths; rejects script, traversal and query/fragment tricks.</summary>
     public static bool IsSafeSnapshotUrl(string? url)
     {

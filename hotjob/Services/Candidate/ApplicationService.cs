@@ -365,7 +365,16 @@ public sealed class ApplicationService(
         if (broadcaster is not null)
         {
             foreach (var employerUserId in employerUserIds)
-                await broadcaster.NotifyAsync(employerUserId, notificationTitle, cancellationToken);
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(employerUserId, notificationTitle, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    logger.LogWarning(exception, "Could not push an application notification; the saved change remains successful.");
+                }
+            }
         }
 
         logger.LogInformation("Candidate {CandidateId} applied to job {JobId} with resume {ResumeId}.",
@@ -583,7 +592,16 @@ public sealed class ApplicationService(
         if (broadcaster is not null)
         {
             foreach (var employerUserId in employerUserIds)
-                await broadcaster.NotifyAsync(employerUserId, withdrawnTitle, cancellationToken);
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(employerUserId, withdrawnTitle, cancellationToken);
+                }
+                catch (Exception exception)
+                {
+                    logger.LogWarning(exception, "Could not push a withdrawal notification; the saved change remains successful.");
+                }
+            }
         }
 
         logger.LogInformation("Candidate {CandidateId} withdrew application {ApplicationId}.",

@@ -68,6 +68,7 @@ public sealed class CvFileStorageTests
 
     [Theory]
     [InlineData("cv.exe")]
+    [InlineData("cv.doc")]
     [InlineData("cv.txt")]
     [InlineData("cv")]
     [InlineData("cv.pdf.exe")]
@@ -81,7 +82,7 @@ public sealed class CvFileStorageTests
 
             Assert.False(result.Success);
             Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
-            Assert.Contains("PDF, DOC and DOCX", Assert.Single(result.Errors));
+            Assert.Contains("Only PDF and DOCX", Assert.Single(result.Errors));
             Assert.False(Directory.Exists(root));
         }
         finally
@@ -296,6 +297,79 @@ public sealed class CvFileStorageTests
         }
     }
 
+
+    [Fact]
+    public async Task SaveAsync_RejectsDocxWithEmbeddingsAndPdfWithJavaScript()
+    {
+        var root = NewRoot();
+        try
+        {
+            var storage = NewStorage(root);
+
+            byte[] embeddingsDocx;
+            using (var zipStream = new MemoryStream())
+            {
+                using (var zip = new System.IO.Compression.ZipArchive(zipStream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipEntry(zip, "word/document.xml", "<w:document/>");
+                    WriteZipEntry(zip, "word/embeddings/oleObject1.bin", "ole");
+                }
+                embeddingsDocx = zipStream.ToArray();
+            }
+            await using var docx = new MemoryStream(embeddingsDocx);
+            var docxResult = await storage.SaveAsync(1, "cv.docx", docx.Length, docx);
+            Assert.False(docxResult.Success);
+            Assert.Equal(ServiceErrorType.Validation, docxResult.ErrorType);
+
+            var jsPdf = BuildPdfWithJavaScript();
+            await using var pdf = new MemoryStream(jsPdf);
+            var pdfResult = await storage.SaveAsync(1, "cv.pdf", pdf.Length, pdf);
+            Assert.False(pdfResult.Success);
+            Assert.Equal(ServiceErrorType.Validation, pdfResult.ErrorType);
+
+            Assert.False(Directory.Exists(Path.Combine(root, "1")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static byte[] BuildPdfWithJavaScript()
+    {
+        var objects = new[]
+        {
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            null as string,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+        };
+        var content = System.Text.Encoding.ASCII.GetBytes("BT /F1 12 Tf 30 700 Td (CV) Tj ET");
+        using var output = new MemoryStream();
+        void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+        var offsets = new List<long> { 0 };
+        Write("%PDF-1.4\n");
+        for (var i = 0; i < objects.Length; i++)
+        {
+            offsets.Add(output.Position);
+            if (objects[i] is null)
+            {
+                Write($"4 0 obj\n<< /Length {content.Length} >>\nstream\n");
+                output.Write(content);
+                Write("\nendstream\nendobj\n");
+            }
+            else
+            {
+                Write($"{i + 1} 0 obj\n{objects[i]}\nendobj\n");
+            }
+        }
+        var xref = output.Position;
+        Write($"xref\n0 {objects.Length + 1}\n0000000000 65535 f \n");
+        foreach (var offset in offsets.Skip(1)) Write($"{offset:D10} 00000 n \n");
+        Write($"trailer\n<< /Size {objects.Length + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return output.ToArray();
+    }
     private static void WriteZipEntry(System.IO.Compression.ZipArchive zip, string name, string text)
     {
         var entry = zip.CreateEntry(name);

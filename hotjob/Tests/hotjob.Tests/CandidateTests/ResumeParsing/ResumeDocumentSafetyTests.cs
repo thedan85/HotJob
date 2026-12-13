@@ -95,7 +95,167 @@ public sealed class ResumeDocumentSafetyTests
             () => new PdfResumeTextExtractor().Extract(output.ToArray(), default));
     }
 
-    [Fact]    public async Task DocxExternalRelationshipIsNotResolved()
+    [Theory]
+    [InlineData("ascii85")]
+    [InlineData("rawdeflate")]
+    [InlineData("endstream")]
+    [InlineData("longdict")]
+    [InlineData("objstm")]
+    public void PdfFlateBomb_BypassVariants_AreRejected(string variant)
+    {
+        var bombPlain = new byte[11 * 1024 * 1024];
+        Array.Fill(bombPlain, (byte)'A');
+        byte[] pdf;
+        switch (variant)
+        {
+            case "ascii85":
+            {
+                var compressed = ZlibCompress(bombPlain);
+                var encoded = Ascii85Encode(compressed);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {encoded.Length} /Filter [/ASCII85Decode /FlateDecode] >>", System.Text.Encoding.ASCII.GetBytes(encoded))),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            case "rawdeflate":
+            {
+                var compressed = DeflateCompress(bombPlain);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /FlateDecode >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            case "endstream":
+            {
+                var payload = (byte[])bombPlain.Clone();
+                "endstream"u8.CopyTo(payload.AsSpan(1000));
+                var compressed = StoredZlibCompress(payload);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /FlateDecode >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            case "longdict":
+            {
+                var compressed = ZlibCompress(bombPlain);
+                var padding = new string('a', 9000);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /FlateDecode /Padding <{padding}> >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            default:
+            {
+                var compressed = ZlibCompress(bombPlain);
+                var objStmPlain = System.Text.Encoding.ASCII.GetBytes("7 0 /FlateDecode");
+                var objStmData = ZlibCompress(objStmPlain);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter 7 0 R >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+                    (6, StreamBody($"<< /Type /ObjStm /Length {objStmData.Length} /Filter /FlateDecode /N 1 /First 4 >>", objStmData)));
+                break;
+            }
+        }
+
+        var parsed = PdfStreamScanner.Parse(pdf, default);
+        Assert.True(parsed.Streams.Count >= 1, $"streams={parsed.Streams.Count} filters=[{string.Join(",", parsed.Streams.SelectMany(s => s.Filters))}] objects={parsed.ObjectTexts.Count}");
+
+        Assert.Throws<InvalidDataException>(
+            () => new PdfResumeTextExtractor().Extract(pdf, default));
+    }
+
+    private static byte[] StreamBody(string dict, byte[] data)
+    {
+        using var output = new MemoryStream();
+        output.Write(System.Text.Encoding.ASCII.GetBytes(dict + "\nstream\n"));
+        output.Write(data);
+        output.Write(System.Text.Encoding.ASCII.GetBytes("\nendstream"));
+        return output.ToArray();
+    }
+
+    private static byte[] BuildPdf(params (int Number, object Body)[] objects)
+    {
+        var sorted = objects.OrderBy(o => o.Number).ToArray();
+        var max = sorted.Max(o => o.Number);
+        using var output = new MemoryStream();
+        void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+        var offsets = new long[max + 1];
+        Write("%PDF-1.4\n");
+        foreach (var (number, body) in sorted)
+        {
+            offsets[number] = output.Position;
+            Write($"{number} 0 obj\n");
+            output.Write(body is byte[] bytes ? bytes : System.Text.Encoding.ASCII.GetBytes((string)body));
+            Write("\nendobj\n");
+        }
+        var xref = output.Position;
+        Write($"xref\n0 {max + 1}\n0000000000 65535 f \n");
+        for (var i = 1; i <= max; i++)
+            Write(offsets[i] == 0 ? "0000000000 65535 f \n" : $"{offsets[i]:D10} 00000 n \n");
+        Write($"trailer\n<< /Size {max + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return output.ToArray();
+    }
+
+    private static byte[] ZlibCompress(byte[] plain)
+    {
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            zlib.Write(plain);
+        return output.ToArray();
+    }
+
+    private static byte[] StoredZlibCompress(byte[] plain)
+    {
+        using var output = new MemoryStream();
+        using (var zlib = new ZLibStream(output, CompressionLevel.NoCompression, leaveOpen: true))
+            zlib.Write(plain);
+        return output.ToArray();
+    }
+
+    private static byte[] DeflateCompress(byte[] plain)
+    {
+        using var output = new MemoryStream();
+        using (var deflate = new DeflateStream(output, CompressionLevel.Optimal, leaveOpen: true))
+            deflate.Write(plain);
+        return output.ToArray();
+    }
+
+    private static string Ascii85Encode(byte[] data)
+    {
+        var builder = new StringBuilder();
+        for (var i = 0; i < data.Length; i += 4)
+        {
+            var count = Math.Min(4, data.Length - i);
+            uint value = 0;
+            for (var k = 0; k < 4; k++)
+                value = (value << 8) | (k < count ? data[i + k] : (byte)0);
+            Span<char> chars = stackalloc char[5];
+            for (var k = 4; k >= 0; k--)
+            {
+                chars[k] = (char)('!' + value % 85);
+                value /= 85;
+            }
+            builder.Append(chars[..(count + 1)]);
+        }
+        return builder.ToString();
+    }
+    [Fact]
+    public async Task DocxExternalRelationshipIsNotResolved()
     {
         var bytes = ResumeDocumentFactory.Docx("Skills: C#");
         using var memory = new MemoryStream();
