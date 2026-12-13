@@ -1,6 +1,7 @@
 using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Users;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.Admin;
@@ -8,8 +9,6 @@ namespace hotjob.Services.Admin;
 /// <summary>Tells a company's employers about an admin decision through their in-app inbox.</summary>
 internal static class CompanyMemberNotifier
 {
-    private const int MaxContentLength = 2000;
-
     /// <summary>
     /// Stages one notification per Active, non-deactivated membership (pending/rejected members are not told).
     /// Changes are only staged; the caller saves.
@@ -27,13 +26,13 @@ internal static class CompanyMemberNotifier
         var recipientIds = await dbContext.Employers
             .Where(employer => employer.CompanyProfileId == companyId
                 && employer.MembershipStatus == MembershipStatus.Active
-                && employer.IsActive)
+                && employer.IsActive
+                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
             .Select(employer => employer.UserId)
             .Distinct()
             .ToListAsync(cancellationToken);
 
-        if (content.Length > MaxContentLength)
-            content = content[..MaxContentLength];
+        content = NotificationText.Content(content);
 
         foreach (var recipientId in recipientIds)
         {

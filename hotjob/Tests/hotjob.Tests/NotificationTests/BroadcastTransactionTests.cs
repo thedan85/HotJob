@@ -43,7 +43,7 @@ public sealed class BroadcastTransactionTests
         Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
         Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
         Assert.Equal(new[] { recipient.Id }, firstPush.UserIds);
-        Assert.Empty(retryPush.UserIds);
+        Assert.Equal(firstPush.UserIds, retryPush.UserIds);
         Assert.True(await fx.Db.Users.AnyAsync(u => u.Id == admin.Id));
     }
 
@@ -186,7 +186,16 @@ public sealed class BroadcastTransactionTests
         Assert.Single(await loserFx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
         var copies = await loserFx.Db.Notifications.AsNoTracking().ToListAsync();
         Assert.Equal(new[] { recipient.Id }, copies.Select(c => c.UserId));
-        Assert.Equal(1, winnerPush.UserIds.Count + loserPush.UserIds.Count);
+        Assert.Equal(new[] { recipient.Id }, winnerPush.UserIds);
+        if (loserResult.Success)
+        {
+            // Replay after a lost ack re-pushes to the persisted recipients (L60).
+            Assert.Equal(new[] { recipient.Id }, loserPush.UserIds);
+        }
+        else
+        {
+            Assert.Empty(loserPush.UserIds);
+        }
     }
 
     [Fact]
@@ -304,7 +313,7 @@ public sealed class BroadcastTransactionTests
         await using var fx = await BroadcastTestSupport.CreateAsync(
             services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(lostAck)));
         await BroadcastTestSupport.SignInAdminAsync(fx);
-        await BroadcastTestSupport.SeedUserAsync(fx, "candidate", AppRoles.Candidate);
+        var recipient = await BroadcastTestSupport.SeedUserAsync(fx, "candidate", AppRoles.Candidate);
         var request = BroadcastTestSupport.Request(requestId: Guid.NewGuid(), audience: "Candidate");
         lostAck.Arm();
         var firstPush = new RecordingBroadcaster();
@@ -325,7 +334,7 @@ public sealed class BroadcastTransactionTests
         Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
         Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
         Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
-        Assert.Empty(retryPush.UserIds);
+        Assert.Equal(new[] { recipient.Id }, retryPush.UserIds);
     }
 
     [Theory]

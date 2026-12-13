@@ -230,6 +230,28 @@ public sealed class TransactionalAdminBroadcastService(
             || !string.Equals(existing.Content, content, StringComparison.Ordinal))
             return Conflict("This RequestId was already used with a different broadcast.");
 
+        // A lost commit ack (or an interrupted first push) lands here on retry: re-push the
+        // invalidation to the persisted recipients, best-effort like the fresh path.
+        var recipientIds = await db.Notifications.AsNoTracking()
+            .Where(notification => notification.BroadcastId == existing.Id)
+            .Select(notification => notification.UserId)
+            .Distinct()
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var userId in recipientIds)
+        {
+            try
+            {
+                await broadcaster.NotifyAsync(userId, existing.Title, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                logger.LogWarning(
+                    exception,
+                    "Broadcast invalidation for user {UserId} failed on replay.", userId);
+            }
+        }
+
         return ServiceResult<BroadcastResultDto>.Ok(new BroadcastResultDto(
             existing.Id,
             existing.RecipientCount,

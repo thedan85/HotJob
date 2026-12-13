@@ -269,12 +269,30 @@ public sealed class NotificationCircuitState : IAsyncDisposable
             var cleared = authStateProvider.TrySignOutSession(captured);
             lock (sync)
             {
-                if (disposed || readGeneration != generation || !cleared) return;
-                unreadCount = 0;
-                isStale = false;
-                userId = null;
-                generation++;
-                DisposeSubscription();
+                if (disposed || readGeneration != generation) return;
+                if (cleared)
+                {
+                    unreadCount = 0;
+                    isStale = false;
+                    userId = null;
+                    generation++;
+                    DisposeSubscription();
+                }
+                else
+                {
+                    // Superseded session: the new identity owns the badge now. Keep the
+                    // old count visibly stale and signal, instead of returning silently;
+                    // the next reconciliation resolves it against the new snapshot.
+                    isStale = true;
+                }
+            }
+        }
+        else if (unauthorized)
+        {
+            lock (sync)
+            {
+                if (disposed || readGeneration != generation) return;
+                isStale = true;
             }
         }
 

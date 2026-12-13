@@ -400,4 +400,47 @@ public sealed class AdminNotificationAndRemovalTests
         Assert.Contains("Salary missing.", notices[0].Content);
         Assert.Contains("Publish it", notices[1].Content);
     }
+
+    [Fact]
+    public async Task ApproveCompany_DisabledUserAccount_GetsNoNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var (company, owner, _, _) = await SeedPendingCompanyAsync(fx);
+        var ownerUser = await fx.Db.Users.SingleAsync(user => user.Id == owner.UserId);
+        ownerUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+
+        var result = await fx.CreateCompanyAdminService().ApproveAsync(company.Id, adminId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task RemoveJob_DisabledCandidateGetsNoClosedNotification_ActiveCandidateStillDoes()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var disabledUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Pending.CandidateId).Select(c => c.UserId).SingleAsync();
+        var activeUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Interviewing.CandidateId).Select(c => c.UserId).SingleAsync();
+        var disabledUser = await fx.Db.Users.SingleAsync(user => user.Id == disabledUserId);
+        disabledUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await fx.CreateJobAdminService().RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(2, result.Data);
+        var closedNotes = await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.Title == "Application closed")
+            .Select(n => n.UserId)
+            .ToListAsync();
+        Assert.Equal(new[] { activeUserId }, closedNotes);
+        Assert.DoesNotContain(disabledUserId, closedNotes);
+        // The application itself is still rejected; only the notification is skipped.
+        Assert.Equal(ApplicationStatus.Rejected,
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == seed.Pending.Id).Select(a => a.CurrentStatus).SingleAsync());
+    }
 }

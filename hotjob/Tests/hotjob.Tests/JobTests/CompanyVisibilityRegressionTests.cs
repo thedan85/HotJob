@@ -514,8 +514,11 @@ public sealed class CompanyVisibilityRegressionTests
         var before = await jobs.GetSavedJobsAsync(candidate.UserId, 1, 20);
         Assert.Equal(status, Assert.Single(before.Data!.Items).Status);
         var feedBefore = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(2, feedBefore.Data!.TotalCount);
-        Assert.Equal(1, feedBefore.Data.UnreadCount);
+        // M17: only Published, unexpired jobs keep their alerts visible; the legacy
+        // null-job alert always stays. Saved jobs above keep the company-only filter.
+        var alertVisible = status == JobStatus.Published && !expired;
+        Assert.Equal(alertVisible ? 2 : 1, feedBefore.Data!.TotalCount);
+        Assert.Equal(alertVisible ? 1 : 0, feedBefore.Data.UnreadCount);
 
         company.IsActive = false;
         await fx.Db.SaveChangesAsync();
@@ -539,9 +542,12 @@ public sealed class CompanyVisibilityRegressionTests
         Assert.Equal(expiry, item.ExpiryDate);
         Assert.Equal(savedAt, item.SavedAt);
         var feedRestored = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(2, feedRestored.Data!.TotalCount);
-        Assert.Equal(1, feedRestored.Data.UnreadCount);
-        Assert.Contains(feedRestored.Data.Alerts, row => row.Id == alert.Id && row.JobPostingId == job.Id);
+        Assert.Equal(alertVisible ? 2 : 1, feedRestored.Data!.TotalCount);
+        Assert.Equal(alertVisible ? 1 : 0, feedRestored.Data.UnreadCount);
+        if (alertVisible)
+        {
+            Assert.Contains(feedRestored.Data.Alerts, row => row.Id == alert.Id && row.JobPostingId == job.Id);
+        }
         Assert.Equal(1, await fx.Db.SavedJobs.CountAsync());
         Assert.Equal(2, await fx.Db.Notifications.CountAsync());
     }

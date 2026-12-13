@@ -343,7 +343,49 @@ public sealed class NotificationCircuitTests
         Assert.True(principal.User.Identity!.IsAuthenticated);
         Assert.Equal("user-1", state.UserId);
         Assert.Equal(0, state.UnreadCount);
+        // Sign-out + sign-in advanced the generation, so the new session's own read
+        // resolved the count; nothing remains stale.
         Assert.False(state.IsStale);
+    }
+
+    [Fact]
+    public async Task SupersededUnauthorized_SameUser_MarksStaleAndRaisesChanged()
+    {
+        var inbox = new ScriptedInbox(call => call == 2
+            ? ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Account is not active.")
+            : ServiceResult<int>.Ok(5))
+        {
+            GateOnCall = 2,
+            FirstCallStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously),
+            ReleaseFirstCall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)
+        };
+        var auth = SignInAs("user-1");
+        await using var state = new NotificationCircuitState(
+            inbox,
+            new NotificationRealtime(NullLogger<NotificationRealtime>.Instance),
+            auth,
+            new CircuitDbGate(),
+            new ManualTimeProvider(Start));
+
+        await state.RefreshAsync().WaitAsync(Bounded);
+        Assert.Equal(5, state.UnreadCount);
+        Assert.False(state.IsStale);
+
+        using var watch = new ChangeWatcher(state);
+        var refresh = state.RefreshAsync();
+        await inbox.FirstCallStarted.Task.WaitAsync(Bounded);
+        // Same user, new session revision: generation is unchanged, so the in-flight
+        // read still owns the badge when its Unauthorized result lands.
+        Assert.True(auth.SignIn(Tokens("user-1")));
+        inbox.ReleaseFirstCall!.TrySetResult();
+        await refresh.WaitAsync(Bounded);
+
+        Assert.Equal("user-1", state.UserId);
+        Assert.Equal(5, state.UnreadCount);
+        Assert.True(state.IsStale);
+        await watch.Task.WaitAsync(Bounded);
+        var principal = await auth.GetAuthenticationStateAsync();
+        Assert.True(principal.User.Identity!.IsAuthenticated);
     }
 
     [Fact]
@@ -758,13 +800,14 @@ public sealed class NotificationCircuitTests
         public int Calls => Volatile.Read(ref calls);
         public TaskCompletionSource? FirstCallStarted { get; init; }
         public TaskCompletionSource? ReleaseFirstCall { get; init; }
+        public int GateOnCall { get; init; } = 1;
         public Func<string?, ServiceResult<int>>? ByUser { get; init; }
 
         public async Task<ServiceResult<int>> UnreadCountAsync(
             string? userId, CancellationToken cancellationToken = default)
         {
             var call = Interlocked.Increment(ref calls);
-            if (call == 1 && FirstCallStarted is not null)
+            if (call == GateOnCall && FirstCallStarted is not null)
             {
                 FirstCallStarted.TrySetResult();
                 if (ReleaseFirstCall is not null)

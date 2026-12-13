@@ -132,12 +132,12 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.IsRead });
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.Kind, x.CreatedAt });
-        // ponytail: MySQL and SQLite both treat NULLs as distinct in a unique index, so the
-        // many notifications without a related job are unaffected. Job alerts have both
-        // values set, making (candidate, job) unique; the service also checks first.
+        // ponytail: filtered to JobAlert rows only, so other kinds may repeat for the same job.
+        // Job alerts have both values set, making (candidate, job) unique; the service also checks first.
         modelBuilder.Entity<Notification>()
             .HasIndex(x => new { x.UserId, x.Kind, x.RelatedJobPostingId })
-            .IsUnique();
+            .IsUnique()
+            .HasFilter("Kind = 'JobAlert'");
         modelBuilder.Entity<Notification>()
             .HasOne(x => x.RelatedJob).WithMany().HasForeignKey(x => x.RelatedJobPostingId)
             .OnDelete(DeleteBehavior.SetNull);

@@ -1,16 +1,20 @@
 @page "/job-alerts"
 @implements IDisposable
 @rendermode InteractiveServer
+@using System.Globalization
 @using System.Security.Claims
 @using hotjob.DTOs.JobAlerts
 @using hotjob.Services.Common
 @using hotjob.Services.JobAlerts
+@using hotjob.Services.Notifications
 @using Microsoft.Extensions.Options
 @inject IJobAlertService JobAlertService
 @inject CircuitDbGate CircuitDbGate
 @inject IOptions<JobAlertsOptions> JobAlertOptions
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject AuthSession AuthSession
+@inject NotificationCircuitState CircuitState
+@inject ILogger<JobAlerts> Logger
 
 <PageTitle>Job alerts | HotJob</PageTitle>
 
@@ -146,7 +150,7 @@
                                             <span class="workspace-badge @(alert.IsRead ? "is-muted" : "is-info")">
                                                 @(alert.IsRead ? "Read" : "Unread")
                                             </span>
-                                            <time datetime="@alert.CreatedAt.ToString("O")">@alert.CreatedAt.ToString("dd MMM yyyy, HH:mm")</time>
+                                            <time datetime="@VietnamMachine(alert.CreatedAt)">@VietnamLabel(alert.CreatedAt)</time>
                                         </div>
                                     </div>
                                     @if (alert.JobPostingId is int jobId)
@@ -180,7 +184,6 @@
     private const int PageSize = 20;
 
     private bool isLoading = true;
-    private bool hasLoadedOnce;
     private bool isMarking;
     private string? loadError;
     private string? actionMessage;
@@ -189,33 +192,80 @@
     private bool? jobAlertsEnabled;
     private bool isSavingAlerts;
     private string? settingsError;
+    private bool disposed;
+    private long circuitGeneration;
+    private int requestVersion;
+    private int actionVersion;
 
     private int MinMatchPercent => JobAlertOptions.Value.MinMatchPercent;
 
     protected override async Task OnInitializedAsync()
     {
-        AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
+        circuitGeneration = CircuitState.Generation;
+        CircuitState.Changed += OnCircuitChanged;
         if (AuthSession.IsAuthenticated)
         {
             await LoadAsync();
         }
     }
 
-    private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
+    // Changed is synchronous and serialized with disposal: queue renderer work, clear
+    // personal rows before any new query, and fence every write after an await.
+    private void OnCircuitChanged()
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        if (disposed) return;
+        var expected = CircuitState.Generation;
+        _ = InvokeAsync(async () =>
         {
-            await InvokeAsync(async () =>
+            try
             {
+                if (disposed || expected != CircuitState.Generation) return;
+                SyncGeneration();
                 await LoadAsync();
+                if (disposed || expected != CircuitState.Generation) return;
                 StateHasChanged();
-            });
-        }
+            }
+            catch (Exception exception)
+            {
+                Logger.LogWarning(exception, "Job alerts refresh failed.");
+                if (disposed || expected != CircuitState.Generation) return;
+                loadError = "Could not refresh your job alerts. Please retry.";
+                StateHasChanged();
+            }
+        });
     }
 
-    public void Dispose() =>
-        AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+    public void Dispose()
+    {
+        disposed = true;
+        requestVersion++;
+        actionVersion++;
+        CircuitState.Changed -= OnCircuitChanged;
+    }
+
+    private void ClearPersonalData()
+    {
+        feed = null;
+        jobAlertsEnabled = null;
+        loadError = null;
+        actionMessage = null;
+        actionError = null;
+        settingsError = null;
+        isMarking = false;
+        isSavingAlerts = false;
+        actionVersion++;
+    }
+
+    private void SyncGeneration()
+    {
+        var current = CircuitState.Generation;
+        if (current == circuitGeneration) return;
+        circuitGeneration = current;
+        ClearPersonalData();
+    }
+
+    private bool IsCurrent(int action, long expected) =>
+        !disposed && action == actionVersion && expected == CircuitState.Generation;
 
     private async Task<string?> GetUserIdAsync()
     {
@@ -225,22 +275,48 @@
 
     private async Task LoadAsync(int requestedPage = 0)
     {
-        if (isLoading && hasLoadedOnce)
+        SyncGeneration();
+        var version = ++requestVersion;
+        var expected = circuitGeneration;
+        isLoading = true;
+        loadError = null;
+
+        string? capturedUserId = null;
+
+        bool Stale()
         {
-            return;
+            var currentUser = CircuitState.UserId;
+            return disposed || version != requestVersion || expected != CircuitState.Generation
+                || (currentUser is not null && !string.Equals(currentUser, capturedUserId, StringComparison.Ordinal));
         }
 
-        isLoading = true;
-        hasLoadedOnce = true;
-        loadError = null;
         try
         {
             var page = requestedPage > 0 ? requestedPage : feed?.Page ?? 1;
-            var userId = await GetUserIdAsync();
+            capturedUserId = CircuitState.UserId ?? await GetUserIdAsync();
+            if (Stale())
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(capturedUserId))
+            {
+                ClearPersonalData();
+                return;
+            }
+
+            var userId = capturedUserId;
             var result = await CircuitDbGate.RunAsync(
                 () => JobAlertService.GetAlertsAsync(userId, page, PageSize));
+            if (Stale())
+            {
+                return;
+            }
+
             if (!result.Success || result.Data is null)
             {
+                feed = null;
+                jobAlertsEnabled = null;
                 loadError = result.Errors.FirstOrDefault() ?? "We could not load your job alerts.";
                 return;
             }
@@ -253,6 +329,11 @@
             {
                 var enabledResult = await CircuitDbGate.RunAsync(
                     () => JobAlertService.GetJobAlertsEnabledAsync(userId));
+                if (Stale())
+                {
+                    return;
+                }
+
                 if (enabledResult.Success && enabledResult.Data is { } enabled)
                 {
                     jobAlertsEnabled = enabled;
@@ -266,16 +347,31 @@
             catch (Exception exception)
             {
                 // The alerts are already loaded; a settings failure must not hide them.
-                settingsError = exception.Message;
+                Logger.LogWarning(exception, "Job alert setting failed to load.");
+                if (!Stale())
+                {
+                    settingsError = "We could not load your job alert setting. Please retry.";
+                }
             }
         }
         catch (Exception exception)
         {
-            loadError = exception.Message;
+            Logger.LogWarning(exception, "Job alerts failed to load.");
+            if (Stale())
+            {
+                return;
+            }
+
+            feed = null;
+            jobAlertsEnabled = null;
+            loadError = "We could not load your job alerts. Please retry.";
         }
         finally
         {
-            isLoading = false;
+            if (!disposed && version == requestVersion)
+            {
+                isLoading = false;
+            }
         }
     }
 
@@ -286,13 +382,26 @@
             return;
         }
 
+        SyncGeneration();
         isSavingAlerts = true;
         actionMessage = actionError = null;
+        var action = ++actionVersion;
+        var expected = circuitGeneration;
         try
         {
-            var userId = await GetUserIdAsync();
+            var userId = CircuitState.UserId ?? await GetUserIdAsync();
+            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId))
+            {
+                return;
+            }
+
             var result = await CircuitDbGate.RunAsync(
                 () => JobAlertService.SetJobAlertsEnabledAsync(userId, enabled));
+            if (!IsCurrent(action, expected))
+            {
+                return;
+            }
+
             if (!result.Success)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "We could not save your job alert setting.";
@@ -304,11 +413,18 @@
         }
         catch (Exception exception)
         {
-            actionError = exception.Message;
+            Logger.LogWarning(exception, "Job alert setting failed to save.");
+            if (IsCurrent(action, expected))
+            {
+                actionError = "We could not save your job alert setting. Please retry.";
+            }
         }
         finally
         {
-            isSavingAlerts = false;
+            if (IsCurrent(action, expected))
+            {
+                isSavingAlerts = false;
+            }
         }
     }
 
@@ -319,35 +435,66 @@
             return;
         }
 
+        SyncGeneration();
         isMarking = true;
         actionMessage = actionError = null;
+        var action = ++actionVersion;
+        var expected = circuitGeneration;
         try
         {
-            var userId = await GetUserIdAsync();
+            var userId = CircuitState.UserId ?? await GetUserIdAsync();
+            if (!IsCurrent(action, expected) || string.IsNullOrWhiteSpace(userId))
+            {
+                return;
+            }
+
             var result = await CircuitDbGate.RunAsync(
                 () => JobAlertService.MarkAllReadAsync(userId));
+            if (!IsCurrent(action, expected))
+            {
+                return;
+            }
+
             if (!result.Success)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "We could not mark your alerts as read.";
                 return;
             }
 
-            feed = feed with
+            if (feed is not null)
             {
-                Alerts = feed.Alerts.Select(alert => alert with { IsRead = true }).ToArray(),
-                UnreadCount = 0
-            };
+                feed = feed with
+                {
+                    Alerts = feed.Alerts.Select(alert => alert with { IsRead = true }).ToArray(),
+                    UnreadCount = 0
+                };
+            }
+
             actionMessage = result.Data == 1
                 ? "1 alert marked as read."
                 : $"{result.Data} alerts marked as read.";
         }
         catch (Exception exception)
         {
-            actionError = exception.Message;
+            Logger.LogWarning(exception, "Marking job alerts as read failed.");
+            if (IsCurrent(action, expected))
+            {
+                actionError = "We could not mark your alerts as read. Please retry.";
+            }
         }
         finally
         {
-            isMarking = false;
+            if (IsCurrent(action, expected))
+            {
+                isMarking = false;
+            }
         }
     }
+
+    private static string VietnamLabel(DateTime value) =>
+        VietnamTime.ToVietnam(value)
+            .ToString("dd MMM yyyy, HH:mm 'Vietnam time (UTC+7)'", CultureInfo.InvariantCulture);
+
+    private static string VietnamMachine(DateTime value) =>
+        DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("O", CultureInfo.InvariantCulture);
 }

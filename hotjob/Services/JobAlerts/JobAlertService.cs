@@ -90,6 +90,8 @@ public sealed class JobAlertService(
 
         var minimumScore = options.Value.MinMatchPercent;
         var created = 0;
+        var scored = 0;
+        var unavailable = 0;
 
         foreach (var userId in candidateUserIds)
         {
@@ -100,45 +102,95 @@ public sealed class JobAlertService(
                 continue;
             }
 
-            var best = await BestScoreAsync(userId, job.Id, resumeIds, cancellationToken);
-            if (best is null || best.MatchPercentage < minimumScore)
-            {
-                continue;
-            }
-
-            var notification = new Notification
-            {
-                UserId = userId,
-                Kind = NotificationKinds.JobAlert,
-                RelatedJobPostingId = job.Id,
-                Title = BuildTitle(job.Title),
-                Content = BuildContent(job.CompanyName, best.MatchPercentage),
-                IsRead = false,
-                CreatedAt = now
-            };
-            dbContext.Notifications.Add(notification);
-
+            scored++;
             try
             {
-                await dbContext.SaveChangesAsync(cancellationToken);
-                // Job alerts live on their own page; the nav badge counts other notifications.
-                if (broadcaster is not null && notification.Kind != NotificationKinds.JobAlert)
-                    await broadcaster.NotifyAsync(userId, notification.Title, cancellationToken);
+                var best = await BestScoreAsync(userId, job.Id, resumeIds, cancellationToken);
+                if (best is null)
+                {
+                    unavailable++;
+                    continue;
+                }
+
+                if (best.MatchPercentage < minimumScore)
+                {
+                    continue;
+                }
+
+                var notification = new Notification
+                {
+                    UserId = userId,
+                    Kind = NotificationKinds.JobAlert,
+                    RelatedJobPostingId = job.Id,
+                    Title = BuildTitle(job.Title),
+                    Content = BuildContent(job.CompanyName, best.MatchPercentage),
+                    IsRead = false,
+                    CreatedAt = now
+                };
+                dbContext.Notifications.Add(notification);
+
+                try
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateException exception)
+                {
+                    // ponytail: a concurrent publish can win the unique (UserId, Kind,
+                    // RelatedJobPostingId) race; keep the other candidates' alerts and move on.
+                    dbContext.Entry(notification).State = EntityState.Detached;
+                    logger.LogWarning(
+                        exception,
+                        "Job alert for user {UserId} and job {JobId} already exists; skipped the duplicate.",
+                        userId, job.Id);
+                    continue;
+                }
+
                 created++;
                 logger.LogInformation(
                     "Created job alert {NotificationId} for user {UserId} on job {JobId} with a {Score}% match.",
                     notification.Id, userId, job.Id, best.MatchPercentage);
+
+                // Job alerts live on their own page; the nav badge counts other notifications,
+                // but the push still wakes the alerts page so it reloads without a refresh.
+                if (broadcaster is not null)
+                {
+                    try
+                    {
+                        await broadcaster.NotifyAsync(userId, notification.Title, cancellationToken);
+                    }
+                    catch (Exception exception)
+                    {
+                        logger.LogWarning(
+                            exception,
+                            "Job alert push for user {UserId} on job {JobId} failed; the alert is saved.",
+                            userId, job.Id);
+                    }
+                }
             }
-            catch (DbUpdateException exception)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // ponytail: a concurrent publish can win the unique (UserId, Kind,
-                // RelatedJobPostingId) race; keep the other candidates' alerts and move on.
-                dbContext.Entry(notification).State = EntityState.Detached;
+                // Committed alerts and alreadyNotified make a later re-invocation resumable:
+                // candidates not yet reached are picked up then, never silently skipped forever.
+                logger.LogWarning(
+                    "Job alert generation for job {JobId} cancelled at user {UserId}; a re-invocation resumes the remaining candidates.",
+                    job.Id, userId);
+                break;
+            }
+            catch (Exception exception)
+            {
+                DetachStagedAlerts(userId, job.Id);
                 logger.LogWarning(
                     exception,
-                    "Job alert for user {UserId} and job {JobId} already exists; skipped the duplicate.",
+                    "Job alert generation failed for user {UserId} on job {JobId}; continuing with the remaining candidates.",
                     userId, job.Id);
             }
+        }
+
+        if (scored > 0 && unavailable == scored)
+        {
+            logger.LogWarning(
+                "Job alerts unavailable for every candidate on job {JobId}: {Count} candidate(s) had no available score.",
+                job.Id, unavailable);
         }
 
         return created;
@@ -165,13 +217,19 @@ public sealed class JobAlertService(
                 ServiceErrorType.NotFound, "Candidate profile not found.");
         }
 
+        if (!await IsActiveUserAsync(userId, cancellationToken))
+        {
+            return ServiceResult<JobAlertsPageDto>.Fail(
+                ServiceErrorType.Unauthorized, "Account is not active.");
+        }
+
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
+        var now = timeProvider.GetUtcNow().UtcDateTime;
         IQueryable<int> visibleJobIds = dbContext.JobPostings
             .AsNoTracking()
-            .WhereCompanyApproved()
-            .Where(job => job.Company.IsActive)
+            .Where(JobVisibility.OpenToCandidates(now))
             .Select(job => job.Id);
 
         var query = dbContext.Notifications
@@ -218,9 +276,17 @@ public sealed class JobAlertService(
             .Where(candidate => candidate.UserId == userId)
             .Select(candidate => (bool?)candidate.JobAlertsEnabled)
             .FirstOrDefaultAsync(cancellationToken);
-        return enabled is null
-            ? ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.")
-            : ServiceResult<bool>.Ok(enabled.Value);
+        if (enabled is null)
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+        }
+
+        if (!await IsActiveUserAsync(userId, cancellationToken))
+        {
+            return ServiceResult<bool>.Fail(ServiceErrorType.Unauthorized, "Account is not active.");
+        }
+
+        return ServiceResult<bool>.Ok(enabled.Value);
     }
 
     public async Task<ServiceResult<bool>> SetJobAlertsEnabledAsync(
@@ -236,6 +302,9 @@ public sealed class JobAlertService(
         if (candidate is null)
             return ServiceResult<bool>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
 
+        if (!await IsActiveUserAsync(userId, cancellationToken))
+            return ServiceResult<bool>.Fail(ServiceErrorType.Unauthorized, "Account is not active.");
+
         candidate.JobAlertsEnabled = enabled;
         await dbContext.SaveChangesAsync(cancellationToken);
         return ServiceResult<bool>.Ok(enabled);
@@ -250,10 +319,24 @@ public sealed class JobAlertService(
             return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
         }
 
+        if (!await IsActiveUserAsync(userId, cancellationToken))
+        {
+            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Account is not active.");
+        }
+
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        IQueryable<int> visibleJobIds = dbContext.JobPostings
+            .AsNoTracking()
+            .Where(JobVisibility.OpenToCandidates(now))
+            .Select(job => job.Id);
+
         var updated = await dbContext.Notifications
             .Where(notification => notification.UserId == userId
                 && notification.Kind == NotificationKinds.JobAlert
-                && !notification.IsRead)
+                && !notification.IsRead
+                && (notification.RelatedJobPostingId == null
+                    || (notification.RelatedJobPostingId.HasValue
+                        && visibleJobIds.Contains(notification.RelatedJobPostingId.Value))))
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(notification => notification.IsRead, true),
                 cancellationToken);
@@ -274,6 +357,10 @@ public sealed class JobAlertService(
                 userId, jobId, resumeId, cancellationToken);
             if (!result.Success || result.Data is not { Available: true } score)
             {
+                logger.LogWarning(
+                    "Match score unavailable for user {UserId} on job {JobId} resume {ResumeId}: {Errors} {Message}",
+                    userId, jobId, resumeId,
+                    string.Join("; ", result.Errors), result.Data?.Message);
                 continue;
             }
 
@@ -286,15 +373,25 @@ public sealed class JobAlertService(
         return best;
     }
 
-    private static string BuildTitle(string jobTitle)
+    private Task<bool> IsActiveUserAsync(string userId, CancellationToken cancellationToken) =>
+        dbContext.Users
+            .AsNoTracking()
+            .AnyAsync(user => user.Id == userId && user.IsActive, cancellationToken);
+
+    private void DetachStagedAlerts(string userId, int jobId)
     {
-        const int maxLength = 200;
-        var available = maxLength - TitlePrefix.Length;
-        var title = jobTitle.Length <= available
-            ? jobTitle
-            : jobTitle[..(available - 1)] + "…";
-        return TitlePrefix + title;
+        foreach (var entry in dbContext.ChangeTracker.Entries<Notification>()
+                     .Where(entry => entry.State == EntityState.Added
+                         && entry.Entity.UserId == userId
+                         && entry.Entity.RelatedJobPostingId == jobId)
+                     .ToList())
+        {
+            entry.State = EntityState.Detached;
+        }
     }
+
+    private static string BuildTitle(string jobTitle) =>
+        NotificationText.Title(TitlePrefix + jobTitle);
 
     private static string BuildContent(string companyName, double score) =>
         $"{companyName} · {score.ToString("0", CultureInfo.InvariantCulture)}% skill coverage with your best CV";

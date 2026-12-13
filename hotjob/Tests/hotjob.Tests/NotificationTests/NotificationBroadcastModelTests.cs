@@ -163,6 +163,32 @@ public sealed class NotificationBroadcastModelTests
     }
 
     [Fact]
+    public async Task JobAlertIndex_DuplicateAlertsBlocked_OtherKindsRepeatForSameJob()
+    {
+        await using var fx = await CreateAsync();
+        var job = await SeedJobAsync(fx);
+        var user = await SeedUserAsync(fx, "filter");
+
+        fx.Db.Notifications.Add(NewNotification(
+            user, kind: NotificationKinds.JobAlert, title: "Alert", relatedJobPostingId: job.Id));
+        await fx.Db.SaveChangesAsync();
+
+        fx.Db.Notifications.Add(NewNotification(
+            user, kind: NotificationKinds.JobAlert, title: "Duplicate alert", relatedJobPostingId: job.Id));
+        await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());
+        fx.Db.ChangeTracker.Clear();
+
+        // The filtered index no longer constrains other kinds for the same job.
+        fx.Db.Notifications.Add(NewNotification(
+            user, kind: NotificationKinds.JobReview, title: "Review one", relatedJobPostingId: job.Id));
+        fx.Db.Notifications.Add(NewNotification(
+            user, kind: NotificationKinds.JobReview, title: "Review two", relatedJobPostingId: job.Id));
+        await fx.Db.SaveChangesAsync();
+
+        Assert.Equal(3, await fx.Db.Notifications.CountAsync());
+    }
+
+    [Fact]
     public async Task BroadcastMetadata_IsPinned()
     {
         await using var fx = await CreateAsync();
@@ -192,8 +218,10 @@ public sealed class NotificationBroadcastModelTests
             i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "BroadcastId"]));
         Assert.NotNull(notification.GetIndexes().Single(i =>
             i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "CreatedAt", "Id"])));
-        Assert.True(notification.GetIndexes().Single(i =>
-            i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "Kind", "RelatedJobPostingId"])).IsUnique);
+        var jobAlertIndex = notification.GetIndexes().Single(i =>
+            i.Properties.Select(p => p.Name).SequenceEqual(["UserId", "Kind", "RelatedJobPostingId"]));
+        Assert.True(jobAlertIndex.IsUnique);
+        Assert.Contains("JobAlert", jobAlertIndex.GetFilter() ?? string.Empty, StringComparison.Ordinal);
         Assert.Equal(DeleteBehavior.Restrict, notification.GetForeignKeys().Single(
             fk => fk.PrincipalEntityType.ClrType == typeof(NotificationBroadcast)).DeleteBehavior);
         Assert.Equal(DeleteBehavior.Cascade, notification.GetForeignKeys().Single(
