@@ -583,6 +583,35 @@ public sealed class MatchTrainingTests
     }
 
     [Fact]
+    public async Task Reconcile_MissingFileForTrustedActiveLog_RetiresLogWithSystemAudit()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "missing-file@example.com", ("C#", 5));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var trainer = await fx.SeedUserAsync("trainer-missing-file@example.com", "Str0ng!Pass", AppRoles.Admin);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var java = await MatchTestData.GetOrCreateSkillAsync(fx, "Java");
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, csharp.Id, ApplicationStatus.Offered, 25);
+        await SeedApplicationsAsync(fx, company.Id, candidate, resume, java.Id, ApplicationStatus.Rejected, 25);
+        var service = CreateService(fx, temp, clock);
+        var trained = await service.TrainAsync(trainer.Id);
+        Assert.True(trained.Data!.Promoted);
+
+        // A trusted active log whose file vanished can never score; reconcile
+        // must re-retire it (with an attributed audit row), not skip it.
+        fx.Db.ChangeTracker.Clear();
+        File.Delete(temp.ModelPath);
+
+        await service.ReconcileModelFileAsync();
+
+        Assert.Equal(0, await fx.Db.ModelTrainingLogs.CountAsync(entry => entry.IsActive));
+        var retireAudit = await fx.Db.AdminAuditLogs.SingleAsync(entry => entry.Action == AuditActions.ModelRetire);
+        Assert.Equal("system", retireAudit.AdminUserId);
+    }
+
+    [Fact]
     public async Task TrainAsync_ForcePromote_PromotesCleanModelBelowActiveAccuracy()
     {
         await using var fx = await TestFixture.CreateAsync();

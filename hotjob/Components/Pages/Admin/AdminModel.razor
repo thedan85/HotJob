@@ -11,6 +11,7 @@
 @inject IMatchScoreService MatchScoreService
 @inject IMatchModelStore MatchModelStore
 @inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<AdminModel> Logger
 
 <PageTitle>ML model | HotJob</PageTitle>
 
@@ -129,7 +130,8 @@
         }
         catch (Exception exception)
         {
-            errorMessage = exception.Message;
+            Logger.LogError(exception, "Could not load match-model training logs.");
+            errorMessage = "Something went wrong. Check the server logs.";
         }
         finally
         {
@@ -164,7 +166,8 @@
         }
         catch (Exception exception)
         {
-            errorMessage = exception.Message;
+            Logger.LogError(exception, "Match-model retrain failed.");
+            errorMessage = "Something went wrong. Check the server logs.";
         }
         finally
         {

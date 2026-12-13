@@ -348,7 +348,10 @@ public sealed class MatchScoreService(
             // transaction below is begun only around the activation writes, so no
             // DB transaction is held across the CPU fit. On other providers the
             // handle carries a serializable transaction held for the whole core.
-            trainingLock = await AcquireTrainingLockAsync(cancellationToken);
+            // Force (erasure) retrains wait indefinitely instead of timing out:
+            // a concurrent trainer that loaded pre-erasure rows must finish (and
+            // commit or fail) before this run loads clean rows under the lock.
+            trainingLock = await AcquireTrainingLockAsync(cancellationToken, waitIndefinitely: forcePromote);
             if (trainingLock is null)
             {
                 return ServiceResult<MatchTrainingResultDto>.Fail(
@@ -356,7 +359,10 @@ public sealed class MatchScoreService(
                     "Another match-model training run is already in progress. Please try again shortly.");
             }
 
-            await ReconcileModelFileAsync(cancellationToken);
+            await ReconcileModelFileCoreAsync(
+                admin.Id, admin.Email ?? admin.Id,
+                "Pre-train reconciliation retired untrusted match model state.",
+                cancellationToken);
 
             var rows = await LoadTrainingRowsAsync(cancellationToken);
             var positives = rows.Count(row => row.Label);
@@ -569,6 +575,9 @@ public sealed class MatchScoreService(
             // Any force-retrain failure (load, fit, activation) must not leave the
             // erased-trained model serving: retire it under the locks still held.
             logger.LogWarning(exception, "Force retrain failed; retiring the previously active match model.");
+            // The failed SaveChanges may have left its inserts pending in the
+            // tracker; retiring must not re-insert and commit them.
+            DetachPendingTrainingEntries();
             try
             {
                 await RetireActiveModelAsync(
@@ -587,15 +596,31 @@ public sealed class MatchScoreService(
         }
         finally
         {
-            if (activationTransaction is not null
-                && !ReferenceEquals(activationTransaction, trainingLock?.Transaction))
+            // Each dispose is guarded: a throw here must never skip the later
+            // lock release or strand the static TrainLock for the process life.
+            try
             {
-                await activationTransaction.DisposeAsync();
+                if (activationTransaction is not null
+                    && !ReferenceEquals(activationTransaction, trainingLock?.Transaction))
+                {
+                    await activationTransaction.DisposeAsync();
+                }
+            }
+            catch (Exception disposeException)
+            {
+                logger.LogWarning(disposeException, "Could not dispose the match-model activation transaction.");
             }
 
-            if (trainingLock is not null)
+            try
             {
-                await trainingLock.DisposeAsync();
+                if (trainingLock is not null)
+                {
+                    await trainingLock.DisposeAsync();
+                }
+            }
+            catch (Exception disposeException)
+            {
+                logger.LogWarning(disposeException, "Could not release the match-model training lock.");
             }
 
             TrainLock.Release();
@@ -611,6 +636,56 @@ public sealed class MatchScoreService(
     /// </summary>
     public async Task ReconcileModelFileAsync(CancellationToken cancellationToken = default)
     {
+        // Startup and other bare callers must take the same locks as retraining:
+        // without them a starting process could run between another process's
+        // modelStore.Save and its activation commit, hash-mismatch-deactivating
+        // the predecessor log and quarantining the fresh file. TrainAsyncCore
+        // already holds both locks and calls the core directly.
+        await TrainLock.WaitAsync(cancellationToken);
+        TrainingLockHandle? trainingLock = null;
+        try
+        {
+            trainingLock = await AcquireTrainingLockAsync(cancellationToken, waitIndefinitely: true);
+            if (trainingLock is null)
+            {
+                logger.LogWarning("Could not reconcile the match model file: training lock is held by another run.");
+                return;
+            }
+
+            await ReconcileModelFileCoreAsync(
+                "system", "system",
+                "Startup reconciliation retired untrusted match model state.",
+                cancellationToken);
+            await CommitTrainingLockAsync(trainingLock, cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                if (trainingLock is not null)
+                {
+                    await trainingLock.DisposeAsync();
+                }
+            }
+            catch (Exception disposeException)
+            {
+                logger.LogWarning(disposeException, "Could not release the match-model training lock.");
+            }
+
+            TrainLock.Release();
+        }
+    }
+
+    // Locked core: callers hold TrainLock + the training lock (public wrapper
+    // above, or TrainAsyncCore). Retires serving state that cannot be trusted,
+    // including a trusted active log whose model file is missing, and writes
+    // the Model.Retire audit row in the same save as the deactivation.
+    private async Task ReconcileModelFileCoreAsync(
+        string actingAdminId,
+        string actingAdminEmail,
+        string reason,
+        CancellationToken cancellationToken)
+    {
         var activeLogs = await dbContext.ModelTrainingLogs
             .Where(log => log.IsActive)
             .ToListAsync(cancellationToken);
@@ -618,7 +693,8 @@ public sealed class MatchScoreService(
         var isOrphan = (activeLogs.Count == 0 && fileExists)
             || activeLogs.Count > 1
             || activeLogs.Any(log => !log.IsTrusted)
-            || (activeLogs.Count == 1 && fileExists && IsModelFileMismatch(activeLogs[0]));
+            || (activeLogs.Count == 1 && fileExists && IsModelFileMismatch(activeLogs[0]))
+            || (activeLogs.Count > 0 && !fileExists);
         if (!isOrphan)
         {
             return;
@@ -627,6 +703,19 @@ public sealed class MatchScoreService(
         foreach (var log in activeLogs)
         {
             log.IsActive = false;
+        }
+
+        if (activeLogs.Count > 0)
+        {
+            dbContext.AdminAuditLogs.Add(new AdminAuditLog
+            {
+                AdminUserId = actingAdminId,
+                AdminEmail = actingAdminEmail,
+                Action = AuditActions.ModelRetire,
+                TargetType = AuditTargetTypes.MatchModel,
+                TargetId = "active",
+                Detail = reason
+            });
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -639,6 +728,24 @@ public sealed class MatchScoreService(
         logger.LogWarning(
             "Retired untrusted match model state: {ActiveCount} active log(s) deactivated, serving file quarantined.",
             activeLogs.Count);
+    }
+
+    // Detaches not-yet-saved training/audit inserts so a following retire save
+    // cannot re-insert (and commit) rows from the failed attempt.
+    private void DetachPendingTrainingEntries()
+    {
+        DetachAdded<ModelTrainingLog>();
+        DetachAdded<AdminAuditLog>();
+
+        void DetachAdded<TEntity>() where TEntity : class
+        {
+            foreach (var entry in dbContext.ChangeTracker.Entries<TEntity>()
+                         .Where(entry => entry.State == EntityState.Added)
+                         .ToList())
+            {
+                entry.State = EntityState.Detached;
+            }
+        }
     }
 
     // Deactivates the active log(s), writes an explicit-identity retire audit row
@@ -701,9 +808,16 @@ public sealed class MatchScoreService(
         }
         finally
         {
-            if (ownTransaction && transaction is not null)
+            try
             {
-                await transaction.DisposeAsync();
+                if (ownTransaction && transaction is not null)
+                {
+                    await transaction.DisposeAsync();
+                }
+            }
+            catch (Exception disposeException)
+            {
+                logger.LogWarning(disposeException, "Could not dispose the match-model retire transaction.");
             }
         }
     }
@@ -721,7 +835,10 @@ public sealed class MatchScoreService(
         TrainingLockHandle? trainingLock = null;
         try
         {
-            trainingLock = await AcquireTrainingLockAsync(cancellationToken);
+            // Erasure retirement waits indefinitely: returning while another
+            // trainer still holds the lock can let that trainer commit a model
+            // trained on the erased candidate after erasure already succeeded.
+            trainingLock = await AcquireTrainingLockAsync(cancellationToken, waitIndefinitely: true);
             if (trainingLock is null)
             {
                 logger.LogWarning(
@@ -737,9 +854,16 @@ public sealed class MatchScoreService(
         }
         finally
         {
-            if (trainingLock is not null)
+            try
             {
-                await trainingLock.DisposeAsync();
+                if (trainingLock is not null)
+                {
+                    await trainingLock.DisposeAsync();
+                }
+            }
+            catch (Exception disposeException)
+            {
+                logger.LogWarning(disposeException, "Could not release the match-model training lock.");
             }
 
             TrainLock.Release();
@@ -752,7 +876,12 @@ public sealed class MatchScoreService(
     // Cross-process training lock. MySQL: a dedicated connection holding GET_LOCK
     // (server-global, session-scoped), released on dispose. Other providers: a
     // serializable EF transaction held by the returned handle.
-    private async Task<TrainingLockHandle?> AcquireTrainingLockAsync(CancellationToken cancellationToken)
+    // waitIndefinitely retries the 60s GET_LOCK until the other run finishes
+    // (force/erasure paths must not return while a pre-erasure trainer can
+    // still commit). Cancellation still applies via the token.
+    private async Task<TrainingLockHandle?> AcquireTrainingLockAsync(
+        CancellationToken cancellationToken,
+        bool waitIndefinitely = false)
     {
         if (IsMySqlProvider)
         {
@@ -763,16 +892,26 @@ public sealed class MatchScoreService(
                 try
                 {
                     await connection.OpenAsync(cancellationToken);
-                    await using var command = connection.CreateCommand();
-                    command.CommandText = "SELECT GET_LOCK(@lockName, 60)";
-                    var parameter = command.CreateParameter();
-                    parameter.ParameterName = "@lockName";
-                    parameter.Value = TrainingLockName;
-                    command.Parameters.Add(parameter);
-                    var result = await command.ExecuteScalarAsync(cancellationToken);
-                    if (result is not null && Convert.ToInt64(result) == 1)
+                    while (true)
                     {
-                        return new TrainingLockHandle(null, connection);
+                        await using var command = connection.CreateCommand();
+                        command.CommandText = "SELECT GET_LOCK(@lockName, 60)";
+                        var parameter = command.CreateParameter();
+                        parameter.ParameterName = "@lockName";
+                        parameter.Value = TrainingLockName;
+                        command.Parameters.Add(parameter);
+                        var result = await command.ExecuteScalarAsync(cancellationToken);
+                        if (result is not null && Convert.ToInt64(result) == 1)
+                        {
+                            return new TrainingLockHandle(null, connection);
+                        }
+
+                        if (!waitIndefinitely)
+                        {
+                            break;
+                        }
+
+                        await Task.Delay(250, cancellationToken);
                     }
 
                     await connection.DisposeAsync();
@@ -786,7 +925,7 @@ public sealed class MatchScoreService(
             }
         }
 
-        var transaction = await BeginTrainingTransactionAsync(cancellationToken);
+        var transaction = await BeginTrainingTransactionAsync(cancellationToken, waitIndefinitely);
         return transaction is null ? null : new TrainingLockHandle(transaction, null);
     }
 
@@ -801,7 +940,9 @@ public sealed class MatchScoreService(
         }
     }
 
-    private async Task<IDbContextTransaction?> BeginTrainingTransactionAsync(CancellationToken cancellationToken)
+    private async Task<IDbContextTransaction?> BeginTrainingTransactionAsync(
+        CancellationToken cancellationToken,
+        bool waitIndefinitely = false)
     {
         for (var attempt = 0; ; attempt++)
         {
@@ -816,13 +957,15 @@ public sealed class MatchScoreService(
                     throw;
                 }
 
-                if (attempt >= 20)
+                if (attempt >= 20 && !waitIndefinitely)
                 {
                     logger.LogWarning(exception, "Could not acquire the match-model training transaction after retries.");
                     return null;
                 }
 
-                await Task.Delay(TimeSpan.FromMilliseconds(200 * (attempt + 1)), cancellationToken);
+                await Task.Delay(
+                    TimeSpan.FromMilliseconds(Math.Min(200 * (attempt + 1), 2000)),
+                    cancellationToken);
             }
         }
     }
