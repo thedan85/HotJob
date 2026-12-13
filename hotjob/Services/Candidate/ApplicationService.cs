@@ -86,6 +86,7 @@ public sealed class ApplicationService(
                 row.ExpiryDate,
                 row.CompanyProfileId,
                 row.Title,
+                row.ExperienceRequired,
                 // Same company rule as JobVisibility.OpenToCandidates: approved and not deactivated.
                 CompanyOpen = row.Company.Status == CompanyStatus.Approved && row.Company.IsActive
             })
@@ -205,6 +206,7 @@ public sealed class ApplicationService(
                 {
                     row.Status,
                     row.ExpiryDate,
+                    row.ExperienceRequired,
                     CompanyOpen = row.Company.Status == CompanyStatus.Approved && row.Company.IsActive
                 })
                 .FirstOrDefaultAsync(cancellationToken);
@@ -268,6 +270,18 @@ public sealed class ApplicationService(
                         .ToArray());
             }
 
+            var jobSkills = await dbContext.JobSkills
+                .AsNoTracking()
+                .Where(skill => skill.JobPostingId == job.Id)
+                .OrderBy(skill => skill.SkillId)
+                .Select(skill => new { skill.SkillId, skill.ImportanceWeight, skill.MinYears })
+                .ToListAsync(cancellationToken);
+            var jobSnapshotJson = JsonSerializer.Serialize(new JobSnapshot(
+                currentJob.ExperienceRequired,
+                jobSkills
+                    .Select(skill => new JobSnapshotSkill(skill.SkillId, skill.ImportanceWeight, skill.MinYears))
+                    .ToArray()));
+
             application = new Application
             {
                 JobPostingId = job.Id,
@@ -278,6 +292,7 @@ public sealed class ApplicationService(
                 SnapshotSummary = resume.Summary,
                 SnapshotFileUrl = resume.FileUrl,
                 SnapshotJson = JsonSerializer.Serialize(snapshot),
+                JobSnapshotJson = jobSnapshotJson,
                 AppliedAt = now
             };
             dbContext.Applications.Add(application);

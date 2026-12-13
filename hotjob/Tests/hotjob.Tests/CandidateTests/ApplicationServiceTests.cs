@@ -865,6 +865,54 @@ public sealed class ApplicationServiceTests
         Assert.True(allowed.Success, string.Join("; ", allowed.Errors));
         Assert.Equal(1, await fx.Db.Applications.AsNoTracking().CountAsync());
     }
+
+    [Fact]
+    public async Task ApplyAsync_FreezesJobSnapshot_LaterJobSkillEditDoesNotChangeIt()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var skill = new Skill { Name = "C# snapshot", Category = "Backend" };
+        fx.Db.Skills.Add(skill);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.JobSkills.Add(new JobSkill
+        {
+            JobPostingId = job.JobId,
+            SkillId = skill.Id,
+            ImportanceWeight = 2.5,
+            MinYears = 3
+        });
+        var jobRow = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.JobId);
+        jobRow.ExperienceRequired = 4;
+        await fx.Db.SaveChangesAsync();
+        DetachAll(fx);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Applications.AsNoTracking().SingleAsync();
+        Assert.False(string.IsNullOrWhiteSpace(stored.JobSnapshotJson));
+        var snapshot = JsonSerializer.Deserialize<JobSnapshot>(stored.JobSnapshotJson!);
+        Assert.NotNull(snapshot);
+        Assert.Equal(4, snapshot!.ExperienceRequired);
+        var frozenSkill = Assert.Single(snapshot.Skills);
+        Assert.Equal(skill.Id, frozenSkill.SkillId);
+        Assert.Equal(2.5, frozenSkill.ImportanceWeight);
+        Assert.Equal(3, frozenSkill.MinYears);
+        var frozenJson = stored.JobSnapshotJson;
+
+        var editedSkill = await fx.Db.JobSkills.SingleAsync();
+        editedSkill.ImportanceWeight = 9;
+        editedSkill.MinYears = 0;
+        jobRow = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.JobId);
+        jobRow.ExperienceRequired = 1;
+        await fx.Db.SaveChangesAsync();
+
+        var afterEdit = await fx.Db.Applications.AsNoTracking().SingleAsync();
+        Assert.Equal(frozenJson, afterEdit.JobSnapshotJson);
+    }
     private sealed class CloseJobAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;

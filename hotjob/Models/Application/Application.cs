@@ -39,6 +39,9 @@ public class Application
     /// <summary>Full resume frozen as JSON when the application was submitted.</summary>
     public string? SnapshotJson { get; set; }
 
+    /// <summary>Job requirements frozen as JSON when the application was submitted.</summary>
+    public string? JobSnapshotJson { get; set; }
+
     public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Posting the candidate applied to.</summary>
