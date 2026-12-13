@@ -576,6 +576,47 @@ public sealed class AdminRefundTests
         Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
     }
 
+    [Fact]
+    public async Task Refund_LegacyBlankRequestId_ConcurrentFinalize_ReturnsConflictInsteadOfThrowing()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(27 + starter.DurationDays));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0050",
+            DurationDaysSnapshot = starter.DurationDays
+        });
+        var claimed = await fx.Db.Payments.SingleAsync(p => p.Id == payment.Id);
+        claimed.Status = PaymentStatus.Refunding;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(fx.Connection).Options;
+        await using var staleContext = new ApplicationDbContext(options);
+        _ = await staleContext.Payments.Include(row => row.Plan).SingleAsync(p => p.Id == payment.Id);
+        var staleService = new AdminBillingService(
+            staleContext,
+            new AdminAuditService(staleContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            h.VnPay,
+            NullLogger<AdminBillingService>.Instance,
+            new FakeTimeProvider(Now));
+
+        var winner = await fx.Db.Payments.SingleAsync(p => p.Id == payment.Id);
+        winner.Status = PaymentStatus.Refunded;
+        winner.RefundedAt = NowUtc;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await staleService.RefundPaymentAsync(payment.Id, "Resume legacy refund");
+
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Empty(h.VnPay.Calls);
+    }
+
     private static async Task AssertUnchangedAsync(TestFixture fx, int paymentId, int companyId, DateTime expiresAt)
     {
         fx.Db.ChangeTracker.Clear();

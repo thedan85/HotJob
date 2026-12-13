@@ -507,8 +507,38 @@ public sealed class AdminBillingService(
             // the original gateway call, so re-send with that same id (VNPay dedupes by it).
             if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
             {
-                payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
-                await dbContext.SaveChangesAsync(cancellationToken);
+                var requestId = Guid.NewGuid().ToString("N");
+                payment.VnpRefundRequestId = requestId;
+                try
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateConcurrencyException)
+                {
+                    dbContext.ChangeTracker.Clear();
+                    var reloaded = await dbContext.Payments
+                        .Include(row => row.Plan)
+                        .FirstOrDefaultAsync(row => row.Id == payment.Id, cancellationToken);
+                    if (reloaded is null || reloaded.Status != PaymentStatus.Refunding)
+                    {
+                        return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+                    }
+
+                    payment = reloaded;
+                    if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
+                    {
+                        payment.VnpRefundRequestId = requestId;
+                        try
+                        {
+                            await dbContext.SaveChangesAsync(cancellationToken);
+                        }
+                        catch (DbUpdateConcurrencyException)
+                        {
+                            dbContext.ChangeTracker.Clear();
+                            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+                        }
+                    }
+                }
             }
         }
         else

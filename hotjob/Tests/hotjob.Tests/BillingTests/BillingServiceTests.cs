@@ -722,6 +722,75 @@ public sealed class BillingServiceTests
     }
 
     [Fact]
+    public async Task FeaturedCallback_LeaseHeldByOtherHolder_Replies97WithoutCallingGateway()
+    {
+        await using var h = await CreateHarnessAsync();
+        var leaseExpiry = Start.UtcDateTime.AddMinutes(2);
+        h.Fixture.Db.Payments.Add(new Payment
+        {
+            PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+            Purpose = PaymentPurpose.EmployerFeatured, Amount = 200_000, Status = PaymentStatus.Refunding,
+            CreatedAt = Start.UtcDateTime, PaidAt = Start.UtcDateTime, VnpTxnRef = "HJLEASE00001",
+            VnpTransactionNo = "14000001", Note = "Refund required: job deleted",
+            VnpRefundRequestId = "0123456789abcdef0123456789abcdef", RefundLeaseExpiresAt = leaseExpiry
+        });
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var result = await billing.ProcessCallbackAsync(Callback("HJLEASE00001", 20_000_000));
+
+        Assert.Equal("97", result.RspCode);
+        Assert.False(result.Granted);
+        Assert.Empty(fake.RefundRequestIds);
+        var stored = await PaymentAsync(h, "HJLEASE00001");
+        Assert.Equal(PaymentStatus.Refunding, stored.Status);
+        Assert.Equal(leaseExpiry, stored.RefundLeaseExpiresAt);
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_StaleClaimLoser_Replies97WithoutCallingGateway()
+    {
+        await using var h = await CreateHarnessAsync();
+        h.Fixture.Db.Payments.Add(new Payment
+        {
+            PayerUserId = h.UserId, CompanyProfileId = h.Company.Id,
+            Purpose = PaymentPurpose.EmployerFeatured, Amount = 200_000, Status = PaymentStatus.Paid,
+            CreatedAt = Start.UtcDateTime, PaidAt = Start.UtcDateTime, VnpTxnRef = "HJCLAIM00001",
+            VnpTransactionNo = "14000001", Note = "Refund required: job deleted",
+            VnpRefundRequestId = "0123456789abcdef0123456789abcdef"
+        });
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var staleContext = new ApplicationDbContext(options);
+        _ = await staleContext.Payments.Include(row => row.Plan)
+            .SingleAsync(p => p.VnpTxnRef == "HJCLAIM00001");
+
+        var winnerFake = new ScriptedVnPay(h.VnPay);
+        var winner = BillingWith(h.Fixture, winnerFake, h.Clock);
+        var winnerResult = await winner.ProcessCallbackAsync(Callback("HJCLAIM00001", 20_000_000));
+        Assert.Equal("00", winnerResult.RspCode);
+        Assert.Single(winnerFake.RefundRequestIds);
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var loserFake = new ScriptedVnPay(h.VnPay);
+        var loser = new BillingService(
+            staleContext, loserFake,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var result = await loser.ProcessCallbackAsync(Callback("HJCLAIM00001", 20_000_000));
+
+        Assert.Equal("97", result.RspCode);
+        Assert.False(result.Granted);
+        Assert.Empty(loserFake.RefundRequestIds);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, "HJCLAIM00001")).Status);
+    }
+
+    [Fact]
     public async Task ContinuingPeriodGrant_DoesNotOverwriteConcurrentStartEdit()
     {
         await using var h = await CreateHarnessAsync();

@@ -299,10 +299,12 @@ public sealed class BillingService(
             && payment.Purpose == PaymentPurpose.EmployerFeatured
             && payment.Note == FeaturedRefundRequiredNote)
         {
-            await TryRefundFeaturedAsync(payment, now, cancellationToken);
+            var refundSettled = await TryRefundFeaturedAsync(payment, now, cancellationToken);
             return new VnPayProcessResult(
-                "00",
-                payment.Status == PaymentStatus.Refunded ? "Payment refunded" : "Confirm Success",
+                refundSettled ? "00" : "97",
+                !refundSettled
+                    ? "Refund in progress; retry"
+                    : payment.Status == PaymentStatus.Refunded ? "Payment refunded" : "Confirm Success",
                 Granted: false, purpose, amount, payment.VnpTxnRef);
         }
 
@@ -382,9 +384,10 @@ public sealed class BillingService(
 
             if (outcome != GrantOutcome.Granted)
             {
+                var refundSettled = true;
                 if (payment.Purpose == PaymentPurpose.EmployerFeatured)
                 {
-                    await TryRefundFeaturedAsync(payment, now, cancellationToken);
+                    refundSettled = await TryRefundFeaturedAsync(payment, now, cancellationToken);
                 }
                 else
                 {
@@ -394,8 +397,10 @@ public sealed class BillingService(
                 }
 
                 return new VnPayProcessResult(
-                    "00",
-                    payment.Status == PaymentStatus.Refunded ? "Payment refunded" : "Confirm Success",
+                    refundSettled ? "00" : "97",
+                    !refundSettled
+                        ? "Refund in progress; retry"
+                        : payment.Status == PaymentStatus.Refunded ? "Payment refunded" : "Confirm Success",
                     Granted: false, purpose, amount, payment.VnpTxnRef);
             }
 
@@ -576,7 +581,10 @@ public sealed class BillingService(
     // buyer paid for nothing, so refund it here. Claim Paid -> Refunding and persist the
     // RequestId BEFORE calling the gateway, mirroring the admin refund path; an existing
     // Refunding row (recovery replay) resumes under a short-lived lease with the same RequestId.
-    private async Task TryRefundFeaturedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
+    // Returns false only when this caller lost the claim/lease (or the resume RequestId save):
+    // the winner owns the refund and may yet crash, so the caller must reply 97, not 00, and
+    // let the gateway redeliver. Every other exit was handled by this caller and replies 00.
+    private async Task<bool> TryRefundFeaturedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
     {
         DateTime? refundLeaseExpiry = null;
         if (payment.Status == PaymentStatus.Paid)
@@ -597,7 +605,7 @@ public sealed class BillingService(
                     "System featured refund for {TxnRef} lost the refund claim; leaving it to the winner.",
                     payment.VnpTxnRef);
                 dbContext.ChangeTracker.Clear();
-                return;
+                return false;
             }
         }
         else if (payment.Status == PaymentStatus.Refunding)
@@ -607,7 +615,7 @@ public sealed class BillingService(
                 payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
                 if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
                 {
-                    return;
+                    return false;
                 }
             }
 
@@ -618,12 +626,12 @@ public sealed class BillingService(
                 logger.LogInformation(
                     "System featured refund for {TxnRef} lost the resume lease; leaving it to the holder.",
                     payment.VnpTxnRef);
-                return;
+                return false;
             }
         }
         else
         {
-            return;
+            return true;
         }
 
         try
@@ -637,7 +645,7 @@ public sealed class BillingService(
             {
                 // Ambiguous: stay Refunding with the recovery note; a replayed callback resumes it.
                 logger.LogError(ex, "Automatic refund for featured payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
-                return;
+                return true;
             }
 
             if (!gateway.IsSuccess)
@@ -662,7 +670,7 @@ public sealed class BillingService(
                         payment.VnpTxnRef);
                 }
 
-                return;
+                return true;
             }
 
             payment.Status = PaymentStatus.Refunded;
@@ -674,7 +682,7 @@ public sealed class BillingService(
                 logger.LogError(
                     "Could not record the system refund for {TxnRef}; a replay will reconcile it.",
                     payment.VnpTxnRef);
-                return;
+                return true;
             }
 
             logger.LogInformation(
@@ -688,6 +696,8 @@ public sealed class BillingService(
                 await PaymentRefundLease.ReleaseAsync(dbContext, payment.Id, leaseExpiry, cancellationToken);
             }
         }
+
+        return true;
     }
 
     // Saves a featured-refund mutation with one reload retry on a Status-token conflict,
