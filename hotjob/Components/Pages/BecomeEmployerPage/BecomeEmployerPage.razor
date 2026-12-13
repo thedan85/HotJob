@@ -287,6 +287,7 @@
                 // LoadOnceAsync excludes OperationCanceledException; a fault here must not
                 // strand the flags or every later notification becomes a pending no-op.
                 isInitializing = false;
+                isLoading = false;
                 isLoadingCompanies = false;
             }
             if (retryState is null || disposed)
