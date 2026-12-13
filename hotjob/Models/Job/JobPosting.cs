@@ -70,6 +70,13 @@ public class JobPosting
     /// <summary>When this job was approved/rejected by admin.</summary>
     public DateTime? ReviewedAt { get; set; }
 
+    /// <summary>
+    /// When job-alert fan-out completed for this posting; null while a publish-time
+    /// fan-out is pending, failed, or was interrupted. The startup/periodic sweep
+    /// re-runs fan-out for published jobs with a null marker (alerts are deduped).
+    /// </summary>
+    public DateTime? AlertsFanOutCompletedAt { get; set; }
+
     /// <summary>Admin who reviewed this job.</summary>
     [MaxLength(255)]
     public string? ReviewedByAdminId { get; set; }

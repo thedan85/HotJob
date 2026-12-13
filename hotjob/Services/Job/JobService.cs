@@ -13,6 +13,7 @@ using hotjob.Services.JobAlerts;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace hotjob.Services.Job;
@@ -24,7 +25,8 @@ public sealed class JobService(
     IJobAlertService jobAlertService,
     ILogger<JobService> logger,
     TimeProvider timeProvider,
-    INotificationBroadcaster? broadcaster = null) : IJobService
+    INotificationBroadcaster? broadcaster = null,
+    IServiceScopeFactory? scopeFactory = null) : IJobService
 {
     private readonly TimeProvider clock = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
 
@@ -947,19 +949,48 @@ public sealed class JobService(
 
     // Alerting is best-effort after the publish is saved: a failure must never roll back or
     // hide a job that is already Published, but it is always logged with the job id.
+    // With a scope factory (production DI) the fan-out runs on a background scope so scoring
+    // every candidate never blocks the publish request; per-candidate commits plus the
+    // already-notified dedupe make a retry of the whole job safe and resumable.
     private async Task TryNotifyPublishedAsync(int jobId, CancellationToken cancellationToken)
     {
-        try
+        if (scopeFactory is null)
         {
-            await jobAlertService.NotifyForPublishedJobAsync(jobId, cancellationToken);
+            try
+            {
+                await jobAlertService.NotifyForPublishedJobAsync(jobId, cancellationToken);
+            }
+            catch (Exception exception)
+            {
+                logger.LogError(
+                    exception,
+                    "Job alert generation failed for published job {JobId}; the job remains published.",
+                    jobId);
+            }
+
+            return;
         }
-        catch (Exception exception)
+
+        _ = Task.Run(async () =>
         {
-            logger.LogError(
-                exception,
-                "Job alert generation failed for published job {JobId}; the job remains published.",
-                jobId);
-        }
+            for (var attempt = 1; attempt <= 3; attempt++)
+            {
+                try
+                {
+                    await using var scope = scopeFactory.CreateAsyncScope();
+                    var alerts = scope.ServiceProvider.GetRequiredService<IJobAlertService>();
+                    await alerts.NotifyForPublishedJobAsync(jobId, CancellationToken.None);
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    logger.LogError(
+                        exception,
+                        "Job alert generation failed for published job {JobId} (attempt {Attempt} of 3); the job remains published.",
+                        jobId, attempt);
+                }
+            }
+        });
     }
 
     private Task<global::hotjob.Models.Users.Employer?> GetAuthorizedEmployerAsync(string userId, CancellationToken cancellationToken) =>
