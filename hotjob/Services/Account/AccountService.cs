@@ -36,7 +36,7 @@ public sealed class AccountService(
         {
             // Generic accepted response: no enumeration oracle. The existing
             // address gets a sign-in notice instead.
-            return await ExistingAccountResponseAsync(existingUser, request.Email.Trim(), cancellationToken);
+            return await ExistingAccountResponseAsync(existingUser, request, cancellationToken);
         }
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -57,7 +57,7 @@ public sealed class AccountService(
                 if (createResult.Errors.Any(error => error.Code is "DuplicateUserName" or "DuplicateEmail")
                     && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
                 {
-                    return await ExistingAccountResponseAsync(racedUser, request.Email.Trim(), cancellationToken);
+                    return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
                 }
                 return IdentityFailure(createResult);
             }
@@ -128,8 +128,9 @@ public sealed class AccountService(
     }
 
     private async Task<ServiceResult<RegisteredAccountResponse>> ExistingAccountResponseAsync(
-        ApplicationUser existingUser, string email, CancellationToken cancellationToken)
+        ApplicationUser existingUser, RegisterAccountRequest request, CancellationToken cancellationToken)
     {
+        var sent = false;
         if (emailSender is not null && !string.IsNullOrWhiteSpace(existingUser.Email))
         {
             try
@@ -138,6 +139,7 @@ public sealed class AccountService(
                     "Your HotJob account",
                     "<p>An account with this email address already exists. "
                     + "Sign in, or reset your password if you have forgotten it.</p>", cancellationToken);
+                sent = true;
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception exception)
@@ -146,14 +148,17 @@ public sealed class AccountService(
             }
         }
 
-        var employer = await dbContext.Employers.AsNoTracking()
-            .FirstOrDefaultAsync(profile => profile.UserId == existingUser.Id, cancellationToken);
+        // Built from the request only: never expose the existing account's id,
+        // profile type or company to an unauthenticated caller.
         var response = new RegisteredAccountResponse(
-            existingUser.Id,
-            existingUser.Email ?? email,
-            employer is null,
-            employer is not null,
-            employer?.CompanyProfileId);
+            string.Empty,
+            request.Email.Trim(),
+            request.AccountType == AccountType.Candidate,
+            request.AccountType == AccountType.Employer,
+            null)
+        {
+            VerificationEmailSent = sent
+        };
         return ServiceResult<RegisteredAccountResponse>.Ok(response);
     }
 
@@ -307,7 +312,11 @@ public sealed class AccountService(
 
         var existingEmployer = await dbContext.Employers
             .FirstOrDefaultAsync(profile => profile.UserId == userId, cancellationToken);
-        if (existingEmployer is { IsActive: true, MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending })
+        // Admin-deactivated rows are never reusable: the UI also blocks them, and
+        // reusing one would erase the deactivation audit fields.
+        if (existingEmployer is not null
+            && (existingEmployer.DeactivatedByAdminId is not null
+                || existingEmployer is { IsActive: true, MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending }))
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "You are already an employer.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);

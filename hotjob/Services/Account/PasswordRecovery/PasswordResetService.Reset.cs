@@ -39,6 +39,15 @@ public sealed partial class PasswordResetService
             if (user is null || !user.IsActive || !await userManager.HasPasswordAsync(user))
                 return Invalid();
 
+            // Verify the token BEFORE any password check: a fabricated token must
+            // not become a current-password guessing oracle.
+            var tokenValid = await userManager.VerifyUserTokenAsync(user,
+                userManager.Options.Tokens.PasswordResetTokenProvider,
+                Microsoft.AspNetCore.Identity.UserManager<hotjob.Models.Users.ApplicationUser>.ResetPasswordTokenPurpose,
+                decoded);
+            if (!tokenValid)
+                return Invalid();
+
             if (await userManager.CheckPasswordAsync(user, newPassword))
                 return ServiceResult.Fail(ServiceErrorType.Validation, "New password must differ from your current password.");
 

@@ -76,16 +76,7 @@ public static class IdentitySeeder
 
         try
         {
-            foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
-                {
-                    var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
-                    result.ThrowIfFailed();
-                    logger.LogInformation("Created role {Role}.", role);
-                }
-            }
+            await SeedRolesAsync(roleManager, logger, cancellationToken).ConfigureAwait(false);
 
             // The legacy single-admin settings are honoured alongside the Admins list
             // (they were previously shadowed whenever the list was non-empty).
@@ -158,6 +149,27 @@ public static class IdentitySeeder
         {
             logger.LogError(ex, "Identity seeding failed.");
             throw;
+        }
+    }
+
+    /// <summary>Creates the application roles if missing. Safe to run in every environment.</summary>
+    public static async Task SeedRolesAsync(
+        RoleManager<IdentityRole> roleManager,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(roleManager);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
+            {
+                var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
+                result.ThrowIfFailed();
+                logger.LogInformation("Created role {Role}.", role);
+            }
         }
     }
 

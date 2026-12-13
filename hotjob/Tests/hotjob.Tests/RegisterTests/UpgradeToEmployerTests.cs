@@ -167,6 +167,46 @@ public sealed class UpgradeToEmployerTests
     }
 
     [Fact]
+    public async Task AdminDeactivatedMembership_CannotUpgradeAgain_RowUntouched()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var oldCompany = new CompanyProfile { CompanyName = "Old Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(oldCompany);
+        await fx.Db.SaveChangesAsync();
+        var user = await SeedCandidateAsync(fx);
+        var deactivatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = oldCompany.Id,
+            FullName = "Candidate Person",
+            MembershipStatus = MembershipStatus.Active,
+            IsActive = false,
+            DeactivatedByAdminId = "admin-1",
+            DeactivatedAt = deactivatedAt,
+            DeactivationReason = "policy"
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await fx.Service.UpgradeToEmployerAsync(user.Id, new UpgradeToEmployerRequest
+        {
+            FullName = "Candidate Person",
+            CompanyName = "Sneaky Co"
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(0, await fx.Db.CompanyProfiles.CountAsync(c => c.CompanyName == "Sneaky Co"));
+        var row = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.UserId == user.Id);
+        Assert.False(row.IsActive);
+        Assert.Equal("admin-1", row.DeactivatedByAdminId);
+        Assert.Equal(deactivatedAt, row.DeactivatedAt);
+        Assert.Equal("policy", row.DeactivationReason);
+        Assert.Equal(oldCompany.Id, row.CompanyProfileId);
+    }
+
+    [Fact]
     public async Task Upgrade_MissingCompany_ReturnsNotFound_AndNoEmployerProfile()
     {
         await using var fx = await TestFixture.CreateAsync();

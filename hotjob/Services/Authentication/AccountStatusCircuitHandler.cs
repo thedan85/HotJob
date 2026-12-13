@@ -41,14 +41,16 @@ public sealed class AccountStatusCircuitHandler(
     public async Task<bool> RevalidateAsync(CancellationToken cancellationToken)
     {
         var tokens = session.Tokens;
+        var snapshot = authStateProvider.CaptureSession();
         var userId = tokens?.UserId;
         if (string.IsNullOrEmpty(userId))
             return true;
 
         if (timeProvider.GetUtcNow().UtcDateTime >= tokens!.AccessTokenExpiresAtUtc)
         {
-            logger.LogInformation("Signing out circuit for user {UserId}: access token expired.", userId);
-            authStateProvider.SignOut();
+            // Captured-snapshot path: never clear a session signed in after this tick began.
+            if (authStateProvider.TrySignOutSession(snapshot))
+                logger.LogInformation("Signing out circuit for user {UserId}: access token expired.", userId);
             return false;
         }
 

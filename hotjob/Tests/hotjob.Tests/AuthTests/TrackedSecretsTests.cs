@@ -34,4 +34,25 @@ public sealed class TrackedSecretsTests
             Assert.Equal("", demo.GetProperty("CandidatePassword").GetString() ?? "");
         }
     }
+
+    [Fact]
+    public void DevelopmentConfig_HasNoSecrets()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "hotjob.slnx")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var path = Path.Combine(dir!.FullName, "hotjob/appsettings.Development.json");
+        if (!File.Exists(path)) return;
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        var root = doc.RootElement;
+        if (root.TryGetProperty("Jwt", out var jwt) && jwt.TryGetProperty("SecretKey", out var secret))
+            Assert.Equal("", secret.GetString() ?? "");
+        if (root.TryGetProperty("ConnectionStrings", out var conn)
+            && conn.TryGetProperty("DefaultConnection", out var connStr))
+        {
+            var pwd = Regex.Match(connStr.GetString() ?? "", "Password=([^;]*)").Groups[1].Value;
+            Assert.Equal("", pwd);
+        }
+    }
 }

@@ -93,6 +93,30 @@ public sealed class RegisterCandidateTests
     }
 
     [Fact]
+    public async Task RegisterCandidate_DuplicateOfEmployerAccount_LeaksNothingFromExistingRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var employer = await fx.Service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "boss-dup@example.com",
+            Password = "Str0ng!Pass1",
+            FullName = "Boss Person",
+            AccountType = AccountType.Employer,
+            CompanyName = "Boss Dup Co"
+        });
+        Assert.True(employer.Success, string.Join("; ", employer.Errors));
+
+        var second = await fx.Service.RegisterAsync(ValidCandidate("boss-dup@example.com"));
+
+        Assert.True(second.Success, string.Join("; ", second.Errors));
+        Assert.Equal("", second.Data!.UserId);
+        Assert.Equal("boss-dup@example.com", second.Data.Email);
+        Assert.True(second.Data.HasCandidateProfile);
+        Assert.False(second.Data.HasEmployerProfile);
+        Assert.Null(second.Data.CompanyProfileId);
+    }
+
+    [Fact]
     public async Task RegisterCandidate_NoCandidateDuplicatedOnRetry()
     {
         await using var fx = await TestFixture.CreateAsync();

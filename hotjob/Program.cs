@@ -277,6 +277,16 @@ await using (var scope = app.Services.CreateAsyncScope())
         db,
         logger,
         cancellationToken);
+    // Roles always seed so a fresh database is usable (registration self-creates
+    // Candidate/Employer, but nobody creates Admin). Admin/demo USERS are gated:
+    // Development, or a one-off production bootstrap - run once with
+    // Seed:Enabled=true and Seed__Admins__0__Email/__Password supplied from the
+    // environment, then restart with Seed:Enabled=false. Demo catalog users
+    // (hard-coded demo passwords) seed only in Development.
+    await IdentitySeeder.SeedRolesAsync(
+        services.GetRequiredService<RoleManager<IdentityRole>>(),
+        logger,
+        cancellationToken);
     var seedOptions = services.GetRequiredService<IOptions<SeedOptions>>().Value;
     if (app.Environment.IsDevelopment() || seedOptions.Enabled)
     {
@@ -293,11 +303,12 @@ await using (var scope = app.Services.CreateAsyncScope())
             services.GetRequiredService<RoleManager<IdentityRole>>(),
             seedOptions,
             logger,
-            cancellationToken);
+            cancellationToken,
+            seedCatalog: app.Environment.IsDevelopment());
     }
     else
     {
-        logger.LogInformation("Identity/demo seeding skipped: not Development and Seed:Enabled is false.");
+        logger.LogInformation("Admin/demo user seeding skipped: not Development and Seed:Enabled is false. For first-admin bootstrap, run once with Seed:Enabled=true.");
     }
 }
 
@@ -332,6 +343,7 @@ app.UseExceptionHandler();
 app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseAuthEmailPartition();
 app.UseRateLimiter();
 app.UseAntiforgery();
 

@@ -194,6 +194,24 @@ public sealed class PasswordResetTests
     }
 
     [Fact]
+    public async Task BadToken_DoesNotRevealWhetherNewPasswordMatchesCurrent()
+    {
+        await using var fx = await RecoveryFixture.CreateAsync(new FakeEmailSender());
+        var user = await fx.SeedUserAsync();
+        var service = fx.GetService<IPasswordResetService>();
+        const string badToken = "AAAA";
+
+        var correctGuess = await service.ResetPasswordAsync(user.Email, badToken, "Str0ng!Pass1");
+        var wrongGuess = await service.ResetPasswordAsync(user.Email, badToken, "Wr0ng!Pass99");
+
+        Assert.False(correctGuess.Success);
+        Assert.False(wrongGuess.Success);
+        Assert.Equal(wrongGuess.ErrorType, correctGuess.ErrorType);
+        Assert.Equal([PasswordResetService.InvalidLink], correctGuess.Errors);
+        Assert.Equal(wrongGuess.Errors, correctGuess.Errors);
+    }
+
+    [Fact]
     public async Task Resend_InvalidatesPreviousResetToken()
     {
         var sender = new FakeEmailSender();

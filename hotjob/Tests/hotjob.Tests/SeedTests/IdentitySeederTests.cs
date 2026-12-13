@@ -79,6 +79,19 @@ public sealed class IdentitySeederTests
     }
 
     [Fact]
+    public async Task SeedRolesAsync_CreatesAllRolesAndNoUsers()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+
+        await IdentitySeeder.SeedRolesAsync(fx.RoleManager, NullLogger.Instance);
+
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Admin));
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Candidate));
+        Assert.True(await fx.RoleManager.RoleExistsAsync(AppRoles.Employer));
+        Assert.Equal(0, await fx.UserManager.Users.CountAsync());
+    }
+
+    [Fact]
     public async Task SeedAsync_EmptyConfig_SeedsRolesButNoUsers()
     {
         await using var fx = await TestFixture.CreateAsync();

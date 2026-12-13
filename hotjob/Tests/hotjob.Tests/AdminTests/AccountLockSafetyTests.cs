@@ -225,6 +225,42 @@ public sealed class AccountLockSafetyTests
         Assert.False(session.IsAuthenticated);
     }
 
+    [Fact]
+    public async Task Circuit_KeepsReplacedSessionAfterOldTokenExpiryTime()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var clock = new FakeTimeProvider(DateTimeOffset.UtcNow);
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            clock,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        // Replace the session with a fresh one expiring far in the future, then
+        // let the handler clock pass the OLD token's expiry: the new session
+        // (captured at tick start) must survive.
+        session.SetTokens(new AuthTokens(
+            "fresh-access",
+            clock.UtcNow.UtcDateTime.AddHours(2),
+            string.Empty,
+            clock.UtcNow.UtcDateTime.AddDays(1),
+            user.Id,
+            user.Email!,
+            [AppRoles.Candidate])
+        {
+            StampFingerprint = SessionStamp.Fingerprint(user.SecurityStamp)
+        });
+        clock.Advance(TimeSpan.FromMinutes(61));
+
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
+    }
+
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)
     {
         var claims = new List<Claim>();

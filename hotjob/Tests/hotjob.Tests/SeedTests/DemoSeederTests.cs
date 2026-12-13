@@ -48,6 +48,21 @@ public sealed class DemoSeederTests
     }
 
     [Fact]
+    public async Task SeedAsync_WithoutCatalog_SeedsConfiguredDemoOnly()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance,
+            seedCatalog: false);
+
+        Assert.NotNull(await fx.UserManager.FindByEmailAsync("employer@example.com"));
+        Assert.NotNull(await fx.UserManager.FindByEmailAsync("candidate@example.com"));
+        Assert.Equal(0, await fx.UserManager.Users.CountAsync(u => u.Email!.StartsWith("owner.")));
+        Assert.Equal(0, await fx.UserManager.Users.CountAsync(u => u.Email!.StartsWith("demo.candidate")));
+    }
+
+    [Fact]
     public async Task SeedAsync_CreatesPublishedJobWithCandidateResumeAndApplication()
     {
         await using var fx = await TestFixture.CreateAsync();
