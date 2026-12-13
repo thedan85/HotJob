@@ -463,6 +463,7 @@ public sealed class EmployerJobsTaxonomyPageTests
             })));
             collection.AddSingleton<AuthenticationStateProvider, HotJobAuthStateProvider>();
             collection.AddHttpContextAccessor();
+            collection.AddScoped<hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext>();
             collection.AddSingleton<IJobService>(jobService);
             collection.AddSingleton<IResumeService>(resumeService);
             collection.AddSingleton<IEntitlementService>(new StubEntitlementService());

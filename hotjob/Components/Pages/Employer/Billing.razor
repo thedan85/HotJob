@@ -12,7 +12,7 @@
 @inject AuthSession AuthSession
 @inject NavigationManager Navigation
 @inject IOptions<BillingOptions> BillingOptions
-@inject IHttpContextAccessor HttpContextAccessor
+@inject hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext CallerContext
 
 <PageTitle>Billing &amp; plan | HotJob</PageTitle>
 
@@ -187,7 +187,8 @@
     private bool isBuying;
     private string? loadError;
     private string? actionError;
-    private string clientIp = string.Empty;
+
+    private string ClientIp => CallerContext.IpAddress == "unknown" ? string.Empty : CallerContext.IpAddress;
 
     private decimal FeaturedPrice => BillingOptions.Value.FeaturedPrice;
     private int FeaturedDays => BillingOptions.Value.FeaturedDays;
@@ -198,7 +199,6 @@
 
     protected override async Task OnInitializedAsync()
     {
-        clientIp = HttpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString() ?? string.Empty;
         AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
         if (AuthSession.IsAuthenticated)
         {
@@ -263,7 +263,7 @@
         try
         {
             var result = await BillingService.CreateEmployerPlanCheckoutAsync(
-                await GetUserIdAsync(), planCode, clientIp);
+                await GetUserIdAsync(), planCode, ClientIp);
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the payment.";

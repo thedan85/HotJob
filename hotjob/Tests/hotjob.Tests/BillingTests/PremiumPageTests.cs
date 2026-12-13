@@ -215,7 +215,7 @@ public sealed class PremiumPageTests
                 httpContextAccessor.HttpContext = httpContext;
             }
 
-            collection.AddSingleton<IHttpContextAccessor>(httpContextAccessor);
+            collection.AddSingleton(new hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext(httpContextAccessor));
             collection.AddSingleton<ICandidatePremiumService>(service);
             collection.AddSingleton(gate ?? new CircuitDbGate());
             var billing = new BillingStub();

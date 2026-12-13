@@ -46,7 +46,8 @@ public interface IAdminBillingService
 
     /// <summary>
     /// Refunds a paid VNPay payment in full and takes back the time it bought. The payment only becomes
-    /// Refunded after VNPay accepts the request with a verified response.
+    /// Refunded after VNPay accepts the request with a verified response. A payment already in
+    /// Refunding (crash/timeout after the claim) is resumed with its persisted request id.
     /// </summary>
     Task<ServiceResult<AdminRefundResultDto>> RefundPaymentAsync(
         int paymentId, string reason, CancellationToken cancellationToken = default);
@@ -234,12 +235,29 @@ public sealed class AdminBillingService(
 
         var trimmed = reason.Trim();
         Payment? payment = null;
+        DateTime? grantedExpiry = null;
         try
         {
             await AdminWriteTransaction.RunAsync(dbContext, async () =>
             {
                 var now = clock.GetUtcNow().UtcDateTime;
-                EntitlementGrants.ApplyEmployerPlan(company, plan, plan.DurationDays, now);
+                var originalPlanId = company.PlanId;
+                var originalExpiry = company.PlanExpiresAt;
+                var grant = EntitlementGrants.ComputeEmployerPlan(originalPlanId, originalExpiry, plan, plan.DurationDays, now);
+                var updated = await dbContext.CompanyProfiles
+                    .Where(row => row.Id == company.Id && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.PlanId, grant.PlanId)
+                        .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt)
+                        .SetProperty(row => row.PlanStartedAt, grant.StartedAt ?? company.PlanStartedAt),
+                        cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Company plan changed concurrently.");
+                }
+
+                grantedExpiry = grant.ExpiresAt;
+                dbContext.Entry(company).State = EntityState.Detached;
                 payment = AddManualPayment(adminId, PaymentPurpose.EmployerPlan, trimmed, now, companyId: company.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -247,7 +265,7 @@ public sealed class AdminBillingService(
                     AuditActions.BillingGrantPlan,
                     AuditTargetTypes.Company,
                     company.Id.ToString(CultureInfo.InvariantCulture),
-                    $"Granted plan {plan.Code} to '{company.CompanyName}' until {Format(company.PlanExpiresAt)} (payment #{payment.Id}): {trimmed}");
+                    $"Granted plan {plan.Code} to '{company.CompanyName}' until {Format(grantedExpiry)} (payment #{payment.Id}): {trimmed}");
             }, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
@@ -255,7 +273,7 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company was just changed. Please try again.");
         }
 
-        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, company.PlanExpiresAt));
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedExpiry));
     }
 
     public async Task<ServiceResult<AdminGrantResultDto>> GrantFeaturedAsync(
@@ -287,12 +305,23 @@ public sealed class AdminBillingService(
 
         var trimmed = reason.Trim();
         Payment? payment = null;
+        DateTime? grantedUntil = null;
         try
         {
             await AdminWriteTransaction.RunAsync(dbContext, async () =>
             {
                 var now = clock.GetUtcNow().UtcDateTime;
-                EntitlementGrants.ApplyFeatured(job, days, now);
+                var originalUntil = job.FeaturedUntil;
+                grantedUntil = EntitlementGrants.ComputeFeatured(originalUntil, days, now);
+                var updated = await dbContext.JobPostings
+                    .Where(row => row.Id == job.Id && row.FeaturedUntil == originalUntil)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FeaturedUntil, grantedUntil), cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Job changed concurrently.");
+                }
+
+                dbContext.Entry(job).State = EntityState.Detached;
                 payment = AddManualPayment(adminId, PaymentPurpose.EmployerFeatured, trimmed, now, companyId: job.CompanyProfileId, jobId: job.Id, durationDaysSnapshot: days);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -300,7 +329,7 @@ public sealed class AdminBillingService(
                     AuditActions.BillingGrantFeatured,
                     AuditTargetTypes.Job,
                     job.Id.ToString(CultureInfo.InvariantCulture),
-                    $"Featured '{job.Title}' at '{job.Company.CompanyName}' for {days} day(s), until {Format(job.FeaturedUntil)} (payment #{payment.Id}): {trimmed}");
+                    $"Featured '{job.Title}' at '{job.Company.CompanyName}' for {days} day(s), until {Format(grantedUntil)} (payment #{payment.Id}): {trimmed}");
             }, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
@@ -308,7 +337,7 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job was just changed. Please try again.");
         }
 
-        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, job.FeaturedUntil));
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedUntil));
     }
 
     public async Task<ServiceResult<AdminGrantResultDto>> RevokeFeaturedAsync(
@@ -330,19 +359,32 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job is not featured.");
 
         var trimmed = reason.Trim();
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        try
         {
-            job.FeaturedUntil = now;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var updated = await dbContext.JobPostings
+                    .Where(row => row.Id == jobId && row.FeaturedUntil == until)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FeaturedUntil, now), cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Job changed concurrently.");
+                }
 
-            await auditService.LogAsync(
-                AuditActions.BillingRevokeFeatured,
-                AuditTargetTypes.Job,
-                job.Id.ToString(CultureInfo.InvariantCulture),
-                $"Ended the feature of '{job.Title}' at '{job.Company.CompanyName}' (was until {Format(until)}): {trimmed}");
-        }, cancellationToken);
+                dbContext.Entry(job).State = EntityState.Detached;
+                await auditService.LogAsync(
+                    AuditActions.BillingRevokeFeatured,
+                    AuditTargetTypes.Job,
+                    job.Id.ToString(CultureInfo.InvariantCulture),
+                    $"Ended the feature of '{job.Title}' at '{job.Company.CompanyName}' (was until {Format(until)}): {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job was just changed. Please try again.");
+        }
 
-        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(null, job.FeaturedUntil));
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(null, now));
     }
 
     public async Task<ServiceResult<AdminGrantResultDto>> GrantCandidatePremiumAsync(
@@ -367,12 +409,32 @@ public sealed class AdminBillingService(
 
         var trimmed = reason.Trim();
         Payment? payment = null;
+        DateTime? grantedUntil = null;
         try
         {
             await AdminWriteTransaction.RunAsync(dbContext, async () =>
             {
                 var now = clock.GetUtcNow().UtcDateTime;
-                EntitlementGrants.ApplyCandidatePremium(candidate, plan, plan.DurationDays, now);
+                var originalPlanId = candidate.PremiumPlanId;
+                var originalUntil = candidate.PremiumUntil;
+                var grant = EntitlementGrants.ComputeCandidatePremium(originalUntil, plan.DurationDays, now);
+                var updated = await dbContext.Candidates
+                    .Where(row => row.Id == candidate.Id
+                        && row.PremiumPlanId == originalPlanId
+                        && row.PremiumUntil == originalUntil)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.PremiumPlanId, plan.Id)
+                        .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
+                        .SetProperty(row => row.BoostUntil, grant.PremiumUntil)
+                        .SetProperty(row => row.PremiumStartedAt, grant.StartedAt ?? candidate.PremiumStartedAt),
+                        cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Candidate changed concurrently.");
+                }
+
+                grantedUntil = grant.PremiumUntil;
+                dbContext.Entry(candidate).State = EntityState.Detached;
                 payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -380,7 +442,7 @@ public sealed class AdminBillingService(
                     AuditActions.BillingGrantPremium,
                     AuditTargetTypes.User,
                     candidate.UserId,
-                    $"Granted {plan.Code} until {Format(candidate.PremiumUntil)} (payment #{payment.Id}): {trimmed}");
+                    $"Granted {plan.Code} until {Format(grantedUntil)} (payment #{payment.Id}): {trimmed}");
             }, cancellationToken);
         }
         catch (DbUpdateConcurrencyException)
@@ -388,7 +450,7 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate was just changed. Please try again.");
         }
 
-        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, candidate.PremiumUntil));
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedUntil));
     }
 
     // ------------------------------------------------------------------ refunds
@@ -412,9 +474,8 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Manual grants were never paid through VNPay, so there is nothing to refund.");
         if (payment.Status == PaymentStatus.Refunded)
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment was already refunded.");
-        if (payment.Status == PaymentStatus.Refunding)
-            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
-        if (payment.Status != PaymentStatus.Paid)
+        var resumingRefund = payment.Status == PaymentStatus.Refunding;
+        if (!resumingRefund && payment.Status != PaymentStatus.Paid)
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "Only paid payments can be refunded.");
         if (string.IsNullOrWhiteSpace(payment.VnpTransactionNo))
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "VNPay never reported a transaction number for this payment; refund it in the VNPay merchant portal.");
@@ -423,22 +484,35 @@ public sealed class AdminBillingService(
 
         var now = clock.GetUtcNow();
 
-        // Claim the payment before calling VNPay: the Status token makes only one caller win,
-        // and the persisted request id lets a retry be deduped by VNPay.
-        if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
+        if (resumingRefund)
         {
-            payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
+            // Resume after a crash/timeout: the claim and its RequestId were persisted before
+            // the original gateway call, so re-send with that same id (VNPay dedupes by it).
+            if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
+            {
+                payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
         }
+        else
+        {
+            // Claim the payment before calling VNPay: the Status token makes only one caller win,
+            // and the persisted request id lets a retry be deduped by VNPay.
+            if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
+            {
+                payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
+            }
 
-        payment.Status = PaymentStatus.Refunding;
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            dbContext.ChangeTracker.Clear();
-            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+            payment.Status = PaymentStatus.Refunding;
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                dbContext.ChangeTracker.Clear();
+                return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+            }
         }
 
         async Task RevertClaimAsync()
@@ -461,10 +535,11 @@ public sealed class AdminBillingService(
         }
         catch (HttpRequestException ex) when (ex.StatusCode is { } status)
         {
+            // A 5xx can arrive after VNPay recorded the refund: ambiguous, stays Refunding
+            // and is resolved by resuming with the same RequestId.
             logger.LogError(ex, "VNPay answered the refund request for {TxnRef} with HTTP {Status}.", payment.VnpTxnRef, (int)status);
-            await RevertClaimAsync();
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
-                $"VNPay answered with an error (HTTP {(int)status}), so the refund was not confirmed. Check the VNPay merchant portal before trying again.");
+                $"VNPay answered with an error (HTTP {(int)status}), so the refund was not confirmed. Resume the refund to reconcile it.");
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException
             || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
@@ -480,39 +555,71 @@ public sealed class AdminBillingService(
             logger.LogWarning(
                 "VNPay refused the refund of {TxnRef}: {ResponseCode} {Message} (signature valid: {Valid}).",
                 payment.VnpTxnRef, gateway.ResponseCode, gateway.Message, gateway.IsValidSignature);
-            await RevertClaimAsync();
+            if (gateway.IsValidSignature)
+            {
+                await RevertClaimAsync();
+            }
+
             return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, RefundFailureMessage(gateway));
         }
 
         var trimmed = reason.Trim();
         var nowUtc = now.UtcDateTime;
         DateTime? expiresAt = null;
-        try
+        var recorded = false;
+        for (var attempt = 0; attempt < 2 && !recorded; attempt++)
         {
-            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            try
             {
-                payment.Status = PaymentStatus.Refunded;
-                payment.RefundedAt = nowUtc;
-                payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
-                var (revoked, expiry) = await RevokeEntitlementAsync(payment, nowUtc, cancellationToken);
-                expiresAt = expiry;
-                await dbContext.SaveChangesAsync(cancellationToken);
+                await AdminWriteTransaction.RunAsync(dbContext, async () =>
+                {
+                    payment.Status = PaymentStatus.Refunded;
+                    payment.RefundedAt = nowUtc;
+                    payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
+                    var (revoked, expiry) = await RevokeEntitlementAsync(payment, nowUtc, cancellationToken);
+                    expiresAt = expiry;
+                    await dbContext.SaveChangesAsync(cancellationToken);
 
-                await auditService.LogAsync(
-                    AuditActions.BillingRefund,
-                    AuditTargetTypes.Payment,
-                    payment.Id.ToString(CultureInfo.InvariantCulture),
-                    string.Create(CultureInfo.InvariantCulture,
-                        $"Refunded {payment.Amount:N0} VND for {payment.VnpTxnRef} ({payment.Purpose}), VNPay refund #{payment.VnpRefundTransactionNo ?? "?"}; {revoked}: {trimmed}"));
-            }, cancellationToken);
+                    await auditService.LogAsync(
+                        AuditActions.BillingRefund,
+                        AuditTargetTypes.Payment,
+                        payment.Id.ToString(CultureInfo.InvariantCulture),
+                        string.Create(CultureInfo.InvariantCulture,
+                            $"Refunded {payment.Amount:N0} VND for {payment.VnpTxnRef} ({payment.Purpose}), VNPay refund #{payment.VnpRefundTransactionNo ?? "?"}; {revoked}: {trimmed}"));
+                }, cancellationToken);
+                recorded = true;
+            }
+            catch (DbUpdateConcurrencyException) when (attempt == 0)
+            {
+                // Gateway already refunded: reload and retry only the recording, never the call.
+                dbContext.ChangeTracker.Clear();
+                var reloaded = await dbContext.Payments
+                    .Include(row => row.Plan)
+                    .FirstOrDefaultAsync(row => row.Id == payment.Id, cancellationToken);
+                if (reloaded is null || reloaded.Status != PaymentStatus.Refunding)
+                {
+                    break;
+                }
+
+                payment = reloaded;
+            }
+            catch (Exception ex)
+            {
+                logger.LogCritical(ex,
+                    "VNPay refunded {TxnRef} (refund #{RefundNo}) but HotJob could not record it. The payment stays Refunding and can be resumed.",
+                    payment.VnpTxnRef, gateway.TransactionNo);
+                return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
+                    "VNPay refunded this payment, but recording it failed. Resume the refund from the payments list to finish recording it.");
+            }
         }
-        catch (Exception ex)
+
+        if (!recorded)
         {
-            // The money has already gone back; the record must be fixed by hand.
-            logger.LogCritical(ex,
-                "VNPay refunded {TxnRef} (refund #{RefundNo}) but HotJob could not record it. Mark the payment refunded manually.",
+            logger.LogCritical(
+                "VNPay refunded {TxnRef} (refund #{RefundNo}) but HotJob could not record it after a retry. The payment stays Refunding and can be resumed.",
                 payment.VnpTxnRef, gateway.TransactionNo);
-            throw;
+            return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict,
+                "VNPay refunded this payment, but recording it failed. Resume the refund from the payments list to finish recording it.");
         }
 
         logger.LogInformation("Payment {TxnRef} refunded through VNPay by an administrator.", payment.VnpTxnRef);
@@ -536,8 +643,18 @@ public sealed class AdminBillingService(
                 if (company.PlanId != plan.Id)
                     return ($"company has since changed plan, nothing to take back from {plan.Code}", company.PlanExpiresAt);
                 var durationDays = payment.DurationDaysSnapshot ?? plan.DurationDays;
-                EntitlementGrants.RevokeEmployerPlan(company, plan, durationDays, now);
-                return ($"plan {plan.Code} now until {Format(company.PlanExpiresAt)}", company.PlanExpiresAt);
+                if (durationDays <= 0)
+                    return ($"plan {plan.Code} now until {Format(company.PlanExpiresAt)}", company.PlanExpiresAt);
+                var originalPlanId = company.PlanId;
+                var originalExpiry = company.PlanExpiresAt;
+                var newExpiry = EntitlementGrants.RevokedExpiry(originalExpiry, durationDays, now);
+                var updated = await dbContext.CompanyProfiles
+                    .Where(row => row.Id == companyId && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.PlanExpiresAt, newExpiry), cancellationToken);
+                if (updated == 0)
+                    throw new DbUpdateConcurrencyException("Company changed concurrently during refund revoke.");
+                dbContext.Entry(company).State = EntityState.Detached;
+                return ($"plan {plan.Code} now until {Format(newExpiry)}", newExpiry);
             }
             case PaymentPurpose.EmployerFeatured when payment.JobPostingId is { } jobId:
             {
@@ -545,8 +662,15 @@ public sealed class AdminBillingService(
                 if (job is null)
                     return ("job no longer exists", null);
                 var durationDays = payment.DurationDaysSnapshot ?? billingOptions.Value.FeaturedDays;
-                EntitlementGrants.RevokeFeatured(job, durationDays, now);
-                return ($"job #{job.Id} featured until {Format(job.FeaturedUntil)}", job.FeaturedUntil);
+                var originalUntil = job.FeaturedUntil;
+                var newUntil = EntitlementGrants.RevokedExpiry(originalUntil, durationDays, now);
+                var updated = await dbContext.JobPostings
+                    .Where(row => row.Id == jobId && row.FeaturedUntil == originalUntil)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FeaturedUntil, newUntil), cancellationToken);
+                if (updated == 0)
+                    throw new DbUpdateConcurrencyException("Job changed concurrently during refund revoke.");
+                dbContext.Entry(job).State = EntityState.Detached;
+                return ($"job #{job.Id} featured until {Format(newUntil)}", newUntil);
             }
             case PaymentPurpose.CandidatePremium when payment.Plan is { } plan && payment.CandidateId is { } candidateId:
             {
@@ -554,8 +678,23 @@ public sealed class AdminBillingService(
                 if (candidate is null)
                     return ("candidate no longer exists", null);
                 var durationDays = payment.DurationDaysSnapshot ?? plan.DurationDays;
-                EntitlementGrants.RevokeCandidatePremium(candidate, plan, durationDays, now);
-                return ($"Premium now until {Format(candidate.PremiumUntil)}", candidate.PremiumUntil);
+                if (candidate.PremiumUntil is null || durationDays <= 0)
+                    return ($"Premium now until {Format(candidate.PremiumUntil)}", candidate.PremiumUntil);
+                var originalPlanId = candidate.PremiumPlanId;
+                var originalUntil = candidate.PremiumUntil;
+                var newUntil = EntitlementGrants.RevokedExpiry(originalUntil, durationDays, now);
+                var updated = await dbContext.Candidates
+                    .Where(row => row.Id == candidateId
+                        && row.PremiumPlanId == originalPlanId
+                        && row.PremiumUntil == originalUntil)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.PremiumUntil, newUntil)
+                        .SetProperty(row => row.BoostUntil, newUntil),
+                        cancellationToken);
+                if (updated == 0)
+                    throw new DbUpdateConcurrencyException("Candidate changed concurrently during refund revoke.");
+                dbContext.Entry(candidate).State = EntityState.Detached;
+                return ($"Premium now until {Format(newUntil)}", newUntil);
             }
             default:
                 return ("nothing to take back", null);

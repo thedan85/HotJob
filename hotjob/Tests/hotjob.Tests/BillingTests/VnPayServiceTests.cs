@@ -166,6 +166,29 @@ public sealed class VnPayServiceTests
         Assert.Equal(50_000_000, result.AmountInCents);
     }
 
+    // Independently computed (Python hmac/hashlib) vector whose payload contains
+    // URL-encoded characters: space -> '+', '&' -> '%26'.
+    [Fact]
+    public void SignedPayload_UrlEncodesSpaceAndAmpersand_KnownAnswer()
+    {
+        var query = new Dictionary<string, string?>
+        {
+            ["vnp_OrderInfo"] = "HotJob STARTER & Co",
+            ["vnp_TxnRef"] = "HJ1"
+        };
+
+        var payload = VnPayService.BuildSignedPayload(query);
+
+        Assert.Equal("vnp_OrderInfo=HotJob+STARTER+%26+Co&vnp_TxnRef=HJ1", payload);
+        Assert.Equal(
+            "b9b434b3b3d8e5a4e45f2877b8aeb09d602f05bf2cc51e3c4831a93122ee6428db45b7d1493d41f3bb3d36ed8b44550b21ffdc57e824c839e24cbf3306f45854",
+            VnPayService.ComputeHash(payload, Secret));
+
+        query["vnp_SecureHash"] =
+            "b9b434b3b3d8e5a4e45f2877b8aeb09d602f05bf2cc51e3c4831a93122ee6428db45b7d1493d41f3bb3d36ed8b44550b21ffdc57e824c839e24cbf3306f45854";
+        Assert.True(Service().ValidateCallback(query).IsValidSignature);
+    }
+
     [Fact]
     public void CreatePaymentUrl_UsesConfiguredPaymentWindowForExpiry()
     {

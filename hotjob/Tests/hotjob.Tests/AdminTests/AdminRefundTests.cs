@@ -207,10 +207,11 @@ public sealed class AdminRefundTests
     }
 
     [Theory]
-    [InlineData("94", true, "already being processed")]
-    [InlineData("97", true, "checksum")]
-    [InlineData("00", false, "signature did not verify")]
-    public async Task Refund_GatewayRefusalOrUnverifiedAnswer_ChangesNothing(string code, bool validSignature, string message)
+    [InlineData("94", true, "already being processed", PaymentStatus.Paid)]
+    [InlineData("97", true, "checksum", PaymentStatus.Paid)]
+    [InlineData("00", false, "signature did not verify", PaymentStatus.Refunding)]
+    public async Task Refund_GatewayRefusalOrUnverifiedAnswer_ChangesNothing(
+        string code, bool validSignature, string message, PaymentStatus expectedStatus)
     {
         await using var h = await CreateAsync();
         var fx = h.Fx;
@@ -227,7 +228,13 @@ public sealed class AdminRefundTests
 
         Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
         Assert.Contains(message, result.Errors.Single());
-        await AssertUnchangedAsync(fx, payment.Id, company.Id, NowUtc.AddDays(20));
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(expectedStatus, stored.Status);
+        Assert.Null(stored.RefundedAt);
+        Assert.Equal(NowUtc.AddDays(20),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Empty(await fx.Db.AdminAuditLogs.ToListAsync());
     }
 
     [Fact]
@@ -275,7 +282,13 @@ public sealed class AdminRefundTests
 
         Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
         Assert.Contains("HTTP 500", result.Errors.Single());
-        await AssertUnchangedAsync(fx, payment.Id, company.Id, NowUtc.AddDays(20));
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(PaymentStatus.Refunding, stored.Status);
+        Assert.Null(stored.RefundedAt);
+        Assert.Equal(NowUtc.AddDays(20),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Empty(await fx.Db.AdminAuditLogs.ToListAsync());
     }
 
     [Fact]
@@ -427,6 +440,81 @@ public sealed class AdminRefundTests
 
         var reloaded = await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
         Assert.Equal(NowUtc.AddDays(purchasedDays), reloaded.PlanExpiresAt);
+    }
+
+
+    [Fact]
+    public async Task Refund_ResumeAfterCrashAfterClaim_UsesPersistedRequestId()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(27 + starter.DurationDays));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0030",
+            VnpRefundRequestId = "0123456789abcdef0123456789abcdef",
+            DurationDaysSnapshot = starter.DurationDays
+        });
+        var claimed = await fx.Db.Payments.SingleAsync(p => p.Id == payment.Id);
+        claimed.Status = PaymentStatus.Refunding;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var listed = (await h.Service.ListPaymentsAsync(new())).Data!.Items.Single();
+        Assert.False(listed.CanRefund);
+        Assert.True(listed.CanResumeRefund);
+
+        var result = await h.Service.RefundPaymentAsync(payment.Id, "Resume after crash");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(["0123456789abcdef0123456789abcdef"], h.VnPay.RefundRequestIds);
+        Assert.Equal(PaymentStatus.Refunded,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).Status);
+        Assert.Equal(NowUtc.AddDays(27),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task Refund_TimeoutThenResume_RefundsOnceWithSameRequestId()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(27 + starter.DurationDays));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0031",
+            DurationDaysSnapshot = starter.DurationDays
+        });
+        h.VnPay.Throw = new HttpRequestException("connection reset");
+
+        var first = await h.Service.RefundPaymentAsync(payment.Id, "First try");
+
+        Assert.Equal(ServiceErrorType.Conflict, first.ErrorType);
+        fx.Db.ChangeTracker.Clear();
+        var stuck = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(PaymentStatus.Refunding, stuck.Status);
+        Assert.False(string.IsNullOrWhiteSpace(stuck.VnpRefundRequestId));
+        Assert.Equal(NowUtc.AddDays(27 + starter.DurationDays),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Empty(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+
+        h.VnPay.Throw = null;
+        var second = await h.Service.RefundPaymentAsync(payment.Id, "Resume after timeout");
+
+        Assert.True(second.Success, string.Join("; ", second.Errors));
+        Assert.Equal(2, h.VnPay.RefundRequestIds.Count);
+        Assert.False(string.IsNullOrWhiteSpace(h.VnPay.RefundRequestIds[0]));
+        Assert.Equal(h.VnPay.RefundRequestIds[0], h.VnPay.RefundRequestIds[1]);
+        Assert.Equal(PaymentStatus.Refunded,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).Status);
+        Assert.Equal(NowUtc.AddDays(27),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
     }
 
     private static async Task AssertUnchangedAsync(TestFixture fx, int paymentId, int companyId, DateTime expiresAt)

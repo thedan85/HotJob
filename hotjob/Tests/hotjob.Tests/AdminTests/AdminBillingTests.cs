@@ -500,4 +500,25 @@ public sealed class AdminBillingTests
         Assert.Equal(NowUtc.AddDays(starter.DurationDays),
             (await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
     }
+
+    [Fact]
+    public async Task UnrelatedCompanyEdit_AfterConcurrentGrant_StillSaves()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(h.Fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        var staleCompany = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+
+        Assert.True((await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "First")).Success);
+
+        staleCompany.CompanyName = "Renamed Co";
+        await secondContext.SaveChangesAsync();
+
+        var reloaded = await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+        Assert.Equal("Renamed Co", reloaded.CompanyName);
+        Assert.Equal(NowUtc.AddDays(starter.DurationDays), reloaded.PlanExpiresAt);
+    }
 }

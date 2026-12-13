@@ -405,6 +405,8 @@ public sealed class BillingServiceTests
     private sealed class ScriptedVnPay(VnPayService inner) : IVnPayService
     {
         public VnPayRefundResult RefundResult { get; set; } = new(true, "00", "Success", "14700001", "05");
+        public Exception? RefundThrow { get; set; }
+        public List<string?> RefundRequestIds { get; } = [];
         public bool IsConfigured => inner.IsConfigured;
         public string? TmnCode => inner.TmnCode;
         public string CreatePaymentUrl(Payment payment, string clientIp, DateTimeOffset now) =>
@@ -412,8 +414,13 @@ public sealed class BillingServiceTests
         public VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query) =>
             inner.ValidateCallback(query);
         public Task<VnPayRefundResult> RefundAsync(
-            Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-            Task.FromResult(RefundResult);
+            Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default)
+        {
+            RefundRequestIds.Add(payment.VnpRefundRequestId);
+            return RefundThrow is null
+                ? Task.FromResult(RefundResult)
+                : Task.FromException<VnPayRefundResult>(RefundThrow);
+        }
     }
 
     private sealed class ThrowingVnPay : IVnPayService
@@ -649,5 +656,68 @@ public sealed class BillingServiceTests
         var ok = Assert.IsType<OkObjectResult>(result);
         Assert.Equal("97", (string?)ok.Value!.GetType().GetProperty("RspCode")!.GetValue(ok.Value));
         Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_CrashAfterRefundClaim_ReplayResumesSameRequestId()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            RefundThrow = new HttpRequestException("timeout after claim")
+        };
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var first = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(first.Granted);
+        var stuck = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Refunding, stuck.Status);
+        Assert.Equal("Refund required: job deleted", stuck.Note);
+        Assert.False(string.IsNullOrWhiteSpace(stuck.VnpRefundRequestId));
+
+        fake.RefundThrow = null;
+        var replay = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(replay.Granted);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Refunded, payment.Status);
+        Assert.Null(payment.Note);
+        Assert.Equal(2, fake.RefundRequestIds.Count);
+        Assert.Equal(stuck.VnpRefundRequestId, fake.RefundRequestIds[0]);
+        Assert.Equal(stuck.VnpRefundRequestId, fake.RefundRequestIds[1]);
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_PaidWithRefundNote_ReplayRerunsRefund()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            RefundResult = new VnPayRefundResult(true, "94", "duplicate", null, null)
+        };
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+        var refused = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Paid, refused.Status);
+        Assert.Equal("Refund required: job deleted", refused.Note);
+
+        fake.RefundResult = new VnPayRefundResult(true, "00", "Success", "14700001", "05");
+        var replay = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(replay.Granted);
+        var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Refunded, payment.Status);
+        Assert.Equal(2, fake.RefundRequestIds.Count);
+        Assert.Equal(fake.RefundRequestIds[0], fake.RefundRequestIds[1]);
     }
 }

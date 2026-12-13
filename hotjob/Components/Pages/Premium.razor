@@ -13,7 +13,7 @@
 @inject AuthSession AuthSession
 @inject NavigationManager Navigation
 @inject CircuitDbGate CircuitDbGate
-@inject IHttpContextAccessor HttpContextAccessor
+@inject hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext CallerContext
 
 <PageTitle>Candidate Premium | HotJob</PageTitle>
 
@@ -182,14 +182,14 @@
     private string? loadError;
     private string? actionMessage;
     private string? actionError;
-    private string clientIp = string.Empty;
+
+    private string ClientIp => CallerContext.IpAddress == "unknown" ? string.Empty : CallerContext.IpAddress;
 
     private bool CanBuy => plan is not null && !isLoading && !isBuying && string.IsNullOrWhiteSpace(loadError);
     private string PlanPrice => plan is null ? string.Empty : $"{plan.Price.ToString("N0", CultureInfo.InvariantCulture)} VND";
 
     protected override async Task OnInitializedAsync()
     {
-        clientIp = HttpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString() ?? string.Empty;
         AuthenticationStateProvider.AuthenticationStateChanged += OnAuthenticationStateChanged;
         if (AuthSession.IsAuthenticated)
         {
@@ -260,7 +260,7 @@
         {
             var userId = await GetUserIdAsync();
             var result = await CircuitDbGate.RunAsync(() => BillingService.CreateCandidatePremiumCheckoutAsync(
-                userId, Plan.PremiumMonthlyCode, clientIp));
+                userId, Plan.PremiumMonthlyCode, ClientIp));
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the payment.";
