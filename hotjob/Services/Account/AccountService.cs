@@ -62,7 +62,6 @@ public sealed class AccountService(
                 return IdentityFailure(createResult);
             }
 
-            int? companyProfileId = null;
             if (request.AccountType == AccountType.Candidate)
             {
                 dbContext.Candidates.Add(new global::hotjob.Models.Users.Candidate
@@ -91,7 +90,6 @@ public sealed class AccountService(
                         employerResult.Errors);
                 }
 
-                companyProfileId = employerResult.Data;
                 var roleResult = await AddRoleAsync(user, AppRoles.Employer);
                 if (!roleResult.Succeeded)
                 {
@@ -105,8 +103,12 @@ public sealed class AccountService(
 
             var sent = verificationDelivery is not null &&
                 await verificationDelivery.SendAsync(user.Id, CancellationToken.None);
+            // CompanyProfileId is suppressed on both paths: a fresh registration
+            // returns null exactly like the duplicate path, so the field
+            // cannot distinguish registered from unregistered emails. Callers
+            // get the real id from the profile after sign-in.
             return ServiceResult<RegisteredAccountResponse>.Ok(
-                ToResponse(user, request.AccountType == AccountType.Employer, companyProfileId)
+                ToResponse(user, request.AccountType == AccountType.Employer, null)
                     with { VerificationEmailSent = sent });
         }
         catch (DbUpdateException exception)
@@ -130,6 +132,10 @@ public sealed class AccountService(
     private async Task<ServiceResult<RegisteredAccountResponse>> ExistingAccountResponseAsync(
         ApplicationUser existingUser, RegisterAccountRequest request, CancellationToken cancellationToken)
     {
+        // One dummy PBKDF2 hash, matching the fresh CreateAsync cost, so the
+        // duplicate path is timing-indistinguishable from a fresh registration.
+        (userManager.PasswordHasher ?? new PasswordHasher<ApplicationUser>())
+            .HashPassword(new ApplicationUser(), request.Password);
         var sent = false;
         if (emailSender is not null && !string.IsNullOrWhiteSpace(existingUser.Email))
         {

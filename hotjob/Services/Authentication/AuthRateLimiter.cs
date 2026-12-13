@@ -40,10 +40,10 @@ public static class AuthRateLimiter
         internal const int DefaultMaxPartitions = 10_000;
         private const string OverflowKey = "overflow:partitions";
 
-        private sealed class Entry(FixedWindowRateLimiter limiter)
+        private sealed class Entry(FixedWindowRateLimiter limiter, long lastUsedTicks)
         {
             public FixedWindowRateLimiter Limiter { get; } = limiter;
-            public long LastUsedTicks;
+            public long LastUsedTicks = lastUsedTicks;
         }
 
         private readonly ConcurrentDictionary<string, Entry> limiters = new(StringComparer.Ordinal);
@@ -74,20 +74,41 @@ public static class AuthRateLimiter
             var nowTicks = timeProvider.GetUtcNow().Ticks;
             SweepIfDue(nowTicks);
 
-            if (!limiters.TryGetValue(partitionKey, out var entry))
+            for (var attempt = 0; ; attempt++)
             {
-                var key = limiters.Count >= maxPartitions ? OverflowKey : partitionKey;
-                entry = limiters.GetOrAdd(key, _ => new Entry(new FixedWindowRateLimiter(
-                    new FixedWindowRateLimiterOptions
-                    {
-                        PermitLimit = EmailPermitLimit,
-                        Window = window,
-                        QueueLimit = 0
-                    })));
-            }
+                Entry entry;
+                string resolvedKey;
+                if (limiters.TryGetValue(partitionKey, out var existing))
+                {
+                    entry = existing;
+                    resolvedKey = partitionKey;
+                }
+                else
+                {
+                    resolvedKey = limiters.Count >= maxPartitions ? OverflowKey : partitionKey;
+                    entry = limiters.GetOrAdd(resolvedKey, _ => new Entry(new FixedWindowRateLimiter(
+                        new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = EmailPermitLimit,
+                            Window = window,
+                            QueueLimit = 0
+                        }), nowTicks));
+                }
 
-            Volatile.Write(ref entry.LastUsedTicks, nowTicks);
-            return entry.Limiter.AttemptAcquire(1);
+                Volatile.Write(ref entry.LastUsedTicks, nowTicks);
+                try
+                {
+                    return entry.Limiter.AttemptAcquire(1);
+                }
+                catch (ObjectDisposedException) when (attempt == 0)
+                {
+                    // The sweep disposed this entry after it was resolved.
+                    // Evict it if still mapped, then retry on a fresh entry.
+                    if (limiters.TryRemove(resolvedKey, out var removed)
+                        && !ReferenceEquals(removed, entry))
+                        limiters.TryAdd(resolvedKey, removed);
+                }
+            }
         }
 
         private void SweepIfDue(long nowTicks)

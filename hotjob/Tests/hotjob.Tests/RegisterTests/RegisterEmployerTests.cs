@@ -30,7 +30,9 @@ public sealed class RegisterEmployerTests
         Assert.NotNull(result.Data);
         Assert.True(result.Data.HasEmployerProfile);
         Assert.False(result.Data.HasCandidateProfile);
-        Assert.NotNull(result.Data.CompanyProfileId);
+        // CompanyProfileId is suppressed on the fresh path too, so register
+        // responses cannot distinguish fresh from duplicate emails.
+        Assert.Null(result.Data.CompanyProfileId);
 
         var user = await fx.UserManager.FindByEmailAsync("owner@example.com");
         Assert.NotNull(user);
@@ -44,7 +46,7 @@ public sealed class RegisterEmployerTests
         Assert.Equal("Acme Corp", employer.Company.CompanyName);
         Assert.Equal(CompanyStatus.Pending, employer.Company.Status);
         Assert.Equal("Founder", employer.Position);
-        Assert.Equal(employer.Company.Id, result.Data.CompanyProfileId);
+        Assert.True(employer.Company.Id > 0);
     }
 
     [Fact]
@@ -68,7 +70,8 @@ public sealed class RegisterEmployerTests
         await using var fx = await TestFixture.CreateAsync();
         var owner = await fx.Service.RegisterAsync(NewCompanyEmployer("owner2@example.com", "Joinable Inc"));
         Assert.True(owner.Success);
-        var companyId = owner.Data!.CompanyProfileId!.Value;
+        var companyId = (await fx.Db.CompanyProfiles
+            .SingleAsync(c => c.CompanyName == "Joinable Inc")).Id;
 
         var joiner = new RegisterAccountRequest
         {
@@ -81,7 +84,7 @@ public sealed class RegisterEmployerTests
         var result = await fx.Service.RegisterAsync(joiner);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(companyId, result.Data!.CompanyProfileId);
+        Assert.Null(result.Data!.CompanyProfileId);
         var user = await fx.UserManager.FindByEmailAsync("joiner@example.com");
         var employer = await fx.Db.Employers.SingleAsync(e => e.UserId == user!.Id);
         Assert.False(employer.IsOwner);

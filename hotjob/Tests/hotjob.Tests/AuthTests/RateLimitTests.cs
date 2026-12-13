@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using hotjob.Services.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -218,6 +219,27 @@ public sealed class RateLimitTests
         // Beyond the cap, new keys share the exhausted overflow bucket.
         Assert.False(Acquire("email:k4@example.test"));
         Assert.True(holder.Count <= 3, $"holder grew to {holder.Count} partitions");
+    }
+
+    [Fact]
+    public void EmailHolder_DisposedEntry_RetriesOnFreshEntry()
+    {
+        var holder = new AuthRateLimiter.EmailLimiterHolder(100, TimeSpan.FromMinutes(1), TimeProvider.System);
+        using (var lease = holder.AttemptAcquire("email:race@example.test"))
+            Assert.True(lease.IsAcquired);
+
+        // Simulate the sweep disposing the entry a concurrent caller already
+        // resolved: dispose its limiter while the entry stays mapped. Without
+        // the retry, the next acquire throws ObjectDisposedException.
+        var limitersField = typeof(AuthRateLimiter.EmailLimiterHolder)
+            .GetField("limiters", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var limiters = (System.Collections.IDictionary)limitersField.GetValue(holder)!;
+        var entry = limiters["email:race@example.test"]!;
+        ((IDisposable)entry.GetType().GetProperty("Limiter")!.GetValue(entry)!).Dispose();
+
+        using var lease2 = holder.AttemptAcquire("email:race@example.test");
+        Assert.True(lease2.IsAcquired);
+        Assert.Equal(1, holder.Count);
     }
 
     [Fact]
