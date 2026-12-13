@@ -60,6 +60,8 @@ internal static class PdfStreamScanner
         public required int Number { get; init; }
         public required int Generation { get; init; }
         public required int HeaderAt { get; init; }
+        public required int NumStart { get; init; }
+        public required int NumLength { get; init; }
         public required string DictText { get; init; }
         public string? BodyText { get; init; }
         public int DataStart { get; init; } = -1;
@@ -106,7 +108,7 @@ internal static class PdfStreamScanner
             var objAt = text.IndexOf("obj", position, StringComparison.Ordinal);
             if (objAt < 0)
                 break;
-            if (!TryParseHeader(text, objAt, out var number, out var generation, out var bodyStart))
+            if (!TryParseHeader(text, objAt, out var number, out var generation, out var bodyStart, out var numStart, out var numLength))
             {
                 position = objAt + 3;
                 continue;
@@ -148,6 +150,8 @@ internal static class PdfStreamScanner
                 Number = number,
                 Generation = generation,
                 HeaderAt = objAt,
+                NumStart = numStart,
+                NumLength = numLength,
                 DictText = dictText,
                 BodyText = text[bodyStart..Math.Min(endObjAt, text.Length)],
                 DataStart = dataStart,
@@ -212,13 +216,35 @@ internal static class PdfStreamScanner
         var survivorBodies = new Dictionary<(int Number, int Generation), string>();
         foreach (var raw in dedupeCandidates)
             survivorBodies.TryAdd((raw.Number, raw.Generation), (raw.BodyText ?? raw.DictText).Trim());
+        // Dropped bodies retained by key, including mid-digit-run suffix
+        // aliases an xref offset could target ("17 0 obj" also exposes key 7),
+        // for the ObjStm expansion check below.
+        var droppedBodies = new Dictionary<(int Number, int Generation), string>();
         foreach (var raw in rawObjects)
         {
             if (survivorSet.Contains(raw))
                 continue;
-            if (survivorBodies.TryGetValue((raw.Number, raw.Generation), out var survivorBody)
-                && !string.Equals(survivorBody, (raw.BodyText ?? raw.DictText).Trim(), StringComparison.Ordinal))
-                throw new InvalidDataException($"Duplicate PDF object {raw.Number} {raw.Generation} with differing bodies.");
+            var body = (raw.BodyText ?? raw.DictText).Trim();
+            var keys = new List<(int Number, int Generation)> { (raw.Number, raw.Generation) };
+            var digits = text[raw.NumStart..(raw.NumStart + raw.NumLength)];
+            for (var split = 1; split < digits.Length; split++)
+            {
+                if (int.TryParse(digits[split..], out var suffixNumber))
+                    keys.Add((suffixNumber, raw.Generation));
+            }
+            foreach (var key in keys)
+            {
+                // Dropped-vs-dropped collisions count too: an apparent
+                // stream's range can cover both the phantom and the real
+                // object (fake-length streams), leaving no survivor.
+                if (droppedBodies.TryGetValue(key, out var droppedBody)
+                    && !string.Equals(droppedBody, body, StringComparison.Ordinal))
+                    throw new InvalidDataException($"Duplicate PDF object {key.Number} {key.Generation} with differing bodies.");
+                droppedBodies.TryAdd(key, body);
+                if (survivorBodies.TryGetValue(key, out var survivorBody)
+                    && !string.Equals(survivorBody, body, StringComparison.Ordinal))
+                    throw new InvalidDataException($"Duplicate PDF object {key.Number} {key.Generation} with differing bodies.");
+            }
         }
 
         var objectsByKey = new Dictionary<(int Number, int Generation), string>();
@@ -238,7 +264,7 @@ internal static class PdfStreamScanner
             var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct, ResolveLzwEarlyChange(raw.DictText, objectsByKey));
             if (decoded is null)
                 continue;
-            ExpandObjectStream(decoded, raw.DictText, objectsByKey, objectTexts, ref retainedChars);
+            ExpandObjectStream(decoded, raw.DictText, objectsByKey, objectTexts, droppedBodies, ref retainedChars);
         }
 
         var streams = new List<(string, byte[], IReadOnlyList<string>, bool?)>();
@@ -682,7 +708,8 @@ internal static class PdfStreamScanner
     };
 
     private static void ExpandObjectStream(
-        byte[] decoded, string dictText, Dictionary<(int Number, int Generation), string> objectsByKey, List<string> objectTexts, ref long retainedChars)
+        byte[] decoded, string dictText, Dictionary<(int Number, int Generation), string> objectsByKey, List<string> objectTexts,
+        IReadOnlyDictionary<(int Number, int Generation), string> droppedBodies, ref long retainedChars)
     {
         var first = ParseDirectIntValue(dictText, "First") ?? -1;
         var count = ParseDirectIntValue(dictText, "N") ?? 0;
@@ -708,9 +735,17 @@ internal static class PdfStreamScanner
             retainedChars += body.Length;
             if (retainedChars > MaxRetainedChars)
                 throw new InvalidDataException("PDF object count or retained content exceeds the limit.");
+            // A member colliding with a dropped in-stream body under a
+            // different content is a hidden-object shadow (pocI): fail
+            // closed before installing it. Identical trimmed bodies are
+            // safe to install (same resolution PdfPig's xref target gives).
+            var memberKey = (Number: pairs[i].Number, Generation: 0);
+            if (droppedBodies.TryGetValue(memberKey, out var droppedBody)
+                && !string.Equals(droppedBody, body.Trim(), StringComparison.Ordinal))
+                throw new InvalidDataException($"Duplicate PDF object {memberKey.Number} {memberKey.Generation} with differing bodies.");
             // Compressed objects always carry generation 0. AddObjectBody
             // fails closed if that member shadows a plain object.
-            AddObjectBody(objectsByKey, (pairs[i].Number, 0), body);
+            AddObjectBody(objectsByKey, memberKey, body);
             objectTexts.Add(body);
         }
     }
@@ -1000,10 +1035,12 @@ internal static class PdfStreamScanner
         return output.ToArray();
     }
 
-    private static bool TryParseHeader(string text, int objAt, out int number, out int generation, out int bodyStart)
+    private static bool TryParseHeader(string text, int objAt, out int number, out int generation, out int bodyStart, out int numStart, out int numLength)
     {
         number = -1;
         generation = -1;
+        numStart = -1;
+        numLength = 0;
         bodyStart = objAt + 3;
         // Scan backwards over PDF whitespace and comments: <num> <gen> obj
         // may be separated by newlines, tabs, or % comments, all of which
@@ -1022,9 +1059,12 @@ internal static class PdfStreamScanner
         while (cursor >= 0 && char.IsDigit(text[cursor])) cursor--;
         if (numEnd == cursor + 1)
             return false;
-        if (cursor >= 0 && char.IsLetter(text[cursor]))
-            return false;
-        return int.TryParse(text[(cursor + 1)..numEnd], out number)
+        // No letter guard: "xxxx7 0 obj" inside stream data is a header
+        // PdfPig can reach via an xref offset at the "7", so it must collect
+        // (and then collide-throw) instead of being skipped as junk.
+        numStart = cursor + 1;
+        numLength = numEnd - numStart;
+        return int.TryParse(text[numStart..numEnd], out number)
             && int.TryParse(text[genStart..genEnd], out generation);
     }
 
