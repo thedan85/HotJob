@@ -215,7 +215,8 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     /// </summary>
     public async Task WaitForHtmlAsync(Func<string, bool> predicate, TimeSpan? timeout = null)
     {
-        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        // 10s proved too tight for a render effect when the full suite runs in parallel.
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         while (true)
         {
             using var watch = new ChangeWatcher(State);

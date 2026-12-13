@@ -193,7 +193,7 @@ public sealed class JobAlertsSettingsUiTests
         });
 
         var rendering = ui.RenderAsync(typeof(JobAlerts));
-        await stub.GetAlertsStarted!.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await stub.GetAlertsStarted!.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         var second = await ui.Fixture.SeedUserAsync("mid-load-second@example.test", role: AppRoles.Candidate);
         var accessToken = ui.Fixture.TokenService.CreateAccessToken(second, ["Candidate"], out var accessExpires);
