@@ -550,8 +550,11 @@ public sealed class ResumeDocumentSafetyTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PdfLiteralObjectSyntaxInsideUncompressedStream_IsAccepted(bool indirectLength)
+    public void PdfLiteralObjectSyntaxInsideUncompressedStream_Colliding_IsRejected(bool indirectLength)
     {
+        // Intentional fail-closed tradeoff (round-7): literal "7 0 obj" inside
+        // stream data colliding with a real 7 0 outside is indistinguishable
+        // from a real object hidden in stream data (pocH), so it is rejected.
         var content = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (7 0 obj << /Type /Catalog >> endobj) Tj ET");
         var dict = indirectLength ? "<< /Length 9 0 R >>" : $"<< /Length {content.Length} >>";
         var pdf = BuildPdf(
@@ -561,8 +564,89 @@ public sealed class ResumeDocumentSafetyTests
             (4, StreamBody(dict, content)),
             (7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
             (9, content.Length.ToString()));
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Contains("Duplicate PDF object", ex.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PdfLiteralObjectSyntaxInsideUncompressedStream_NonColliding_IsAccepted(bool indirectLength)
+    {
+        var content = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (42 0 obj << /Type /Catalog >> endobj) Tj ET");
+        var dict = indirectLength ? "<< /Length 9 0 R >>" : $"<< /Length {content.Length} >>";
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody(dict, content)),
+            (7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            (9, content.Length.ToString()));
         var result = new PdfResumeTextExtractor().Extract(pdf, default);
-        Assert.Contains("7 0 obj", result.Text);
+        Assert.Contains("42 0 obj", result.Text);
+    }
+
+    [Fact]
+    public void PdfHiddenFilterObjectInsideDecoyStream_IsRejected()
+    {
+        var pdf = BuildHiddenFilterObjectPdf();
+        using (var document = PdfDocument.Open(pdf))
+        {
+            var text = document.GetPage(1).Text;
+            Assert.True(text.Length > 10_000_000, $"PdfPig extracted only {text.Length} chars");
+        }
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.Contains("Duplicate PDF object", ex.Message);
+    }
+
+    private static byte[] BuildHiddenFilterObjectPdf()
+    {
+        var bombPlain = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (" + new string('A', 11_500_000) + ") Tj ET");
+        var bombCompressed = ZlibCompress(bombPlain);
+        var decoyData = System.Text.Encoding.ASCII.GetBytes("BT ET\n7 0 obj\n/FlateDecode\nendobj\n");
+        using var output = new MemoryStream();
+        void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+        var offsets = new long[8];
+        Write("%PDF-1.4\n");
+        offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+        offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n");
+        offsets[4] = output.Position;
+        Write($"4 0 obj\n<< /Length {decoyData.Length} >>\nstream\n");
+        var decoyDataStart = output.Position;
+        output.Write(decoyData);
+        Write("\nendstream\nendobj\n");
+        offsets[5] = output.Position; Write("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+        offsets[6] = output.Position;
+        Write($"6 0 obj\n<< /Length {bombCompressed.Length} /Filter 7 0 R >>\nstream\n");
+        output.Write(bombCompressed);
+        Write("\nendstream\nendobj\n");
+        offsets[7] = decoyDataStart + System.Text.Encoding.Latin1.GetString(decoyData).IndexOf("7 0 obj", StringComparison.Ordinal);
+        Write("7 0 obj\n/RunLengthDecode\nendobj\n");
+        var xref = output.Position;
+        Write("xref\n0 8\n0000000000 65535 f \n");
+        for (var i = 1; i <= 7; i++)
+            Write(offsets[i] == 0 ? "0000000000 65535 f \n" : $"{offsets[i]:D10} 00000 n \n");
+        Write($"trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+        return output.ToArray();
+    }
+
+    [Fact]
+    public void PdfObjStmExpansionRetainedCharsCap_FailsFast()
+    {
+        var objects = new List<(int, object)> { (1, "<< /Type /Catalog >>") };
+        for (var i = 0; i < 8; i++)
+        {
+            var plain = System.Text.Encoding.ASCII.GetBytes($"{10 + i} 0 " + new string('x', 5_000_000));
+            var compressed = ZlibCompress(plain);
+            var first = $"{10 + i} 0 ".Length;
+            objects.Add((20 + i, StreamBody($"<< /Type /ObjStm /Length {compressed.Length} /Filter /FlateDecode /N 1 /First {first} >>", compressed)));
+        }
+        var pdf = BuildPdf(objects.ToArray());
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<InvalidDataException>(() => PdfStreamScanner.Parse(pdf, default));
+        stopwatch.Stop();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(10), $"scanner took {stopwatch.Elapsed}");
     }
 
     [Fact]

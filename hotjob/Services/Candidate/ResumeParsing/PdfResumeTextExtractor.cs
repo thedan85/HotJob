@@ -202,6 +202,25 @@ internal static class PdfStreamScanner
             dedupeCandidates = dedupeCandidates.Where(raw => !inRange.Contains(raw)).ToList();
         }
 
+        // Fail-closed tradeoff: a dropped in-range candidate colliding with a
+        // survivor on (number, generation) with a different body is
+        // indistinguishable from a real object hidden in stream data that
+        // PdfPig reaches via xref, so reject. This re-rejects literal object
+        // syntax in stream data that reuses a real object's key with a
+        // different body; non-colliding literal syntax stays accepted.
+        var survivorSet = new HashSet<RawObject>(dedupeCandidates);
+        var survivorBodies = new Dictionary<(int Number, int Generation), string>();
+        foreach (var raw in dedupeCandidates)
+            survivorBodies.TryAdd((raw.Number, raw.Generation), (raw.BodyText ?? raw.DictText).Trim());
+        foreach (var raw in rawObjects)
+        {
+            if (survivorSet.Contains(raw))
+                continue;
+            if (survivorBodies.TryGetValue((raw.Number, raw.Generation), out var survivorBody)
+                && !string.Equals(survivorBody, (raw.BodyText ?? raw.DictText).Trim(), StringComparison.Ordinal))
+                throw new InvalidDataException($"Duplicate PDF object {raw.Number} {raw.Generation} with differing bodies.");
+        }
+
         var objectsByKey = new Dictionary<(int Number, int Generation), string>();
         foreach (var raw in dedupeCandidates)
             AddObjectBody(objectsByKey, (raw.Number, raw.Generation), raw.BodyText ?? raw.DictText);
@@ -219,7 +238,7 @@ internal static class PdfStreamScanner
             var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct, ResolveLzwEarlyChange(raw.DictText, objectsByKey));
             if (decoded is null)
                 continue;
-            ExpandObjectStream(decoded, raw.DictText, objectsByKey, objectTexts);
+            ExpandObjectStream(decoded, raw.DictText, objectsByKey, objectTexts, ref retainedChars);
         }
 
         var streams = new List<(string, byte[], IReadOnlyList<string>, bool?)>();
@@ -663,7 +682,7 @@ internal static class PdfStreamScanner
     };
 
     private static void ExpandObjectStream(
-        byte[] decoded, string dictText, Dictionary<(int Number, int Generation), string> objectsByKey, List<string> objectTexts)
+        byte[] decoded, string dictText, Dictionary<(int Number, int Generation), string> objectsByKey, List<string> objectTexts, ref long retainedChars)
     {
         var first = ParseDirectIntValue(dictText, "First") ?? -1;
         var count = ParseDirectIntValue(dictText, "N") ?? 0;
@@ -684,6 +703,11 @@ internal static class PdfStreamScanner
             if (start < 0 || start > decoded.Length || end < start || end > decoded.Length)
                 continue;
             var body = Encoding.Latin1.GetString(decoded, start, end - start);
+            // Expanded members retain memory in the map and texts, so they
+            // count against the same retained-chars budget as scan candidates.
+            retainedChars += body.Length;
+            if (retainedChars > MaxRetainedChars)
+                throw new InvalidDataException("PDF object count or retained content exceeds the limit.");
             // Compressed objects always carry generation 0. AddObjectBody
             // fails closed if that member shadows a plain object.
             AddObjectBody(objectsByKey, (pairs[i].Number, 0), body);
