@@ -88,9 +88,7 @@ public sealed class ResumeService(
         try
         {
             // Lock the candidate row so parallel creates recount inside the transaction.
-            await dbContext.Candidates
-                .Where(row => row.Id == candidate.Data)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+            await LockCandidateRowAsync(candidate.Data, cancellationToken);
 
             var count = await dbContext.Resumes.CountAsync(
                 row => row.CandidateId == candidate.Data, cancellationToken);
@@ -121,7 +119,7 @@ public sealed class ResumeService(
         }
         catch (Exception ex) when (ex is DbUpdateException or DbException)
         {
-            // Filtered unique index on primary resume (or a storage busy error) lost the race.
+            // Unique index on the generated primary column (or a storage busy error) lost the race.
             try { await transaction.RollbackAsync(CancellationToken.None); }
             finally { dbContext.ChangeTracker.Clear(); }
             return ServiceResult<ResumeDetailDto>.Fail(
@@ -210,6 +208,7 @@ public sealed class ResumeService(
         {
             try
             {
+                await LockCandidateRowAsync(candidate.Data, cancellationToken);
                 var resume = await dbContext.Resumes.FirstOrDefaultAsync(
                     row => row.Id == resumeId && row.CandidateId == candidate.Data,
                     cancellationToken);
@@ -275,6 +274,8 @@ public sealed class ResumeService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Same candidate-first lock order as Create: serializes primary changes in production.
+            await LockCandidateRowAsync(candidate.Data, cancellationToken);
             var resumes = await dbContext.Resumes
                 .Where(row => row.CandidateId == candidate.Data)
                 .ToListAsync(cancellationToken);
@@ -284,7 +285,7 @@ public sealed class ResumeService(
                 return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
             }
 
-            // Clear first, then set: the filtered unique index rejects a transient second primary.
+            // Clear first, then set: the generated-column unique index rejects a transient second primary.
             foreach (var row in resumes)
                 row.IsPrimary = false;
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -341,7 +342,7 @@ public sealed class ResumeService(
         }
         catch
         {
-            await fileStorage.DeleteAsync(stored.Data, cancellationToken);
+            await DeleteStoredFileAsync(stored.Data, resumeId, cancellationToken);
             throw;
         }
 
@@ -384,6 +385,19 @@ public sealed class ResumeService(
         return ServiceResult<ResumeDetailDto>.Ok(detail!);
     }
 
+    // Takes the candidate row lock (candidate before resume, everywhere) so cap/primary
+    // recounts and promotions in this transaction cannot race another primary writer.
+    private Task LockCandidateRowAsync(int candidateId, CancellationToken cancellationToken) =>
+        dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+    private async Task DeleteStoredFileAsync(string? fileUrl, int resumeId, CancellationToken cancellationToken)
+    {
+        if (!await fileStorage.DeleteAsync(fileUrl, cancellationToken))
+            logger.LogWarning("Could not delete stored CV file for resume {ResumeId} during cleanup.", resumeId);
+    }
+
     private async Task DeleteFileIfUnreferencedAsync(
         string? fileUrl, int resumeId, CancellationToken cancellationToken)
     {
@@ -409,7 +423,7 @@ public sealed class ResumeService(
                     return;
             }
 
-            await fileStorage.DeleteAsync(fileUrl, cancellationToken);
+            await DeleteStoredFileAsync(fileUrl, resumeId, cancellationToken);
         }
         catch (Exception)
         {

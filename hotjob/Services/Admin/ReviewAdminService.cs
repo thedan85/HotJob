@@ -151,14 +151,16 @@ public sealed class ReviewAdminService(
             }
             await ReloadTrackedReviewAsync(reviewId, cancellationToken);
 
-            // Hiding the review is the decision on every report still waiting on it.
-            var pending = await dbContext.ReviewReports
+            // Hiding the review is the decision on every report still waiting on it. Conditional
+            // update only: a report dismissed by a racing admin must not flip to Upheld.
+            await dbContext.ReviewReports
                 .Where(report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending)
-                .ToListAsync(cancellationToken);
-            foreach (var report in pending)
-            {
-                Resolve(report, ReviewReportStatus.Upheld, adminUserId, trimmed, now);
-            }
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(report => report.Status, ReviewReportStatus.Upheld)
+                    .SetProperty(report => report.ResolvedAt, now)
+                    .SetProperty(report => report.ResolvedByAdminId, adminUserId)
+                    .SetProperty(report => report.ResolutionNote, trimmed),
+                    cancellationToken);
 
             await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -332,11 +334,4 @@ public sealed class ReviewAdminService(
             await entry.ReloadAsync(cancellationToken);
     }
 
-    private static void Resolve(ReviewReport report, ReviewReportStatus outcome, string adminUserId, string? note, DateTime now)
-    {
-        report.Status = outcome;
-        report.ResolvedAt = now;
-        report.ResolvedByAdminId = adminUserId;
-        report.ResolutionNote = note;
-    }
 }

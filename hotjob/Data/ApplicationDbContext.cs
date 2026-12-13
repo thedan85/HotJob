@@ -76,8 +76,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Employer>().Property(x => x.IsActive).HasDefaultValue(true).HasSentinel(true);
 
         modelBuilder.Entity<Resume>().HasOne(x => x.Candidate).WithMany(x => x.Resumes).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
-        // One primary resume per candidate; the service also guards the cap inside a transaction.
-        modelBuilder.Entity<Resume>().HasIndex(x => x.CandidateId).IsUnique().HasFilter("\"IsPrimary\" = 1");
+        // One primary per candidate, portable to MySQL (no partial indexes there): a stored generated
+        // column carries CandidateId only for the primary row; NULLs stay distinct in the unique index.
+        // Backfill before migration: demote duplicate primaries per candidate (keep the earliest) first.
+        var primaryColumnSql = Database.ProviderName is { } provider && provider.Contains("MySql")
+            ? "CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END"
+            : "CASE WHEN \"IsPrimary\" = 1 THEN \"CandidateId\" ELSE NULL END";
+        modelBuilder.Entity<Resume>().Property(x => x.PrimaryCandidateId).HasComputedColumnSql(primaryColumnSql, stored: true);
+        modelBuilder.Entity<Resume>().HasIndex(x => x.PrimaryCandidateId).IsUnique();
         modelBuilder.Entity<Education>().HasOne(x => x.Resume).WithMany(x => x.Educations).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<WorkExperience>().HasOne(x => x.Resume).WithMany(x => x.WorkExperiences).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
 

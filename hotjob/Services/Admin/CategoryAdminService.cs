@@ -172,7 +172,11 @@ public sealed class CategoryAdminService(
         }
         catch (DbUpdateConcurrencyException) when (lostRace)
         {
-            return ServiceResult.Fail(ServiceErrorType.Conflict, $"Category '{category.Name}' is used by a job. Move those jobs to another category first.");
+            var stillExists = await dbContext.JobCategories.AsNoTracking()
+                .AnyAsync(category => category.Id == categoryId, cancellationToken);
+            return ServiceResult.Fail(ServiceErrorType.Conflict, stillExists
+                ? $"Category '{category.Name}' is used by a job. Move those jobs to another category first."
+                : "This category no longer exists. It was already deleted.");
         }
 
         return ServiceResult.Ok();

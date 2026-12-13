@@ -273,16 +273,23 @@
     private string? temporaryPassword;
     private CancellationTokenSource? passwordTimerCts;
 
+    private void CancelPasswordTimer()
+    {
+        var cts = passwordTimerCts;
+        passwordTimerCts = null;
+        cts?.Cancel();
+        cts?.Dispose();
+    }
+
     private void HideTemporaryPassword()
     {
-        passwordTimerCts?.Cancel();
+        CancelPasswordTimer();
         temporaryPassword = null;
     }
 
     private void StartPasswordTimer()
     {
-        passwordTimerCts?.Cancel();
-        passwordTimerCts?.Dispose();
+        CancelPasswordTimer();
         passwordTimerCts = new CancellationTokenSource();
         _ = HidePasswordAfterDelayAsync(passwordTimerCts.Token);
     }
@@ -301,12 +308,15 @@
         catch (OperationCanceledException)
         {
         }
+        catch (ObjectDisposedException)
+        {
+            // Circuit torn down while the timer fired; nothing left to update.
+        }
     }
 
     public void Dispose()
     {
-        passwordTimerCts?.Cancel();
-        passwordTimerCts?.Dispose();
+        CancelPasswordTimer();
     }
     private string? currentUserId;
     private string? loadedUserId;

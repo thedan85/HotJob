@@ -252,6 +252,160 @@ public sealed class AdminAuditFixesTests
             (await fx.Db.Users.AsNoTracking().SingleAsync(u => u.Id == candidate.UserId)).Email));
     }
 
+    // ------------------------------------------------------------- round-2 gap/race tests
+
+    private sealed class GapInsertInterceptor(string cs, int candidateId, string userId, int companyId) : DbCommandInterceptor
+    {
+        private int done;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken)
+        {
+            if (command.CommandText.Contains("SnapshotFileUrl", StringComparison.Ordinal) && Interlocked.Exchange(ref done, 1) == 0)
+            {
+                await using var db2 = NamedCtx(cs);
+                db2.Resumes.Add(new Resume { CandidateId = candidateId, Title = "Gap", FileUrl = "/uploads/cv/1/gap.pdf" });
+                db2.Employers.Add(new Employer
+                {
+                    UserId = userId, CompanyProfileId = companyId, FullName = "Gap Joiner",
+                    MembershipStatus = MembershipStatus.Pending
+                });
+                await db2.SaveChangesAsync(cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Anonymize_GapCreatedResumeFileAndJoinRow_AreErased()
+    {
+        var cs = NamedCs();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "gap22@example.com");
+
+        var storage = new StubStorage();
+        await using var db = NamedCtx(cs, new GapInsertInterceptor(cs, candidate.Id, candidate.UserId, company.Id));
+        var privacy = new AdminPrivacyService(db,
+            new AdminAuditService(db, fx.HttpContextAccessor, fx.AuthStateProvider),
+            storage, NullLogger<AdminPrivacyService>.Instance);
+        var result = await privacy.AnonymizeCandidateAsync(candidate.UserId, "Ticket gap", "gap22@example.com");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Contains("/uploads/cv/1/gap.pdf", storage.Deleted);
+        fx.Db.ChangeTracker.Clear();
+        Assert.False(await fx.Db.Employers.AnyAsync(e => e.UserId == candidate.UserId));
+        Assert.False(await fx.Db.Resumes.AnyAsync(r => r.FileUrl == "/uploads/cv/1/gap.pdf"));
+    }
+
+    [Fact]
+    public async Task Review_Hide_RacingDismiss_DoesNotFlipDismissedToUpheld()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "rev4@example.com");
+        var reporter = await fx.SeedUserAsync("reporter4@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var review = new Review { CompanyProfileId = company.Id, CandidateId = candidate.Id, RatingScore = 1, ReviewText = "Abuse" };
+        fx.Db.Reviews.Add(review);
+        await fx.Db.SaveChangesAsync();
+        var report = new ReviewReport
+        {
+            ReviewId = review.Id, ReporterUserId = reporter.Id,
+            Reason = ReviewReportReason.Spam, Details = "spam"
+        };
+        fx.Db.ReviewReports.Add(report);
+        await fx.Db.SaveChangesAsync();
+
+        await using var db2 = SecondCtx(fx.Connection);
+        _ = await db2.Reviews.Include(r => r.Company).SingleAsync(r => r.Id == review.Id);
+        _ = await db2.ReviewReports.ToListAsync();
+        var staleService = new ReviewAdminService(db2,
+            new AdminAuditService(db2, fx.HttpContextAccessor, fx.AuthStateProvider),
+            NullLogger<ReviewAdminService>.Instance);
+
+        Assert.True((await fx.CreateReviewAdminService().DismissReportsAsync(review.Id, adminId, "ok")).Success);
+        Assert.True((await staleService.DeleteAsync(review.Id, adminId, "hide")).Success);
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ReviewReportStatus.Dismissed,
+            (await fx.Db.ReviewReports.AsNoTracking().SingleAsync(r => r.Id == report.Id)).Status);
+        var actions = (await AuditAsync(fx)).Select(log => log.Action).ToList();
+        Assert.Contains(AuditActions.ReviewReportsDismiss, actions);
+        Assert.Contains(AuditActions.ReviewHide, actions);
+    }
+
+    [Fact]
+    public async Task JobRemove_UsesFreshApplications_NotStaleCollection()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        var (candidate1, resume1) = await MatchTestData.CreateCandidateAsync(fx, "fresh1@example.com");
+        var app1 = await MatchTestData.CreateApplicationAsync(fx, job, resume1, candidate1, ApplicationStatus.Pending);
+        _ = await fx.Db.JobPostings.Include(j => j.Applications).ThenInclude(a => a.Candidate)
+            .SingleAsync(j => j.Id == job.Id); // stale tracked collection on the service context
+
+        await using var db2 = SecondCtx(fx.Connection);
+        var row1 = await db2.Applications.SingleAsync(a => a.Id == app1.Id);
+        row1.CurrentStatus = ApplicationStatus.Withdrawn;
+        await db2.SaveChangesAsync();
+        var (candidate2, resume2) = await MatchTestData.CreateCandidateAsync(fx, "fresh2@example.com");
+        var app2 = new hotjob.Models.Application.Application
+        {
+            JobPostingId = job.Id, CandidateId = candidate2.Id, ResumeId = resume2.Id,
+            CurrentStatus = ApplicationStatus.Pending
+        };
+        db2.Applications.Add(app2);
+        await db2.SaveChangesAsync();
+        var app2Id = app2.Id;
+
+        var result = await fx.CreateJobAdminService().RemoveAsync(job.Id, adminId, "scam");
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(1, result.Data);
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == app1.Id)).CurrentStatus);
+        Assert.Equal(ApplicationStatus.Rejected,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == app2Id)).CurrentStatus);
+        Assert.False(await fx.Db.ApplicationStatusHistories.AnyAsync(h => h.ApplicationId == app1.Id && h.Status == ApplicationStatus.Rejected));
+    }
+
+    private sealed class RivalCategoryInterceptor : DbCommandInterceptor
+    {
+        private int done;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken)
+        {
+            if (command.CommandText.Contains("INSERT INTO", StringComparison.Ordinal)
+                && command.CommandText.Contains("JobCategories", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref done, 1) == 0
+                && eventData.Context is ApplicationDbContext db)
+            {
+                await db.Database.ExecuteSqlRawAsync(
+                    "INSERT INTO JobCategories (Name, Description) VALUES ('RaceNameX', NULL)", cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task CategoryCreate_RacingDuplicateName_MapsToConflict()
+    {
+        var cs = NamedCs();
+        await using var fx2 = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        await SignInAdminAsync(fx2);
+        await using var db = NamedCtx(cs, new RivalCategoryInterceptor());
+        var service = new CategoryAdminService(db,
+            new AdminAuditService(db, fx2.HttpContextAccessor, fx2.AuthStateProvider));
+
+        var result = await service.CreateAsync(new SaveCategoryRequest { Name = "RaceNameX" });
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+    }
     // ------------------------------------------------------------- P23 delete races
 
     // Inserts on the service's own context/transaction (a second SQLite connection would
@@ -334,7 +488,7 @@ public sealed class AdminAuditFixesTests
         await using var fx = await TestFixture.CreateAsync();
         var adminId = await SignInAdminAsync(fx);
         var user = await fx.SeedUserAsync("alice44@example.com", "Str0ng!Pass", AppRoles.Candidate);
-        var candidate = new Candidate { UserId = user.Id, FullName = "Alice Nguyen" };
+        var candidate = new Candidate { UserId = user.Id, FullName = "Alice Nguyen", Address = "12 Le Loi" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
         fx.Db.Resumes.AddRange(
@@ -351,7 +505,7 @@ public sealed class AdminAuditFixesTests
         var privacy = new AdminPrivacyService(fx.Db, fx.CreateAuditService(),
             new StubStorage("/uploads/cv/1/a.pdf"), NullLogger<AdminPrivacyService>.Instance);
         var result = await privacy.AnonymizeCandidateAsync(user.Id,
-            "Request from alice44@example.com (Alice Nguyen)", "alice44@example.com");
+            "Ticket #42 from alice44@example.com (Alice Nguyen) at 12 Le Loi, call 0901234567", "alice44@example.com");
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(1, result.Data!.FilesDeleted);
@@ -362,8 +516,11 @@ public sealed class AdminAuditFixesTests
         {
             Assert.DoesNotContain("alice44@example.com", log.Detail ?? string.Empty);
             Assert.DoesNotContain("Alice Nguyen", log.Detail ?? string.Empty);
+            Assert.DoesNotContain("0901234567", log.Detail ?? string.Empty);
+            Assert.DoesNotContain("12 Le Loi", log.Detail ?? string.Empty);
             Assert.DoesNotContain("alice44@example.com", log.AdminEmail);
         });
+        Assert.Contains("Ticket #42", logs.Single(log => log.Action == AuditActions.UserAnonymize).Detail);
     }
 
     // ------------------------------------------------------------- L45 erased premium
@@ -378,6 +535,8 @@ public sealed class AdminAuditFixesTests
         var candidate = new Candidate { UserId = user.Id, FullName = "Alice Nguyen" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
+        candidate.PremiumUntil = DateTime.UtcNow.AddDays(30);
+        await fx.Db.SaveChangesAsync();
 
         var privacy = new AdminPrivacyService(fx.Db, fx.CreateAuditService(),
             new StubStorage(), NullLogger<AdminPrivacyService>.Instance);
@@ -389,6 +548,8 @@ public sealed class AdminAuditFixesTests
         var granted = await billing.GrantCandidatePremiumAsync(user.Id, Plan.PremiumMonthlyCode, "prize");
         Assert.Equal(ServiceErrorType.Conflict, granted.ErrorType);
         Assert.False(await fx.Db.Payments.AsNoTracking().AnyAsync());
+        fx.Db.ChangeTracker.Clear();
+        Assert.Null((await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
     }
 
     // ------------------------------------------------------------- L47 Vietnam day
@@ -449,15 +610,24 @@ public sealed class AdminAuditFixesTests
     // ------------------------------------------------------------- P25 primary index + parallel cap
 
     [Fact]
-    public async Task Resume_SecondPrimary_ViolatesFilteredUniqueIndex()
+    public async Task Resume_SecondPrimary_ViolatesGeneratedColumnUniqueIndex()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("prim25@example.com", "Str0ng!Pass", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Prim" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
-        fx.Db.Resumes.Add(new Resume { CandidateId = candidate.Id, Title = "One", IsPrimary = true });
+        var primary = new Resume { CandidateId = candidate.Id, Title = "One", IsPrimary = true };
+        fx.Db.Resumes.Add(primary);
         await fx.Db.SaveChangesAsync();
+        var primaryId = primary.Id;
+        var spare = new Resume { CandidateId = candidate.Id, Title = "Spare" };
+        fx.Db.Resumes.Add(spare);
+        await fx.Db.SaveChangesAsync();
+        var spareId = spare.Id;
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(candidate.Id, (await fx.Db.Resumes.AsNoTracking().SingleAsync(r => r.Id == primaryId)).PrimaryCandidateId);
+        Assert.Null((await fx.Db.Resumes.AsNoTracking().SingleAsync(r => r.Id == spareId)).PrimaryCandidateId);
 
         fx.Db.Resumes.Add(new Resume { CandidateId = candidate.Id, Title = "Two", IsPrimary = true });
         await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());

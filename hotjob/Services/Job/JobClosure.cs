@@ -29,13 +29,34 @@ internal static class JobClosure
         string? actorUserId,
         string historyNote,
         DateTime now,
+        CancellationToken cancellationToken) =>
+        (await RejectOpenApplicationsCoreAsync(dbContext, job, job.Applications, actorUserId, historyNote, now, cancellationToken)).Rejected;
+
+    /// <summary>Admin remove path: rejects the caller-supplied (freshly re-queried in-tx) applications and returns affected candidate user ids.</summary>
+    public static Task<(int Rejected, List<string> CandidateUserIds)> RejectOpenApplicationsForAdminAsync(
+        ApplicationDbContext dbContext,
+        JobPosting job,
+        IReadOnlyList<Application> applications,
+        string? actorUserId,
+        string historyNote,
+        DateTime now,
+        CancellationToken cancellationToken) =>
+        RejectOpenApplicationsCoreAsync(dbContext, job, applications, actorUserId, historyNote, now, cancellationToken);
+
+    private static async Task<(int Rejected, List<string> CandidateUserIds)> RejectOpenApplicationsCoreAsync(
+        ApplicationDbContext dbContext,
+        JobPosting job,
+        IEnumerable<Application> applications,
+        string? actorUserId,
+        string historyNote,
+        DateTime now,
         CancellationToken cancellationToken)
     {
-        var open = job.Applications
+        var open = applications
             .Where(application => OpenStatuses.Contains(application.CurrentStatus))
             .ToList();
         if (open.Count == 0)
-            return 0;
+            return (0, []);
 
         var openIds = open.Select(application => application.Id).ToList();
         var scheduled = await dbContext.Interviews
@@ -74,6 +95,6 @@ internal static class JobClosure
             });
         }
 
-        return open.Count;
+        return (open.Count, open.Select(application => application.Candidate.UserId).Distinct().ToList());
     }
 }
