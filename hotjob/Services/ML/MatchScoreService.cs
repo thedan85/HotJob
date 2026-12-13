@@ -1,3 +1,4 @@
+using System.Data;
 using System.Globalization;
 using System.Text.Json;
 using hotjob.Data;
@@ -7,10 +8,10 @@ using hotjob.Models.Admin;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Models.ML;
-using hotjob.Services.Admin;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.ML;
@@ -30,8 +31,7 @@ public sealed class MatchScoreService(
     ICandidatePremiumService premiumService,
     IOptions<MatchScoreOptions> options,
     TimeProvider timeProvider,
-    ILogger<MatchScoreService> logger,
-    IAdminAuditService? adminAuditService = null) : IMatchScoreService
+    ILogger<MatchScoreService> logger) : IMatchScoreService
 {
     // Serialises retrains across circuits: MatchScoreService is scoped, so an
     // instance lock would not stop two admins training at the same time.
@@ -62,6 +62,7 @@ public sealed class MatchScoreService(
     private const int SplitSeed = 20261027;
     private const double TestFraction = 0.2;
     // Marker domains: synthetic demo users and erased accounts never train the model.
+    private const string TrainingLockName = "hotjob_match_model_training";
     private const string SyntheticEmailDomain = "@example.invalid";
     private const string DeletedEmailDomain = "@deleted.invalid";
 
@@ -140,17 +141,64 @@ public sealed class MatchScoreService(
 
         // Only the current coverage marker is safe: a legacy model/rule row carries a
         // different meaning (or an old formula) and must never reach list badges.
+        // A current-marker row is trusted only when its percentage still matches a
+        // fresh bulk computation; diverged rows fall through to ScoreAsync below,
+        // which refreshes them exactly like the detail page does.
         var scores = new Dictionary<int, double>();
-        foreach (var row in rows)
+        var currentRows = rows
+            .Where(row => IsCurrentCoverageAlgorithm(row.AlgorithmUsed))
+            .ToList();
+        if (currentRows.Count > 0)
         {
-            if (IsCurrentCoverageAlgorithm(row.AlgorithmUsed))
+            var eligibleIds = eligibleJobIds.ToList();
+            var experienceByJob = await dbContext.JobPostings
+                .AsNoTracking()
+                .Where(job => eligibleIds.Contains(job.Id))
+                .Select(job => new { job.Id, job.ExperienceRequired })
+                .ToListAsync(cancellationToken);
+            var skillsByJob = (await dbContext.JobSkills
+                .AsNoTracking()
+                .Where(skill => eligibleIds.Contains(skill.JobPostingId))
+                .Select(skill => new { skill.JobPostingId, skill.SkillId, skill.ImportanceWeight, skill.MinYears })
+                .ToListAsync(cancellationToken))
+                .GroupBy(skill => skill.JobPostingId)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.ToDictionary(skill => skill.SkillId, skill => (skill.ImportanceWeight, skill.MinYears)));
+            var resumeYears = await dbContext.ResumeSkills
+                .AsNoTracking()
+                .Where(skill => skill.ResumeId == resumeId.Value)
+                .ToDictionaryAsync(skill => skill.SkillId, skill => skill.YearsOfExperience, cancellationToken);
+            var experienceMap = experienceByJob.ToDictionary(job => job.Id, job => job.ExperienceRequired);
+
+            foreach (var row in currentRows)
             {
-                scores[row.JobPostingId] = (double)row.MatchPercentage;
+                if (!experienceMap.TryGetValue(row.JobPostingId, out var experienceRequired)
+                    || !skillsByJob.TryGetValue(row.JobPostingId, out var jobSkills))
+                {
+                    continue;
+                }
+
+                var features = MatchFeatureExtractor.Extract(
+                    jobSkills.ToDictionary(pair => pair.Key, pair => pair.Value.ImportanceWeight),
+                    resumeYears,
+                    experienceRequired,
+                    jobSkills.ToDictionary(pair => pair.Key, pair => pair.Value.MinYears));
+                if (features is null)
+                {
+                    continue;
+                }
+
+                var freshPercentage = Math.Clamp(features.MatchedWeightRatio * 100, 0, 100);
+                if (Math.Abs((double)row.MatchPercentage - freshPercentage) <= 1e-9)
+                {
+                    scores[row.JobPostingId] = (double)row.MatchPercentage;
+                }
             }
         }
 
         // Badges must not lag behind the job detail page: recompute the rows that are
-        // missing or carry a stale algorithm marker while the list is loading.
+        // missing, diverged or carry a stale algorithm marker while the list is loading.
         foreach (var jobId in ids.Where(id => eligibleJobIds.Contains(id) && !scores.ContainsKey(id)))
         {
             var scored = await ScoreAsync(candidate.Data, jobId, resumeId.Value, includeModelPrediction: false, requirePublished: true, cancellationToken);
@@ -238,32 +286,79 @@ public sealed class MatchScoreService(
 
     public async Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
         string? trainedByUserId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        await TrainAsyncCore(trainedByUserId, forcePromote: false, cancellationToken);
+
+    /// <summary>
+    /// Force-promote overload used after erasure: a clean retrain replaces the
+    /// serving model regardless of the accuracy bar, and a retrain that cannot
+    /// run retires the previous model instead of leaving it serving.
+    /// </summary>
+    public async Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
+        string? trainedByUserId,
+        bool forcePromote,
+        CancellationToken cancellationToken = default) =>
+        await TrainAsyncCore(trainedByUserId, forcePromote, cancellationToken);
+
+    private async Task<ServiceResult<MatchTrainingResultDto>> TrainAsyncCore(
+        string? trainedByUserId,
+        bool forcePromote,
+        CancellationToken cancellationToken)
     {
         // Retraining replaces the serving model, so the service contract itself
-        // requires a real administrator; the UI gate alone is not the boundary.
+        // requires a real, active administrator; the UI gate alone is not the boundary.
         if (string.IsNullOrWhiteSpace(trainedByUserId))
         {
             return ServiceResult<MatchTrainingResultDto>.Fail(
                 ServiceErrorType.Unauthorized, "An administrator id is required to train the match model.");
         }
 
-        var isAdmin = await dbContext.Users.AnyAsync(
-            user => user.Id == trainedByUserId
+        var admin = await dbContext.Users
+            .Where(user => user.Id == trainedByUserId && user.IsActive
                 && dbContext.UserRoles.Any(userRole => userRole.UserId == user.Id
-                    && dbContext.Roles.Any(role => role.Id == userRole.RoleId && role.Name == AppRoles.Admin)),
-            cancellationToken);
-        if (!isAdmin)
+                    && dbContext.Roles.Any(role => role.Id == userRole.RoleId && role.Name == AppRoles.Admin)))
+            .Select(user => new { user.Id, user.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (admin is null)
         {
             return ServiceResult<MatchTrainingResultDto>.Fail(
                 ServiceErrorType.Unauthorized, "Only administrators can train the match model.");
         }
 
-        // One retrain at a time across circuits, so promotion reads a fresh active
-        // log and writes cannot leave two active logs or a file/log mismatch.
+        // One retrain at a time in this process (static lock across circuits) and
+        // across processes (serializable DB transaction, plus a MySQL GET_LOCK).
+        // The DB lock is held from the active-log read until the commit, so two
+        // processes cannot both promote or leave two active logs.
         await TrainLock.WaitAsync(cancellationToken);
+        IDbContextTransaction? lockTransaction = null;
+        var mySqlLockHeld = false;
         try
         {
+            // Retire legacy/orphaned state in its own committed save, before the
+            // lock transaction starts, so early returns cannot roll it back.
+            await ReconcileModelFileAsync(cancellationToken);
+
+            lockTransaction = await BeginTrainingTransactionAsync(cancellationToken);
+            if (lockTransaction is null)
+            {
+                return ServiceResult<MatchTrainingResultDto>.Fail(
+                    ServiceErrorType.Conflict,
+                    "Another match-model training run is already in progress. Please try again shortly.");
+            }
+
+            if (IsMySqlProvider)
+            {
+                var acquired = await TryAcquireMySqlTrainingLockAsync(cancellationToken);
+                if (!acquired)
+                {
+                    return ServiceResult<MatchTrainingResultDto>.Fail(
+                        ServiceErrorType.Conflict,
+                        "Another match-model training run is already in progress. Please try again shortly.");
+                }
+
+                mySqlLockHeld = true;
+            }
+
             var rows = await LoadTrainingRowsAsync(cancellationToken);
             var positives = rows.Count(row => row.Label);
             var negatives = rows.Count - positives;
@@ -271,6 +366,13 @@ public sealed class MatchScoreService(
 
             if (rows.Count < minimum || positives < MinimumPerClass || negatives < MinimumPerClass)
             {
+                if (forcePromote)
+                {
+                    await RetireActiveModelAsync(cancellationToken);
+                }
+
+                await lockTransaction.CommitAsync(cancellationToken);
+
                 // ponytail: an insufficient-data attempt is a result, not a training run — no
                 // model or accuracy exists, so a ModelTrainingLog row would only mislead a later
                 // admin screen. The weighted rule keeps serving scores.
@@ -286,9 +388,21 @@ public sealed class MatchScoreService(
             }
 
             var (trainRows, testRows) = SplitStratified(rows);
-            if (trainRows.Count == 0 || testRows.Count == 0)
+            var trainPositives = trainRows.Count(row => row.Label);
+            var testPositives = testRows.Count(row => row.Label);
+            if (trainRows.Count == 0 || testRows.Count == 0
+                || trainPositives == 0 || trainPositives == trainRows.Count
+                || testPositives == 0 || testPositives == testRows.Count)
             {
-                // ponytail: one candidate group cannot be both trained on and held out.
+                if (forcePromote)
+                {
+                    await RetireActiveModelAsync(cancellationToken);
+                }
+
+                await lockTransaction.CommitAsync(cancellationToken);
+
+                // ponytail: grouped candidates can leave one side single-class; fitting
+                // FastTree on that would throw instead of reporting unusable data.
                 return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
                     Trained: false,
                     Promoted: false,
@@ -296,8 +410,9 @@ public sealed class MatchScoreService(
                     Accuracy: null,
                     ModelPath: null,
                     Message: $"Insufficient hold-out data: {rows.Count} usable finished application(s) " +
-                        "come from too few candidates to split by candidate. Weighted rule remains active."));
+                        "cannot be split by candidate into train and hold-out sets that both contain offered and rejected/withdrawn outcomes. Weighted rule remains active."));
             }
+
             var mlContext = new MLContext(seed: SplitSeed);
             var trainData = mlContext.Data.LoadFromEnumerable(trainRows);
             var pipeline = mlContext.Transforms.Concatenate(
@@ -338,26 +453,24 @@ public sealed class MatchScoreService(
             var testEnough = testRows.Count >= MinimumTestRows
                 && testRows.Count(row => row.Label) >= 2
                 && testRows.Count(row => !row.Label) >= 2;
-            var promote = testEnough && (activeAccuracy is null || accuracy > activeAccuracy.Value);
+            var cleanWin = activeAccuracy is null || accuracy > activeAccuracy.Value;
+            var promote = forcePromote || (testEnough && cleanWin);
 
             var now = timeProvider.GetUtcNow().UtcDateTime;
-            var trainingLog = new ModelTrainingLog
-            {
-                RecordCount = rows.Count,
-                AccuracyScore = accuracy,
-                ModelFilePath = promote ? modelStore.ModelFilePath : null,
-                TrainedByUserId = trainedByUserId,
-                TrainedAt = now,
-                IsActive = promote,
-                IsSynthetic = false
-            };
-
             if (promote)
             {
-                // File first (inside the lock), then deactivate+insert atomically so the
-                // active log always describes the serving file.
+                // File first (temp + atomic replace inside the store), still under
+                // the DB lock; the log commits in the same lock transaction. A crash
+                // between the two is reconciled at startup/next train (orphan file).
                 modelStore.Save(model, trainData.Schema);
-                await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+                // TrainedAt must not precede the file it describes, or reconciliation
+                // would read the pair as an orphan mismatch.
+                var fileTime = File.GetLastWriteTimeUtc(modelStore.ModelFilePath);
+                if (fileTime > now)
+                {
+                    now = fileTime;
+                }
+
                 await dbContext.ModelTrainingLogs
                     .Where(log => log.IsActive)
                     .ExecuteUpdateAsync(
@@ -370,35 +483,41 @@ public sealed class MatchScoreService(
                 {
                     tracked.State = EntityState.Detached;
                 }
-
-                dbContext.ModelTrainingLogs.Add(trainingLog);
-                await dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            }
-            else
-            {
-                dbContext.ModelTrainingLogs.Add(trainingLog);
-                await dbContext.SaveChangesAsync(cancellationToken);
             }
 
-            if (adminAuditService is not null)
+            var trainingLog = new ModelTrainingLog
             {
-                try
-                {
-                    await adminAuditService.LogAsync(
-                        AuditActions.ModelTrain,
-                        AuditTargetTypes.MatchModel,
-                        trainingLog.Id.ToString(CultureInfo.InvariantCulture),
-                        $"Trained on {rows.Count} applications; accuracy {accuracy:P1}; promoted {promote}.");
-                }
-                catch (Exception exception) when (exception is not OperationCanceledException)
-                {
-                    logger.LogWarning(exception, "Could not write the admin audit entry for match model training.");
-                }
-            }
+                RecordCount = rows.Count,
+                AccuracyScore = accuracy,
+                ModelFilePath = promote ? modelStore.ModelFilePath : null,
+                TrainedByUserId = trainedByUserId,
+                TrainedAt = now,
+                IsActive = promote,
+                IsSynthetic = false,
+                IsTrusted = true
+            };
+            dbContext.ModelTrainingLogs.Add(trainingLog);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            // Explicit-identity audit in the same transaction: the entry names the
+            // validated administrator above (never an ambient principal), and a
+            // committed training log without its audit entry cannot happen.
+            dbContext.AdminAuditLogs.Add(new AdminAuditLog
+            {
+                AdminUserId = admin.Id,
+                AdminEmail = admin.Email ?? admin.Id,
+                Action = AuditActions.ModelTrain,
+                TargetType = AuditTargetTypes.MatchModel,
+                TargetId = trainingLog.Id.ToString(CultureInfo.InvariantCulture),
+                Detail = $"Trained on {rows.Count} applications; accuracy {accuracy:P1}; promoted {promote}."
+            });
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await lockTransaction.CommitAsync(cancellationToken);
 
             var message = promote
-                ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy. Model promoted."
+                ? cleanWin
+                    ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy. Model promoted."
+                    : $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy. Model promoted to retire the previous model."
                 : !testEnough
                     ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy, " +
                         $"but the hold-out set has only {testRows.Count} row(s); need at least {MinimumTestRows}. No model was promoted."
@@ -419,8 +538,156 @@ public sealed class MatchScoreService(
         }
         finally
         {
+            if (mySqlLockHeld)
+            {
+                try
+                {
+                    await ReleaseMySqlTrainingLockAsync();
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not release the match-model training lock.");
+                }
+            }
+
+            if (lockTransaction is not null)
+            {
+                await lockTransaction.DisposeAsync();
+            }
+
             TrainLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Retires serving state that cannot be trusted: legacy active logs written
+    /// before snapshot training (they may be synthetic-trained with a perfect
+    /// recorded accuracy), duplicate active logs, or an orphan model file whose
+    /// replacing run never committed a log. Quarantined files are moved aside
+    /// by the store, never deleted. Runs at startup and before each retrain.
+    /// </summary>
+    public async Task ReconcileModelFileAsync(CancellationToken cancellationToken = default)
+    {
+        var activeLogs = await dbContext.ModelTrainingLogs
+            .Where(log => log.IsActive)
+            .ToListAsync(cancellationToken);
+        var fileExists = File.Exists(modelStore.ModelFilePath);
+        var isOrphan = (activeLogs.Count == 0 && fileExists)
+            || activeLogs.Count > 1
+            || activeLogs.Any(log => !log.IsTrusted)
+            || (activeLogs.Count == 1 && fileExists
+                && File.GetLastWriteTimeUtc(modelStore.ModelFilePath) > activeLogs[0].TrainedAt.AddSeconds(30));
+        if (!isOrphan)
+        {
+            return;
+        }
+
+        foreach (var log in activeLogs)
+        {
+            log.IsActive = false;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+        {
+            tracked.State = EntityState.Detached;
+        }
+
+        modelStore.RetireServingModel();
+        logger.LogWarning(
+            "Retired untrusted match model state: {ActiveCount} active log(s) deactivated, serving file quarantined.",
+            activeLogs.Count);
+    }
+
+    private async Task RetireActiveModelAsync(CancellationToken cancellationToken)
+    {
+        var activeLogs = await dbContext.ModelTrainingLogs
+            .Where(log => log.IsActive)
+            .ToListAsync(cancellationToken);
+        foreach (var log in activeLogs)
+        {
+            log.IsActive = false;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+        {
+            tracked.State = EntityState.Detached;
+        }
+
+        modelStore.RetireServingModel();
+    }
+
+    private bool IsMySqlProvider =>
+        dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase) == true;
+
+    private async Task<IDbContextTransaction?> BeginTrainingTransactionAsync(CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                if (!IsLockContention(exception))
+                {
+                    throw;
+                }
+
+                if (attempt >= 20)
+                {
+                    logger.LogWarning(exception, "Could not acquire the match-model training transaction after retries.");
+                    return null;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(200 * (attempt + 1)), cancellationToken);
+            }
+        }
+    }
+
+    private static bool IsLockContention(Exception exception)
+    {
+        var text = exception.ToString();
+        return text.Contains("locked", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("busy", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("deadlock", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task<bool> TryAcquireMySqlTrainingLockAsync(CancellationToken cancellationToken)
+    {
+        var connection = dbContext.Database.GetDbConnection();
+        if (connection.State != ConnectionState.Open)
+        {
+            await connection.OpenAsync(cancellationToken);
+        }
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT GET_LOCK(@lockName, 60)";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@lockName";
+        parameter.Value = TrainingLockName;
+        command.Parameters.Add(parameter);
+        var result = await command.ExecuteScalarAsync(cancellationToken);
+        return result is not null && Convert.ToInt64(result) == 1;
+    }
+
+    private async Task ReleaseMySqlTrainingLockAsync()
+    {
+        var connection = dbContext.Database.GetDbConnection();
+        if (connection.State != ConnectionState.Open)
+        {
+            return;
+        }
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT RELEASE_LOCK(@lockName)";
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = "@lockName";
+        parameter.Value = TrainingLockName;
+        command.Parameters.Add(parameter);
+        await command.ExecuteScalarAsync();
     }
 
     private async Task<ServiceResult<ScoredMatch>> ScoreAsync(
@@ -566,29 +833,48 @@ public sealed class MatchScoreService(
         existing.MatchPercentage = percentage;
         existing.AlgorithmUsed = algorithm;
         existing.CalculatedAt = now;
-        try
+        // Bounded recovery for the (job, resume) insert race: only a duplicate-key
+        // failure is retried (adopt the winner row, or recreate it if invalidation
+        // deleted the winner meanwhile). Any other failure becomes a generic
+        // failure; EF exception text never reaches callers from here.
+        for (var attempt = 0; ; attempt++)
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            // Lost the (job, resume) insert race against a parallel scorer: the
-            // composite PK rejected our row. Adopt the winner's row and refresh
-            // it with the values we just computed instead of surfacing the error.
-            dbContext.Entry(existing).State = EntityState.Detached;
-            var winner = await dbContext.MatchScores.FirstOrDefaultAsync(
-                row => row.JobPostingId == jobId && row.ResumeId == resolvedResumeId.Value,
-                cancellationToken);
-            if (winner is null)
+            try
             {
-                throw;
+                await dbContext.SaveChangesAsync(cancellationToken);
+                break;
             }
+            catch (DbUpdateException exception)
+            {
+                if (!IsDuplicateKeyFailure(exception) || attempt >= 2)
+                {
+                    return ServiceResult<ScoredMatch>.Fail(
+                        ServiceErrorType.Conflict,
+                        "Your match score could not be calculated right now. Please try again.");
+                }
 
-            winner.MatchPercentage = percentage;
-            winner.AlgorithmUsed = algorithm;
-            winner.CalculatedAt = now;
-            await dbContext.SaveChangesAsync(cancellationToken);
-            existing = winner;
+                dbContext.Entry(existing).State = EntityState.Detached;
+                var winner = await dbContext.MatchScores.FirstOrDefaultAsync(
+                    row => row.JobPostingId == jobId && row.ResumeId == resolvedResumeId.Value,
+                    cancellationToken);
+                if (winner is null)
+                {
+                    existing = new MatchScore
+                    {
+                        JobPostingId = jobId,
+                        ResumeId = resolvedResumeId.Value
+                    };
+                    dbContext.MatchScores.Add(existing);
+                }
+                else
+                {
+                    existing = winner;
+                }
+
+                existing.MatchPercentage = percentage;
+                existing.AlgorithmUsed = algorithm;
+                existing.CalculatedAt = now;
+            }
         }
 
         return ServiceResult<ScoredMatch>.Ok(new ScoredMatch(
@@ -660,6 +946,8 @@ public sealed class MatchScoreService(
                     || application.CurrentStatus == ApplicationStatus.Rejected
                     || application.CurrentStatus == ApplicationStatus.Withdrawn)
                 && application.IsSynthetic == false
+                && application.SnapshotJson != null
+                && application.JobSnapshotJson != null
                 && user.IsActive
                 && (user.Email == null
                     || (!user.Email.EndsWith(SyntheticEmailDomain)
@@ -740,7 +1028,9 @@ public sealed class MatchScoreService(
                 continue;
             }
 
-            if (resumeSnapshot is null || jobSnapshot is null)
+            // Valid JSON can still omit a list (null Skills); that row is unusable.
+            if (resumeSnapshot is null || jobSnapshot is null
+                || resumeSnapshot.Skills is null || jobSnapshot.Skills is null)
             {
                 continue;
             }
@@ -872,6 +1162,15 @@ public sealed class MatchScoreService(
         return (
             trainGroups.SelectMany(group => group).ToList(),
             testGroups.SelectMany(group => group).ToList());
+    }
+
+    // MySQL reports error 1062 "Duplicate entry"; SQLite reports "UNIQUE constraint failed".
+    private static bool IsDuplicateKeyFailure(DbUpdateException exception)
+    {
+        var text = exception.InnerException?.Message ?? exception.Message;
+        return text.Contains("Duplicate entry", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase)
+            || text.Contains("duplicate key", StringComparison.OrdinalIgnoreCase);
     }
 
     private static MatchScoreDto ToDto(MatchScore score, int jobId, int resumeId) =>

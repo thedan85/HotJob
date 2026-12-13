@@ -29,4 +29,13 @@ public sealed class FakeMatchModelStore(string? version = null, double probabili
     public void Save(ITransformer model, DataViewSchema schema) => ModelVersion ??= "saved";
 
     public void Invalidate() => ModelVersion = null;
+
+    /// <summary>How many times the serving model was retired through this double.</summary>
+    public int RetireCallCount { get; private set; }
+
+    public void RetireServingModel()
+    {
+        RetireCallCount++;
+        ModelVersion = null;
+    }
 }

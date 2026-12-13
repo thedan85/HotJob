@@ -271,6 +271,12 @@ await using (var scope = app.Services.CreateAsyncScope())
 
     await db.Database.MigrateAsync(cancellationToken);
 
+    var matchScoreService = services.GetRequiredService<hotjob.Services.ML.IMatchScoreService>();
+    if (matchScoreService is hotjob.Services.ML.MatchScoreService concreteMatchScoreService)
+    {
+        await concreteMatchScoreService.ReconcileModelFileAsync(cancellationToken);
+    }
+
     await DatabaseSeeder.SeedAsync(
         db,
         logger,

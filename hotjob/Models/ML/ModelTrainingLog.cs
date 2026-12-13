@@ -27,6 +27,9 @@ public class ModelTrainingLog
     /// <summary>True when the run trained on synthetic demo data. Synthetic rows are excluded from training, so real runs are false.</summary>
     public bool IsSynthetic { get; set; }
 
+    /// <summary>True only for logs written by current training code. Legacy logs (written before snapshot training) are untrusted: startup reconciliation retires them and their model file.</summary>
+    public bool IsTrusted { get; set; }
+
     /// <summary>User who triggered the training run. Null for scheduled runs.</summary>
     public Users.ApplicationUser? TrainedBy { get; set; }
 }

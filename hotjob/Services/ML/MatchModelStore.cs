@@ -59,6 +59,9 @@ public interface IMatchModelStore
 
     /// <summary>Drops the in-memory model so the next call reloads it from disk.</summary>
     void Invalidate();
+
+    /// <summary>Quarantines the serving model file and drops the in-memory model (retired/untrusted run).</summary>
+    void RetireServingModel();
 }
 
 /// <summary>
@@ -176,6 +179,7 @@ public sealed class MatchModelStore : IMatchModelStore
 
                 File.Move(temporaryPath, ModelFilePath, overwrite: true);
                 predictionEngine?.Dispose();
+                predictionEngine = null;
                 predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(trainedModel);
                 model = trainedModel;
                 modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
@@ -203,6 +207,43 @@ public sealed class MatchModelStore : IMatchModelStore
         }
     }
 
+    public void RetireServingModel()
+    {
+        lock (sync)
+        {
+            predictionEngine?.Dispose();
+            predictionEngine = null;
+            model = null;
+            modelVersion = null;
+            loadAttempted = false;
+
+            if (!File.Exists(ModelFilePath))
+            {
+                return;
+            }
+
+            // Quarantine instead of delete so an operator can inspect or restore it.
+            var quarantinePath = $"{ModelFilePath}.retired-{DateTime.UtcNow.Ticks:x}";
+            try
+            {
+                File.Move(ModelFilePath, quarantinePath);
+                logger.LogWarning("Retired match model at {ModelPath}; quarantined to {QuarantinePath}.", ModelFilePath, quarantinePath);
+            }
+            catch (IOException exception)
+            {
+                logger.LogWarning(exception, "Could not quarantine retired match model at {ModelPath}; deleting it.", ModelFilePath);
+                try
+                {
+                    File.Delete(ModelFilePath);
+                }
+                catch (IOException)
+                {
+                    // ponytail: nothing else safe to do; the in-memory model is already dropped.
+                }
+            }
+        }
+    }
+
     private void EnsureLoaded()
     {
         if (loadAttempted)
@@ -221,12 +262,15 @@ public sealed class MatchModelStore : IMatchModelStore
             model = mlContext.Model.Load(ModelFilePath, out _);
             modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
             predictionEngine?.Dispose();
+            predictionEngine = null;
             predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
             loadAttempted = true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             logger.LogWarning(exception, "Match model at {ModelPath} is unreadable; using weighted rule.", ModelFilePath);
+            predictionEngine?.Dispose();
+            predictionEngine = null;
             model = null;
             modelVersion = null;
         }

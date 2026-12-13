@@ -299,7 +299,11 @@ public sealed class AdminPrivacyService(
         {
             try
             {
-                var retrain = await matchScoreService.TrainAsync(actingAdminId, cancellationToken);
+                // Force-promote/retire: after erasure the previous model must not keep
+                // serving just because the clean retrain cannot beat its accuracy.
+                var retrain = matchScoreService is MatchScoreService concreteScoreService
+                    ? await concreteScoreService.TrainAsync(actingAdminId, forcePromote: true, cancellationToken)
+                    : await matchScoreService.TrainAsync(actingAdminId, cancellationToken);
                 if (!retrain.Success)
                 {
                     logger.LogWarning(

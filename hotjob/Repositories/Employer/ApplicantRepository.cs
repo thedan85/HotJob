@@ -170,7 +170,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .Include(a => a.StatusHistory).ThenInclude(h => h.ChangedBy)
             .Include(a => a.Interviews)
             .FirstOrDefaultAsync(
-                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
+                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId
+                    && !a.IsSynthetic
+                    && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")),
                 cancellationToken);
 
     public async Task<Application?> GetOwnedForUpdateAsync(
@@ -198,7 +200,9 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             .Include(a => a.JobPosting)
             .Include(a => a.Candidate)
             .FirstOrDefaultAsync(
-                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId,
+                a => a.Id == applicationId && a.JobPosting.CompanyProfileId == companyProfileId
+                    && !a.IsSynthetic
+                    && !(a.Candidate.User.Email != null && a.Candidate.User.Email.EndsWith("@example.invalid")),
                 cancellationToken);
     }
 

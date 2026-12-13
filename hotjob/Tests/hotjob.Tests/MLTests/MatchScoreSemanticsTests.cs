@@ -435,6 +435,14 @@ public sealed class MatchScoreSemanticsTests
         Assert.DoesNotContain("job.MatchPercentage.Value:0", recommended);
         Assert.Contains("Math.Floor(a.MatchPercentage.Value)", interviews);
         Assert.DoesNotContain("a.MatchPercentage.Value.ToString(\"0\")", interviews);
+
+        // Badge classes and the alert notification share the same floored display
+        // value (69.6 shows 69 and does not earn the 70+ badge), while eligibility
+        // thresholds keep comparing the raw percentage.
+        var alerts = ReadSource("hotjob/Services/JobAlerts/JobAlertService.cs");
+        Assert.Contains("Math.Floor(score)", alerts);
+        Assert.Contains("MatchBadgeClass(Math.Floor(match))", jobs);
+        Assert.Contains("Math.Floor(job.MatchPercentage.Value) : null", recommended);
     }
 
     [Fact]

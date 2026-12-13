@@ -642,6 +642,36 @@ public sealed class MatchScoreServiceTests
         }
     }
 
+    [Fact]
+    public async Task GetStoredForJobs_CachedCurrentRowDiverged_UsesFreshPercentageAndRefreshesRow()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "stored-diverged@example.com", ("C#", 2));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var sql = await MatchTestData.GetOrCreateSkillAsync(fx, "SQL");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 9), (sql.Id, 6)], experienceRequired: 3);
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = job.Id,
+            ResumeId = resume.Id,
+            MatchPercentage = 90,
+            AlgorithmUsed = MatchScoreService.CoverageAlgorithm,
+            CalculatedAt = Start.UtcDateTime.AddDays(-1)
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var result = await CreateService(fx, temp, clock)
+            .GetStoredForJobsAsync(candidate.UserId, [job.Id]);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(60, result.Data![job.Id], 6);
+        Assert.Equal(60, (await fx.Db.MatchScores.SingleAsync()).MatchPercentage, 6);
+    }
+
     private sealed class FakeModelStore : IMatchModelStore
     {
         public string? ModelVersion { get; set; }
@@ -661,6 +691,8 @@ public sealed class MatchScoreServiceTests
         public void Save(ITransformer model, DataViewSchema schema) => ModelVersion ??= "saved";
 
         public void Invalidate() => ModelVersion = null;
+
+        public void RetireServingModel() => ModelVersion = null;
     }
 
 
