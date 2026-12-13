@@ -29,6 +29,8 @@ public sealed class BillingService(
 
     private enum GrantOutcome { Granted, NotFound, Conflict }
 
+    private enum GatewayPersistOutcome { PersistedUnconfirmed, Claimed, Failed }
+
     private sealed class GrantConflictException : Exception;
 
     public async Task<ServiceResult<CheckoutResponse>> CreateEmployerPlanCheckoutAsync(
@@ -269,11 +271,13 @@ public sealed class BillingService(
                 catch (DbUpdateConcurrencyException)
                 {
                     dbContext.ChangeTracker.Clear();
-                    var stillUnconfirmed = await TryPersistGatewayResultAsync(
+                    var persistOutcome = await TryPersistGatewayResultAsync(
                         callback.TxnRef!, callback, cancellationToken);
                     return new VnPayProcessResult(
-                        stillUnconfirmed ? "97" : "02",
-                        stillUnconfirmed ? "Processing conflict; retry" : "Transaction already confirmed",
+                        persistOutcome == GatewayPersistOutcome.Claimed ? "02" : "97",
+                        persistOutcome == GatewayPersistOutcome.Claimed
+                            ? "Transaction already confirmed"
+                            : "Processing conflict; retry",
                         Granted: false, purpose, amount, payment.VnpTxnRef);
                 }
             }
@@ -354,11 +358,13 @@ public sealed class BillingService(
 
                 if (attempt >= 2)
                 {
-                    var stillUnconfirmed = await TryPersistGatewayResultAsync(
+                    var persistOutcome = await TryPersistGatewayResultAsync(
                         callback.TxnRef!, callback, cancellationToken);
                     return new VnPayProcessResult(
-                        stillUnconfirmed ? "97" : "02",
-                        stillUnconfirmed ? "Processing conflict; retry" : "Transaction already confirmed",
+                        persistOutcome == GatewayPersistOutcome.Claimed ? "02" : "97",
+                        persistOutcome == GatewayPersistOutcome.Claimed
+                            ? "Transaction already confirmed"
+                            : "Processing conflict; retry",
                         Granted: false, purpose, amount, payment.VnpTxnRef);
                 }
 
@@ -466,10 +472,24 @@ public sealed class BillingService(
         }
         catch (DbUpdateException)
         {
-            // A concurrent checkout won the insert race; reload and reuse its pending row.
+            // A concurrent checkout won the insert race; reload with a fresh window (the winner
+            // was inserted after this caller's original now) and reuse its pending row.
             dbContext.ChangeTracker.Clear();
+            var reloadNow = timeProvider.GetUtcNow().UtcDateTime;
+            var reloadWindowStart = reloadNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
+            Expression<Func<Payment, bool>> winnerPredicate = row =>
+                row.Status == PaymentStatus.Pending
+                && row.PayerUserId == userId
+                && row.CompanyProfileId == companyProfileId
+                && row.CandidateId == candidateId
+                && row.Purpose == purpose
+                && row.PlanId == planId
+                && row.JobPostingId == jobId
+                && row.Amount == amount
+                && row.CreatedAt > reloadWindowStart
+                && row.CreatedAt <= reloadNow;
             var winner = await dbContext.Payments.AsNoTracking()
-                .FirstOrDefaultAsync(samePendingCheckout, cancellationToken);
+                .FirstOrDefaultAsync(winnerPredicate, cancellationToken);
             if (winner is null)
             {
                 throw;
@@ -523,9 +543,9 @@ public sealed class BillingService(
             .FirstOrDefaultAsync(row => row.VnpTxnRef == txnRef, cancellationToken);
 
     // Last resort after repeated conflicts: persist the gateway result in a fresh context so the
-    // transaction number is never lost, and report whether this payment is still unconfirmed
-    // (retryable for the gateway) or was claimed by the winner (already confirmed).
-    private async Task<bool> TryPersistGatewayResultAsync(
+    // transaction number is never lost. Tri-state: persisted-and-still-unconfirmed and failed
+    // both map to a retryable gateway reply; only a winner-claimed row maps to terminal 02.
+    private async Task<GatewayPersistOutcome> TryPersistGatewayResultAsync(
         string txnRef, VnPayCallbackResult callback, CancellationToken cancellationToken)
     {
         try
@@ -536,26 +556,29 @@ public sealed class BillingService(
                 .FirstOrDefaultAsync(payment => payment.VnpTxnRef == txnRef, cancellationToken);
             if (row is null)
             {
-                return false;
+                return GatewayPersistOutcome.Failed;
             }
 
             RecordGatewayResult(row, callback);
             await fresh.SaveChangesAsync(cancellationToken);
-            return row.Status is not (PaymentStatus.Paid or PaymentStatus.Refunded or PaymentStatus.Refunding);
+            return row.Status is PaymentStatus.Paid or PaymentStatus.Refunded or PaymentStatus.Refunding
+                ? GatewayPersistOutcome.Claimed
+                : GatewayPersistOutcome.PersistedUnconfirmed;
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Could not persist gateway result for {TxnRef} in a fresh context.", txnRef);
-            return false;
+            return GatewayPersistOutcome.Failed;
         }
     }
 
     // The featured job can disappear between checkout and callback (its FK is SetNull): the
     // buyer paid for nothing, so refund it here. Claim Paid -> Refunding and persist the
     // RequestId BEFORE calling the gateway, mirroring the admin refund path; an existing
-    // Refunding row (recovery replay) resumes with the same persisted RequestId.
+    // Refunding row (recovery replay) resumes under a short-lived lease with the same RequestId.
     private async Task TryRefundFeaturedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
     {
+        DateTime? refundLeaseExpiry = null;
         if (payment.Status == PaymentStatus.Paid)
         {
             if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
@@ -582,7 +605,20 @@ public sealed class BillingService(
             if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
             {
                 payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
-                await dbContext.SaveChangesAsync(cancellationToken);
+                if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
+                {
+                    return;
+                }
+            }
+
+            refundLeaseExpiry = await PaymentRefundLease.TryAcquireAsync(
+                dbContext, payment.Id, now.UtcDateTime, cancellationToken);
+            if (refundLeaseExpiry is null)
+            {
+                logger.LogInformation(
+                    "System featured refund for {TxnRef} lost the resume lease; leaving it to the holder.",
+                    payment.VnpTxnRef);
+                return;
             }
         }
         else
@@ -590,47 +626,114 @@ public sealed class BillingService(
             return;
         }
 
-        VnPayRefundResult gateway;
         try
         {
-            gateway = await vnPay.RefundAsync(payment, "system", now, cancellationToken);
-        }
-        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
-        {
-            // Ambiguous: stay Refunding with the recovery note; a replayed callback resumes it.
-            logger.LogError(ex, "Automatic refund for featured payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
-            return;
-        }
-
-        if (!gateway.IsSuccess)
-        {
-            if (gateway.IsValidSignature)
+            VnPayRefundResult gateway;
+            try
             {
-                logger.LogError(
-                    "Automatic refund refused for featured payment {TxnRef}: {ResponseCode} {Message}.",
-                    payment.VnpTxnRef, gateway.ResponseCode, gateway.Message);
-                payment.Status = PaymentStatus.Paid;
-                await dbContext.SaveChangesAsync(cancellationToken);
+                gateway = await vnPay.RefundAsync(payment, "system", now, cancellationToken);
             }
-            else
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Ambiguous: stay Refunding with the recovery note; a replayed callback resumes it.
+                logger.LogError(ex, "Automatic refund for featured payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
+                return;
+            }
+
+            if (!gateway.IsSuccess)
+            {
+                if (gateway.IsValidSignature)
+                {
+                    logger.LogError(
+                        "Automatic refund refused for featured payment {TxnRef}: {ResponseCode} {Message}.",
+                        payment.VnpTxnRef, gateway.ResponseCode, gateway.Message);
+                    payment.Status = PaymentStatus.Paid;
+                    if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
+                    {
+                        logger.LogError(
+                            "Could not release the system refund claim for {TxnRef}; a replay will reconcile it.",
+                            payment.VnpTxnRef);
+                    }
+                }
+                else
+                {
+                    logger.LogError(
+                        "Automatic refund for featured payment {TxnRef} returned an unverifiable answer; stays Refunding.",
+                        payment.VnpTxnRef);
+                }
+
+                return;
+            }
+
+            payment.Status = PaymentStatus.Refunded;
+            payment.RefundedAt = now.UtcDateTime;
+            payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
+            payment.Note = null;
+            if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
             {
                 logger.LogError(
-                    "Automatic refund for featured payment {TxnRef} returned an unverifiable answer; stays Refunding.",
+                    "Could not record the system refund for {TxnRef}; a replay will reconcile it.",
                     payment.VnpTxnRef);
+                return;
             }
 
-            return;
+            logger.LogInformation(
+                "System-refunded featured payment {TxnRef} (job deleted), VNPay refund #{RefundNo}.",
+                payment.VnpTxnRef, payment.VnpRefundTransactionNo);
         }
-
-        payment.Status = PaymentStatus.Refunded;
-        payment.RefundedAt = now.UtcDateTime;
-        payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
-        payment.Note = null;
-        await dbContext.SaveChangesAsync(cancellationToken);
-        logger.LogInformation(
-            "System-refunded featured payment {TxnRef} (job deleted), VNPay refund #{RefundNo}.",
-            payment.VnpTxnRef, payment.VnpRefundTransactionNo);
+        finally
+        {
+            if (refundLeaseExpiry is { } leaseExpiry)
+            {
+                await PaymentRefundLease.ReleaseAsync(dbContext, payment.Id, leaseExpiry, cancellationToken);
+            }
+        }
     }
+
+    // Saves a featured-refund mutation with one reload retry on a Status-token conflict,
+    // copying the intended fields onto the fresh row (admin path pattern). Returns false
+    // when the row moved on without us (winner owns the outcome) or the retry also loses.
+    private async Task<bool> SaveFeaturedRefundAsync(Payment payment, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            dbContext.ChangeTracker.Clear();
+            var reloaded = await dbContext.Payments
+                .Include(row => row.Plan)
+                .FirstOrDefaultAsync(row => row.Id == payment.Id, cancellationToken);
+            if (reloaded is null || reloaded.Status != PaymentStatus.Refunding)
+            {
+                dbContext.ChangeTracker.Clear();
+                return false;
+            }
+
+            reloaded.Status = payment.Status;
+            reloaded.RefundedAt = payment.RefundedAt;
+            reloaded.VnpRefundTransactionNo = payment.VnpRefundTransactionNo;
+            reloaded.VnpRefundRequestId = payment.VnpRefundRequestId;
+            reloaded.Note = payment.Note;
+            reloaded.VnpTransactionNo = payment.VnpTransactionNo;
+            reloaded.VnpResponseCode = payment.VnpResponseCode;
+            reloaded.VnpBankCode = payment.VnpBankCode;
+            reloaded.VnpPayDate = payment.VnpPayDate;
+            try
+            {
+                await dbContext.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                dbContext.ChangeTracker.Clear();
+                return false;
+            }
+        }
+    }
+
 
     private async Task<GrantOutcome> GrantEmployerPlanAsync(
         Payment payment,
@@ -656,13 +759,20 @@ public sealed class BillingService(
         var originalExpiry = company.PlanExpiresAt;
         var grant = EntitlementGrants.ComputeEmployerPlan(
             originalPlanId, originalExpiry, plan, durationDays, now);
-        var updated = await dbContext.CompanyProfiles
-            .Where(row => row.Id == companyId && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(row => row.PlanId, grant.PlanId)
-                .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt)
-                .SetProperty(row => row.PlanStartedAt, grant.StartedAt ?? company.PlanStartedAt),
-                cancellationToken);
+        var updated = grant.StartedAt is { } startedAt
+            ? await dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.PlanId, grant.PlanId)
+                    .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt)
+                    .SetProperty(row => row.PlanStartedAt, startedAt),
+                    cancellationToken)
+            : await dbContext.CompanyProfiles
+                .Where(row => row.Id == companyId && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.PlanId, grant.PlanId)
+                    .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt),
+                    cancellationToken);
         dbContext.Entry(company).State = EntityState.Detached;
         return updated == 1 ? GrantOutcome.Granted : GrantOutcome.Conflict;
     }
@@ -719,16 +829,26 @@ public sealed class BillingService(
         var originalPlanId = candidate.PremiumPlanId;
         var originalUntil = candidate.PremiumUntil;
         var grant = EntitlementGrants.ComputeCandidatePremium(originalUntil, durationDays, now);
-        var updated = await dbContext.Candidates
-            .Where(row => row.Id == candidateId
-                && row.PremiumPlanId == originalPlanId
-                && row.PremiumUntil == originalUntil)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(row => row.PremiumPlanId, plan.Id)
-                .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
-                .SetProperty(row => row.BoostUntil, grant.PremiumUntil)
-                .SetProperty(row => row.PremiumStartedAt, grant.StartedAt ?? candidate.PremiumStartedAt),
-                cancellationToken);
+        var updated = grant.StartedAt is { } startedAt
+            ? await dbContext.Candidates
+                .Where(row => row.Id == candidateId
+                    && row.PremiumPlanId == originalPlanId
+                    && row.PremiumUntil == originalUntil)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.PremiumPlanId, plan.Id)
+                    .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
+                    .SetProperty(row => row.BoostUntil, grant.PremiumUntil)
+                    .SetProperty(row => row.PremiumStartedAt, startedAt),
+                    cancellationToken)
+            : await dbContext.Candidates
+                .Where(row => row.Id == candidateId
+                    && row.PremiumPlanId == originalPlanId
+                    && row.PremiumUntil == originalUntil)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.PremiumPlanId, plan.Id)
+                    .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
+                    .SetProperty(row => row.BoostUntil, grant.PremiumUntil),
+                    cancellationToken);
         dbContext.Entry(candidate).State = EntityState.Detached;
         return updated == 1 ? GrantOutcome.Granted : GrantOutcome.Conflict;
     }

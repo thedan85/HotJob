@@ -244,13 +244,20 @@ public sealed class AdminBillingService(
                 var originalPlanId = company.PlanId;
                 var originalExpiry = company.PlanExpiresAt;
                 var grant = EntitlementGrants.ComputeEmployerPlan(originalPlanId, originalExpiry, plan, plan.DurationDays, now);
-                var updated = await dbContext.CompanyProfiles
-                    .Where(row => row.Id == company.Id && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
-                    .ExecuteUpdateAsync(setters => setters
-                        .SetProperty(row => row.PlanId, grant.PlanId)
-                        .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt)
-                        .SetProperty(row => row.PlanStartedAt, grant.StartedAt ?? company.PlanStartedAt),
-                        cancellationToken);
+                var updated = grant.StartedAt is { } startedAt
+                    ? await dbContext.CompanyProfiles
+                        .Where(row => row.Id == company.Id && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(row => row.PlanId, grant.PlanId)
+                            .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt)
+                            .SetProperty(row => row.PlanStartedAt, startedAt),
+                            cancellationToken)
+                    : await dbContext.CompanyProfiles
+                        .Where(row => row.Id == company.Id && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(row => row.PlanId, grant.PlanId)
+                            .SetProperty(row => row.PlanExpiresAt, grant.ExpiresAt),
+                            cancellationToken);
                 if (updated == 0)
                 {
                     throw new DbUpdateConcurrencyException("Company plan changed concurrently.");
@@ -418,16 +425,26 @@ public sealed class AdminBillingService(
                 var originalPlanId = candidate.PremiumPlanId;
                 var originalUntil = candidate.PremiumUntil;
                 var grant = EntitlementGrants.ComputeCandidatePremium(originalUntil, plan.DurationDays, now);
-                var updated = await dbContext.Candidates
-                    .Where(row => row.Id == candidate.Id
-                        && row.PremiumPlanId == originalPlanId
-                        && row.PremiumUntil == originalUntil)
-                    .ExecuteUpdateAsync(setters => setters
-                        .SetProperty(row => row.PremiumPlanId, plan.Id)
-                        .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
-                        .SetProperty(row => row.BoostUntil, grant.PremiumUntil)
-                        .SetProperty(row => row.PremiumStartedAt, grant.StartedAt ?? candidate.PremiumStartedAt),
-                        cancellationToken);
+                var updated = grant.StartedAt is { } startedAt
+                    ? await dbContext.Candidates
+                        .Where(row => row.Id == candidate.Id
+                            && row.PremiumPlanId == originalPlanId
+                            && row.PremiumUntil == originalUntil)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(row => row.PremiumPlanId, plan.Id)
+                            .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
+                            .SetProperty(row => row.BoostUntil, grant.PremiumUntil)
+                            .SetProperty(row => row.PremiumStartedAt, startedAt),
+                            cancellationToken)
+                    : await dbContext.Candidates
+                        .Where(row => row.Id == candidate.Id
+                            && row.PremiumPlanId == originalPlanId
+                            && row.PremiumUntil == originalUntil)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(row => row.PremiumPlanId, plan.Id)
+                            .SetProperty(row => row.PremiumUntil, grant.PremiumUntil)
+                            .SetProperty(row => row.BoostUntil, grant.PremiumUntil),
+                            cancellationToken);
                 if (updated == 0)
                 {
                     throw new DbUpdateConcurrencyException("Candidate changed concurrently.");
@@ -515,6 +532,19 @@ public sealed class AdminBillingService(
             }
         }
 
+        DateTime? refundLeaseExpiry = null;
+        if (resumingRefund)
+        {
+            refundLeaseExpiry = await PaymentRefundLease.TryAcquireAsync(
+                dbContext, payment.Id, now.UtcDateTime, cancellationToken);
+            if (refundLeaseExpiry is null)
+            {
+                return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");
+            }
+        }
+
+        try
+        {
         async Task RevertClaimAsync()
         {
             payment.Status = PaymentStatus.Paid;
@@ -625,6 +655,14 @@ public sealed class AdminBillingService(
         logger.LogInformation("Payment {TxnRef} refunded through VNPay by an administrator.", payment.VnpTxnRef);
         return ServiceResult<AdminRefundResultDto>.Ok(
             new AdminRefundResultDto(payment.Id, nowUtc, payment.VnpRefundTransactionNo, expiresAt));
+        }
+        finally
+        {
+            if (refundLeaseExpiry is { } leaseExpiry)
+            {
+                await PaymentRefundLease.ReleaseAsync(dbContext, payment.Id, leaseExpiry, cancellationToken);
+            }
+        }
     }
 
     /// <summary>Takes back what the payment granted and describes it for the audit log.</summary>

@@ -76,6 +76,9 @@ public class Payment
     [MaxLength(32)]
     public string? VnpRefundRequestId { get; set; }
 
+    /// <summary>Short-lived resume lease expiry (UTC, whole seconds): only its holder may call VNPay.</summary>
+    public DateTime? RefundLeaseExpiresAt { get; set; }
+
     public Users.ApplicationUser PayerUser { get; set; } = default!;
 
     public Users.CompanyProfile? Company { get; set; }

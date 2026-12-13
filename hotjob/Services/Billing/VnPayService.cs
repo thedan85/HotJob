@@ -54,6 +54,11 @@ public sealed class VnPayService(
             throw new InvalidOperationException("Online payment is not configured.");
         }
 
+        if (string.IsNullOrWhiteSpace(clientIp))
+        {
+            throw new InvalidOperationException("Client IP address could not be determined.");
+        }
+
         var createdAt = now.ToOffset(VietnamOffset);
         var windowMinutes = billingOptions?.Value.PaymentWindowMinutes is { } configured and > 0
             ? configured
@@ -71,7 +76,7 @@ public sealed class VnPayService(
             ["vnp_OrderType"] = "other",
             ["vnp_Amount"] = ToCents(payment.Amount).ToString(CultureInfo.InvariantCulture),
             ["vnp_ReturnUrl"] = Options.ReturnUrl,
-            ["vnp_IpAddr"] = string.IsNullOrWhiteSpace(clientIp) ? "127.0.0.1" : clientIp,
+            ["vnp_IpAddr"] = clientIp,
             ["vnp_CreateDate"] = createdAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture),
             ["vnp_ExpireDate"] = expiresAt.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture)
         };

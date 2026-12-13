@@ -24,6 +24,8 @@ public sealed class AdminRefundTests
     {
         public List<(string TxnRef, string CreatedBy)> Calls { get; } = [];
         public List<string?> RefundRequestIds { get; } = [];
+        public TaskCompletionSource? Gate { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public VnPayRefundResult Result { get; set; } = new(true, "00", "Success", "14700001", "05");
         public Exception? Throw { get; set; }
         public bool IsConfigured { get; set; } = true;
@@ -32,11 +34,17 @@ public sealed class AdminRefundTests
 
         public VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query) => throw new NotSupportedException();
 
-        public Task<VnPayRefundResult> RefundAsync(Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default)
+        public async Task<VnPayRefundResult> RefundAsync(Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default)
         {
             Calls.Add((payment.VnpTxnRef, createdBy));
             RefundRequestIds.Add(payment.VnpRefundRequestId);
-            return Throw is null ? Task.FromResult(Result) : Task.FromException<VnPayRefundResult>(Throw);
+            Entered.TrySetResult();
+            if (Gate is not null)
+            {
+                await Gate.Task;
+            }
+
+            return Throw is null ? Result : throw Throw;
         }
     }
 
@@ -512,6 +520,57 @@ public sealed class AdminRefundTests
         Assert.Equal(h.VnPay.RefundRequestIds[0], h.VnPay.RefundRequestIds[1]);
         Assert.Equal(PaymentStatus.Refunded,
             (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id)).Status);
+        Assert.Equal(NowUtc.AddDays(27),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
+    }
+
+
+    [Fact]
+    public async Task ConcurrentResumes_OnlyLeaseHolderCallsGateway()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(27 + starter.DurationDays));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUND0040",
+            VnpRefundRequestId = "0123456789abcdef0123456789abcdef",
+            DurationDaysSnapshot = starter.DurationDays
+        });
+        var claimed = await fx.Db.Payments.SingleAsync(p => p.Id == payment.Id);
+        claimed.Status = PaymentStatus.Refunding;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        h.VnPay.Gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstTask = h.Service.RefundPaymentAsync(payment.Id, "First resume");
+        await h.VnPay.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        var secondService = new AdminBillingService(
+            secondContext,
+            new AdminAuditService(secondContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            h.VnPay,
+            NullLogger<AdminBillingService>.Instance,
+            new FakeTimeProvider(Now));
+        var second = await secondService.RefundPaymentAsync(payment.Id, "Second resume");
+
+        Assert.Equal(ServiceErrorType.Conflict, second.ErrorType);
+        Assert.Single(h.VnPay.Calls);
+
+        h.VnPay.Gate.SetResult();
+        var first = await firstTask.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+        Assert.Single(h.VnPay.Calls);
+        var stored = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
+        Assert.Equal(PaymentStatus.Refunded, stored.Status);
+        Assert.Null(stored.RefundLeaseExpiresAt);
         Assert.Equal(NowUtc.AddDays(27),
             (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
         Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());

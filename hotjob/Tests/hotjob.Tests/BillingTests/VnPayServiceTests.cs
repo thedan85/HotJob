@@ -209,6 +209,13 @@ public sealed class VnPayServiceTests
     }
 
     [Fact]
+    public void BlankClientIp_ThrowsInsteadOfFallingBackToLoopback()
+    {
+        Assert.Throws<InvalidOperationException>(() => Service().CreatePaymentUrl(
+            Payment(), "   ", DateTimeOffset.UtcNow));
+    }
+
+    [Fact]
     public void MissingReturnUrl_IsNotConfiguredAndUrlBuildingThrows()
     {
         var service = new VnPayService(Options.Create(new VnPayOptions

@@ -720,4 +720,48 @@ public sealed class BillingServiceTests
         Assert.Equal(2, fake.RefundRequestIds.Count);
         Assert.Equal(fake.RefundRequestIds[0], fake.RefundRequestIds[1]);
     }
+
+    [Fact]
+    public async Task ContinuingPeriodGrant_DoesNotOverwriteConcurrentStartEdit()
+    {
+        await using var h = await CreateHarnessAsync();
+        var starter = await h.Fixture.Db.Plans.AsNoTracking().SingleAsync(p => p.Code == Plan.StarterCode);
+        h.Company.PlanId = starter.Id;
+        h.Company.PlanStartedAt = Start.UtcDateTime.AddDays(-30);
+        h.Company.PlanExpiresAt = Start.UtcDateTime.AddDays(30);
+        h.Fixture.Db.Payments.Add(new Payment
+        {
+            PayerUserId = h.UserId,
+            CompanyProfileId = h.Company.Id,
+            PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan,
+            Amount = 500_000,
+            DurationDaysSnapshot = starter.DurationDays,
+            Status = PaymentStatus.Pending,
+            CreatedAt = Start.UtcDateTime,
+            VnpTxnRef = "HJSTART00001"
+        });
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == h.Company.Id);
+
+        var concurrentStart = Start.UtcDateTime.AddDays(-10);
+        h.Company.PlanStartedAt = concurrentStart;
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var secondBilling = new BillingService(
+            secondContext, h.VnPay,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var result = await secondBilling.ProcessCallbackAsync(Callback("HJSTART00001", 50_000_000));
+
+        Assert.True(result.Granted);
+        var company = await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id);
+        Assert.Equal(concurrentStart, company.PlanStartedAt);
+        Assert.Equal(Start.UtcDateTime.AddDays(60), company.PlanExpiresAt);
+    }
 }
