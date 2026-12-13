@@ -2,6 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
 using hotjob.Models.Users;
+using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using hotjob.Services.Account.EmailVerification;
@@ -215,6 +216,15 @@ public sealed class AccountService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (candidate is not null)
+                await LockCandidateRowAsync(candidate.Id, cancellationToken);
+            if (await IsAccountUnavailableAsync(userId, cancellationToken))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<ProfileResponse>.Fail(
+                    ServiceErrorType.Conflict, "The profile could not be updated.");
+            }
+
             // Retain Email in the request contract for older clients, but never
             // mutate account identity through a general profile update.
             if (request.Email is not null &&
@@ -317,6 +327,11 @@ public sealed class AccountService(
         if (!user.IsActive)
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
 
+        var candidateId = await dbContext.Candidates
+            .Where(profile => profile.UserId == userId)
+            .Select(profile => (int?)profile.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
         var existingEmployer = await dbContext.Employers
             .FirstOrDefaultAsync(profile => profile.UserId == userId, cancellationToken);
         // Active/Pending rows block reuse whether active or admin-deactivated
@@ -330,6 +345,15 @@ public sealed class AccountService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (candidateId.HasValue)
+                await LockCandidateRowAsync(candidateId.Value, cancellationToken);
+            if (await IsAccountUnavailableAsync(userId, cancellationToken))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<ProfileResponse>.Fail(
+                    ServiceErrorType.Conflict, "The account could not be upgraded to an employer.");
+            }
+
             // A Rejected/inactive row is reused in place: the unique UserId
             // index prevents a second row, and its history/jobs stay intact.
             var employerResult = await AddEmployerProfileAsync(
@@ -369,6 +393,26 @@ public sealed class AccountService(
         }
 
         return await GetProfileAsync(userId, cancellationToken);
+    }
+
+    // Same candidate touch-lock erasure takes first (candidate before every other
+    // row): erasure either commits before this acquires - the recheck then sees the
+    // placeholder - or waits behind this transaction, so no PII lands after erasure.
+    private Task LockCandidateRowAsync(int candidateId, CancellationToken cancellationToken) =>
+        dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+    private async Task<bool> IsAccountUnavailableAsync(string userId, CancellationToken cancellationToken)
+    {
+        var current = await dbContext.Users
+            .AsNoTracking()
+            .Where(row => row.Id == userId)
+            .Select(row => new { row.Email, row.IsActive })
+            .FirstOrDefaultAsync(cancellationToken);
+        return current is null
+            || !current.IsActive
+            || AdminPrivacyService.IsAnonymizedEmail(current.Email);
     }
 
     private static IReadOnlyList<string> ValidateUpgradeRequest(UpgradeToEmployerRequest? request)
