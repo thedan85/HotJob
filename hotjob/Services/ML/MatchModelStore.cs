@@ -23,6 +23,9 @@ public sealed class MatchTrainingRow
 
     /// <summary>1 when the resume has every required skill, else 0.</summary>
     public float HasAllRequired { get; set; }
+
+    /// <summary>Candidate id the row came from. Grouping key for the train/test split only; never a feature.</summary>
+    public int GroupId { get; set; }
 }
 
 /// <summary>Prediction produced by the FastTree binary classifier.</summary>
@@ -68,6 +71,7 @@ public sealed class MatchModelStore : IMatchModelStore
     private readonly ILogger<MatchModelStore> logger;
     private readonly object sync = new();
     private ITransformer? model;
+    private PredictionEngine<MatchTrainingRow, MatchPrediction>? predictionEngine;
     private string? modelVersion;
     private bool loadAttempted;
 
@@ -122,8 +126,10 @@ public sealed class MatchModelStore : IMatchModelStore
 
             try
             {
-                using var engine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
-                var prediction = engine.Predict(new MatchTrainingRow
+                // ponytail: one engine per loaded model under the lock; creating one per call
+                // serialised every score behind engine setup. Recreated only on load/save/invalidate.
+                predictionEngine ??= mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
+                var prediction = predictionEngine.Predict(new MatchTrainingRow
                 {
                     MatchedWeightRatio = (float)features.MatchedWeightRatio,
                     MatchedCountRatio = (float)features.MatchedCountRatio,
@@ -138,8 +144,13 @@ public sealed class MatchModelStore : IMatchModelStore
                 // ponytail: a model that loaded but cannot predict is treated like a corrupt
                 // file — log once and let every caller use the weighted rule.
                 logger.LogWarning(exception, "Match model at {ModelPath} could not score; using weighted rule.", ModelFilePath);
+                predictionEngine?.Dispose();
+                predictionEngine = null;
                 model = null;
                 modelVersion = null;
+                // Leave the latch unset so the next call reloads from disk instead of
+                // staying disabled for the life of the process after one transient failure.
+                loadAttempted = false;
                 return false;
             }
         }
@@ -164,6 +175,8 @@ public sealed class MatchModelStore : IMatchModelStore
                 }
 
                 File.Move(temporaryPath, ModelFilePath, overwrite: true);
+                predictionEngine?.Dispose();
+                predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(trainedModel);
                 model = trainedModel;
                 modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
                 loadAttempted = true;
@@ -182,6 +195,8 @@ public sealed class MatchModelStore : IMatchModelStore
     {
         lock (sync)
         {
+            predictionEngine?.Dispose();
+            predictionEngine = null;
             model = null;
             modelVersion = null;
             loadAttempted = false;
@@ -195,9 +210,9 @@ public sealed class MatchModelStore : IMatchModelStore
             return;
         }
 
-        loadAttempted = true;
         if (!File.Exists(ModelFilePath))
         {
+            // Stay unlatched: a model file added later must be picked up on the next call.
             return;
         }
 
@@ -205,6 +220,9 @@ public sealed class MatchModelStore : IMatchModelStore
         {
             model = mlContext.Model.Load(ModelFilePath, out _);
             modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
+            predictionEngine?.Dispose();
+            predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
+            loadAttempted = true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {

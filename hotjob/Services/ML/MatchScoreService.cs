@@ -1,7 +1,13 @@
+using System.Globalization;
+using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.ML;
+using hotjob.Models;
+using hotjob.Models.Admin;
 using hotjob.Models.Application;
+using hotjob.Models.Job;
 using hotjob.Models.ML;
+using hotjob.Services.Admin;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
@@ -24,8 +30,12 @@ public sealed class MatchScoreService(
     ICandidatePremiumService premiumService,
     IOptions<MatchScoreOptions> options,
     TimeProvider timeProvider,
-    ILogger<MatchScoreService> logger) : IMatchScoreService
+    ILogger<MatchScoreService> logger,
+    IAdminAuditService? adminAuditService = null) : IMatchScoreService
 {
+    // Serialises retrains across circuits: MatchScoreService is scoped, so an
+    // instance lock would not stop two admins training at the same time.
+    private static readonly SemaphoreSlim TrainLock = new(1, 1);
     /// <summary>Legacy marker for pre-versioning weighted-rule rows; never written now.</summary>
     public const string WeightedRuleAlgorithm = "weighted-rule";
 
@@ -48,8 +58,12 @@ public sealed class MatchScoreService(
         || (algorithm?.StartsWith(ModelAlgorithm + ":", StringComparison.Ordinal) ?? false);
 
     private const int MinimumPerClass = 5;
+    private const int MinimumTestRows = 10;
     private const int SplitSeed = 20261027;
     private const double TestFraction = 0.2;
+    // Marker domains: synthetic demo users and erased accounts never train the model.
+    private const string SyntheticEmailDomain = "@example.invalid";
+    private const string DeletedEmailDomain = "@deleted.invalid";
 
     public async Task<ServiceResult<MatchScoreDto>> GetAsync(
         string? userId,
@@ -63,7 +77,7 @@ public sealed class MatchScoreService(
             return ServiceResult<MatchScoreDto>.Fail(candidate.ErrorType!.Value, candidate.Errors);
         }
 
-        var scored = await ScoreAsync(candidate.Data, jobId, resumeId, cancellationToken);
+        var scored = await ScoreAsync(candidate.Data, jobId, resumeId, includeModelPrediction: false, requirePublished: true, cancellationToken);
         return scored.Success
             ? ServiceResult<MatchScoreDto>.Ok(scored.Data!.Score)
             : ServiceResult<MatchScoreDto>.Fail(scored.ErrorType!.Value, scored.Errors);
@@ -78,7 +92,7 @@ public sealed class MatchScoreService(
         // ScoreAsync already reuses a fresh coverage row and upserts a missing
         // or legacy-marked one; when the job has no required skills it returns
         // Available=false and persists nothing.
-        var scored = await ScoreAsync(candidateId, jobId, resumeId, cancellationToken);
+        var scored = await ScoreAsync(candidateId, jobId, resumeId, includeModelPrediction: false, requirePublished: false, cancellationToken);
         return scored.Success
             ? ServiceResult<MatchScoreDto>.Ok(scored.Data!.Score)
             : ServiceResult<MatchScoreDto>.Fail(scored.ErrorType!.Value, scored.Errors);
@@ -107,9 +121,19 @@ public sealed class MatchScoreService(
             return ServiceResult<IReadOnlyDictionary<int, double>>.Ok(new Dictionary<int, double>());
         }
 
+        // Candidate-facing badges only ever surface open jobs; a job that closed
+        // after its score was cached must not keep showing one.
+        var nowForEligibility = timeProvider.GetUtcNow().UtcDateTime;
+        var eligibleJobIds = (await dbContext.JobPostings
+            .AsNoTracking()
+            .Where(job => ids.Contains(job.Id) && job.Status == JobStatus.Published
+                && (job.ExpiryDate == null || job.ExpiryDate > nowForEligibility))
+            .Select(job => job.Id)
+            .ToListAsync(cancellationToken)).ToHashSet();
+
         var rows = await dbContext.MatchScores
             .AsNoTracking()
-            .Where(score => score.ResumeId == resumeId.Value && ids.Contains(score.JobPostingId))
+            .Where(score => score.ResumeId == resumeId.Value && eligibleJobIds.Contains(score.JobPostingId))
             .Select(score => new { score.JobPostingId, score.MatchPercentage, score.AlgorithmUsed, score.CalculatedAt })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -127,9 +151,9 @@ public sealed class MatchScoreService(
 
         // Badges must not lag behind the job detail page: recompute the rows that are
         // missing or carry a stale algorithm marker while the list is loading.
-        foreach (var jobId in ids.Where(id => !scores.ContainsKey(id)))
+        foreach (var jobId in ids.Where(id => eligibleJobIds.Contains(id) && !scores.ContainsKey(id)))
         {
-            var scored = await ScoreAsync(candidate.Data, jobId, resumeId.Value, cancellationToken);
+            var scored = await ScoreAsync(candidate.Data, jobId, resumeId.Value, includeModelPrediction: false, requirePublished: true, cancellationToken);
             if (scored.Success && scored.Data is { Score.Available: true } match)
             {
                 scores[jobId] = match.Score.MatchPercentage;
@@ -160,7 +184,7 @@ public sealed class MatchScoreService(
                 "Advanced match analysis is a Premium feature.");
         }
 
-        var scored = await ScoreAsync(candidate.Data, jobId, resumeId, cancellationToken);
+        var scored = await ScoreAsync(candidate.Data, jobId, resumeId, includeModelPrediction: true, requirePublished: true, cancellationToken);
         if (!scored.Success)
         {
             return ServiceResult<AdvancedMatchScoreDto>.Fail(scored.ErrorType!.Value, scored.Errors);
@@ -216,123 +240,195 @@ public sealed class MatchScoreService(
         string? trainedByUserId,
         CancellationToken cancellationToken = default)
     {
-        if (!string.IsNullOrWhiteSpace(trainedByUserId)
-            && !await dbContext.Users.AnyAsync(user => user.Id == trainedByUserId, cancellationToken))
+        // Retraining replaces the serving model, so the service contract itself
+        // requires a real administrator; the UI gate alone is not the boundary.
+        if (string.IsNullOrWhiteSpace(trainedByUserId))
         {
             return ServiceResult<MatchTrainingResultDto>.Fail(
-                ServiceErrorType.Validation, "Unknown user.");
+                ServiceErrorType.Unauthorized, "An administrator id is required to train the match model.");
         }
 
-        var rows = await LoadTrainingRowsAsync(cancellationToken);
-        var positives = rows.Count(row => row.Label);
-        var negatives = rows.Count - positives;
-        var minimum = options.Value.MinTrainingRecords;
-
-        if (rows.Count < minimum || positives < MinimumPerClass || negatives < MinimumPerClass)
+        var isAdmin = await dbContext.Users.AnyAsync(
+            user => user.Id == trainedByUserId
+                && dbContext.UserRoles.Any(userRole => userRole.UserId == user.Id
+                    && dbContext.Roles.Any(role => role.Id == userRole.RoleId && role.Name == AppRoles.Admin)),
+            cancellationToken);
+        if (!isAdmin)
         {
-            // ponytail: an insufficient-data attempt is a result, not a training run — no
-            // model or accuracy exists, so a ModelTrainingLog row would only mislead a later
-            // admin screen. The weighted rule keeps serving scores.
-            return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
-                Trained: false,
-                Promoted: false,
-                RecordCount: rows.Count,
-                Accuracy: null,
-                ModelPath: null,
-                Message: $"Insufficient data: {rows.Count} usable finished application(s) " +
-                    $"({positives} offered, {negatives} rejected/withdrawn); " +
-                    $"need at least {minimum} with {MinimumPerClass} per outcome. Weighted rule remains active."));
+            return ServiceResult<MatchTrainingResultDto>.Fail(
+                ServiceErrorType.Unauthorized, "Only administrators can train the match model.");
         }
 
-        var (trainRows, testRows) = SplitStratified(rows);
-        var mlContext = new MLContext(seed: SplitSeed);
-        var trainData = mlContext.Data.LoadFromEnumerable(trainRows);
-        var pipeline = mlContext.Transforms.Concatenate(
-                "Features",
-                nameof(MatchTrainingRow.MatchedWeightRatio),
-                nameof(MatchTrainingRow.MatchedCountRatio),
-                nameof(MatchTrainingRow.ExperienceGap),
-                nameof(MatchTrainingRow.HasAllRequired))
-            .Append(mlContext.BinaryClassification.Trainers.FastTree(new FastTreeBinaryTrainer.Options
-            {
-                LabelColumnName = "Label",
-                FeatureColumnName = "Features",
-                NumberOfLeaves = 20,
-                NumberOfTrees = 100,
-                MinimumExampleCountPerLeaf = 5,
-                Seed = SplitSeed
-            }));
-
-        var model = pipeline.Fit(trainData);
-        var predictions = model.Transform(mlContext.Data.LoadFromEnumerable(testRows));
-        var metrics = mlContext.BinaryClassification.Evaluate(predictions, labelColumnName: "Label");
-        var accuracy = Math.Clamp(metrics.Accuracy, 0, 1);
-
-        var active = await dbContext.ModelTrainingLogs
-            .AsNoTracking()
-            .Where(log => log.IsActive)
-            .OrderByDescending(log => log.TrainedAt)
-            .ThenByDescending(log => log.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-
-        // A log whose file has disappeared cannot score, so its accuracy must not block a
-        // recovered model.
-        var activeAccuracy = active is not null && File.Exists(modelStore.ModelFilePath)
-            ? active.AccuracyScore
-            : (double?)null;
-        var promote = activeAccuracy is null || accuracy >= activeAccuracy.Value;
-
-        var now = timeProvider.GetUtcNow().UtcDateTime;
-        if (promote)
+        // One retrain at a time across circuits, so promotion reads a fresh active
+        // log and writes cannot leave two active logs or a file/log mismatch.
+        await TrainLock.WaitAsync(cancellationToken);
+        try
         {
-            modelStore.Save(model, trainData.Schema);
-            await dbContext.ModelTrainingLogs
-                .Where(log => log.IsActive)
-                .ExecuteUpdateAsync(
-                    setters => setters.SetProperty(log => log.IsActive, false),
-                    cancellationToken);
+            var rows = await LoadTrainingRowsAsync(cancellationToken);
+            var positives = rows.Count(row => row.Label);
+            var negatives = rows.Count - positives;
+            var minimum = options.Value.MinTrainingRecords;
 
-            // ExecuteUpdate bypasses the change tracker; detach earlier log instances so a
-            // repeated run in the same circuit cannot write stale IsActive values.
-            foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+            if (rows.Count < minimum || positives < MinimumPerClass || negatives < MinimumPerClass)
             {
-                tracked.State = EntityState.Detached;
+                // ponytail: an insufficient-data attempt is a result, not a training run — no
+                // model or accuracy exists, so a ModelTrainingLog row would only mislead a later
+                // admin screen. The weighted rule keeps serving scores.
+                return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
+                    Trained: false,
+                    Promoted: false,
+                    RecordCount: rows.Count,
+                    Accuracy: null,
+                    ModelPath: null,
+                    Message: $"Insufficient data: {rows.Count} usable finished application(s) " +
+                        $"({positives} offered, {negatives} rejected/withdrawn); " +
+                        $"need at least {minimum} with {MinimumPerClass} per outcome. Weighted rule remains active."));
             }
+
+            var (trainRows, testRows) = SplitStratified(rows);
+            if (trainRows.Count == 0 || testRows.Count == 0)
+            {
+                // ponytail: one candidate group cannot be both trained on and held out.
+                return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
+                    Trained: false,
+                    Promoted: false,
+                    RecordCount: rows.Count,
+                    Accuracy: null,
+                    ModelPath: null,
+                    Message: $"Insufficient hold-out data: {rows.Count} usable finished application(s) " +
+                        "come from too few candidates to split by candidate. Weighted rule remains active."));
+            }
+            var mlContext = new MLContext(seed: SplitSeed);
+            var trainData = mlContext.Data.LoadFromEnumerable(trainRows);
+            var pipeline = mlContext.Transforms.Concatenate(
+                    "Features",
+                    nameof(MatchTrainingRow.MatchedWeightRatio),
+                    nameof(MatchTrainingRow.MatchedCountRatio),
+                    nameof(MatchTrainingRow.ExperienceGap),
+                    nameof(MatchTrainingRow.HasAllRequired))
+                .Append(mlContext.BinaryClassification.Trainers.FastTree(new FastTreeBinaryTrainer.Options
+                {
+                    LabelColumnName = "Label",
+                    FeatureColumnName = "Features",
+                    NumberOfLeaves = 20,
+                    NumberOfTrees = 100,
+                    MinimumExampleCountPerLeaf = 5,
+                    Seed = SplitSeed
+                }));
+
+            var model = pipeline.Fit(trainData);
+            var predictions = model.Transform(mlContext.Data.LoadFromEnumerable(testRows));
+            var metrics = mlContext.BinaryClassification.Evaluate(predictions, labelColumnName: "Label");
+            var accuracy = Math.Clamp(metrics.Accuracy, 0, 1);
+
+            var active = await dbContext.ModelTrainingLogs
+                .AsNoTracking()
+                .Where(log => log.IsActive)
+                .OrderByDescending(log => log.TrainedAt)
+                .ThenByDescending(log => log.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            // A log whose file has disappeared cannot score, so its accuracy must not block a
+            // recovered model.
+            var activeAccuracy = active is not null && File.Exists(modelStore.ModelFilePath)
+                ? active.AccuracyScore
+                : (double?)null;
+            // Ties keep the incumbent, and a tiny hold-out cannot replace the serving
+            // model: at the data minimum the test side must still have real rows per class.
+            var testEnough = testRows.Count >= MinimumTestRows
+                && testRows.Count(row => row.Label) >= 2
+                && testRows.Count(row => !row.Label) >= 2;
+            var promote = testEnough && (activeAccuracy is null || accuracy > activeAccuracy.Value);
+
+            var now = timeProvider.GetUtcNow().UtcDateTime;
+            var trainingLog = new ModelTrainingLog
+            {
+                RecordCount = rows.Count,
+                AccuracyScore = accuracy,
+                ModelFilePath = promote ? modelStore.ModelFilePath : null,
+                TrainedByUserId = trainedByUserId,
+                TrainedAt = now,
+                IsActive = promote,
+                IsSynthetic = false
+            };
+
+            if (promote)
+            {
+                // File first (inside the lock), then deactivate+insert atomically so the
+                // active log always describes the serving file.
+                modelStore.Save(model, trainData.Schema);
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+                await dbContext.ModelTrainingLogs
+                    .Where(log => log.IsActive)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(log => log.IsActive, false),
+                        cancellationToken);
+
+                // ExecuteUpdate bypasses the change tracker; detach earlier log instances so a
+                // repeated run in the same circuit cannot write stale IsActive values.
+                foreach (var tracked in dbContext.ChangeTracker.Entries<ModelTrainingLog>().ToList())
+                {
+                    tracked.State = EntityState.Detached;
+                }
+
+                dbContext.ModelTrainingLogs.Add(trainingLog);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                dbContext.ModelTrainingLogs.Add(trainingLog);
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            if (adminAuditService is not null)
+            {
+                try
+                {
+                    await adminAuditService.LogAsync(
+                        AuditActions.ModelTrain,
+                        AuditTargetTypes.MatchModel,
+                        trainingLog.Id.ToString(CultureInfo.InvariantCulture),
+                        $"Trained on {rows.Count} applications; accuracy {accuracy:P1}; promoted {promote}.");
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not write the admin audit entry for match model training.");
+                }
+            }
+
+            var message = promote
+                ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy. Model promoted."
+                : !testEnough
+                    ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy, " +
+                        $"but the hold-out set has only {testRows.Count} row(s); need at least {MinimumTestRows}. No model was promoted."
+                    : $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy, " +
+                        $"not above the active model's {activeAccuracy!.Value:P1}. The previous model was kept.";
+
+            logger.LogInformation(
+                "Match model training finished: rows {Rows}, accuracy {Accuracy}, promoted {Promoted}.",
+                rows.Count, accuracy, promote);
+
+            return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
+                Trained: true,
+                Promoted: promote,
+                RecordCount: rows.Count,
+                Accuracy: accuracy,
+                ModelPath: promote ? modelStore.ModelFilePath : null,
+                Message: message));
         }
-
-        dbContext.ModelTrainingLogs.Add(new ModelTrainingLog
+        finally
         {
-            RecordCount = rows.Count,
-            AccuracyScore = accuracy,
-            ModelFilePath = promote ? modelStore.ModelFilePath : null,
-            TrainedByUserId = string.IsNullOrWhiteSpace(trainedByUserId) ? null : trainedByUserId,
-            TrainedAt = now,
-            IsActive = promote
-        });
-        await dbContext.SaveChangesAsync(cancellationToken);
-
-        var message = promote
-            ? $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy. Model promoted."
-            : $"Trained on {rows.Count} applications with {accuracy:P1} hold-out accuracy, " +
-                $"below the active model's {activeAccuracy!.Value:P1}. The previous model was kept.";
-
-        logger.LogInformation(
-            "Match model training finished: rows {Rows}, accuracy {Accuracy}, promoted {Promoted}.",
-            rows.Count, accuracy, promote);
-
-        return ServiceResult<MatchTrainingResultDto>.Ok(new MatchTrainingResultDto(
-            Trained: true,
-            Promoted: promote,
-            RecordCount: rows.Count,
-            Accuracy: accuracy,
-            ModelPath: promote ? modelStore.ModelFilePath : null,
-            Message: message));
+            TrainLock.Release();
+        }
     }
 
     private async Task<ServiceResult<ScoredMatch>> ScoreAsync(
         int candidateId,
         int jobId,
         int? resumeId,
+        bool includeModelPrediction,
+        bool requirePublished,
         CancellationToken cancellationToken)
     {
         var resolvedResumeId = await ResolveResumeIdAsync(candidateId, resumeId, cancellationToken);
@@ -344,11 +440,34 @@ public sealed class MatchScoreService(
         var job = await dbContext.JobPostings
             .AsNoTracking()
             .Where(row => row.Id == jobId)
-            .Select(row => new { row.Id, row.ExperienceRequired })
+            .Select(row => new { row.Id, row.ExperienceRequired, row.Status, row.ExpiryDate })
             .FirstOrDefaultAsync(cancellationToken);
         if (job is null)
         {
             return ServiceResult<ScoredMatch>.Fail(ServiceErrorType.NotFound, "Job not found.");
+        }
+
+        // Candidate-facing paths never score (or persist a row for) a job that is
+        // not open. The employer coverage path stays ungated for historical rows.
+        if (requirePublished
+            && (job.Status != JobStatus.Published
+                || (job.ExpiryDate is { } expiry && expiry <= timeProvider.GetUtcNow().UtcDateTime)))
+        {
+            return ServiceResult<ScoredMatch>.Ok(new ScoredMatch(
+                new MatchScoreDto(
+                    Available: false,
+                    JobPostingId: jobId,
+                    ResumeId: resolvedResumeId.Value,
+                    MatchPercentage: 0,
+                    AlgorithmUsed: null,
+                    CalculatedAt: null,
+                    Message: "This job is not open for applications."),
+                Features: null,
+                JobSkills: [],
+                ResumeYears: new Dictionary<int, int>(),
+                ExperienceRequired: job.ExperienceRequired,
+                ModelPredictionScore: null,
+                ModelVersion: null));
         }
 
         var jobSkills = await dbContext.JobSkills
@@ -398,21 +517,25 @@ public sealed class MatchScoreService(
         var percentage = Math.Clamp(features.MatchedWeightRatio * 100, 0, 100);
         var algorithm = CoverageAlgorithm;
 
-        // The model's raw output is an optional extra, computed on every call (even
-        // when the coverage row is cached) but never written to MatchPercentage.
+        // The model's raw output is an optional extra for the premium breakdown
+        // only; paths that discard the signal must not pay for a prediction.
         double? modelPredictionScore = null;
         string? modelVersion = null;
-        if (modelStore.ModelVersion is { } version && modelStore.TryPredict(features, out var prediction))
+        if (includeModelPrediction && modelStore.ModelVersion is { } version && modelStore.TryPredict(features, out var prediction))
         {
             modelPredictionScore = Math.Clamp(prediction * 100, 0, 100);
             modelVersion = version;
         }
 
+        var now = timeProvider.GetUtcNow().UtcDateTime;
         var fresh = existing is not null && IsCurrentCoverageAlgorithm(existing.AlgorithmUsed);
-        if (fresh)
+        // A cache row whose percentage no longer matches the inputs (for example
+        // invalidation was skipped after a crash) must be refreshed here, so the
+        // percentage never disagrees with the breakdown built from fresh data.
+        if (fresh && Math.Abs(existing!.MatchPercentage - percentage) <= 1e-9)
         {
             return ServiceResult<ScoredMatch>.Ok(new ScoredMatch(
-                ToDto(existing!, jobId, resolvedResumeId.Value),
+                ToDto(existing, jobId, resolvedResumeId.Value),
                 features,
                 jobSkills,
                 resumeYears,
@@ -420,8 +543,6 @@ public sealed class MatchScoreService(
                 modelPredictionScore,
                 modelVersion));
         }
-
-        var now = timeProvider.GetUtcNow().UtcDateTime;
         if (existing is null)
         {
             // ponytail: invalidation deletes with ExecuteDelete, which leaves an earlier
@@ -445,7 +566,30 @@ public sealed class MatchScoreService(
         existing.MatchPercentage = percentage;
         existing.AlgorithmUsed = algorithm;
         existing.CalculatedAt = now;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // Lost the (job, resume) insert race against a parallel scorer: the
+            // composite PK rejected our row. Adopt the winner's row and refresh
+            // it with the values we just computed instead of surfacing the error.
+            dbContext.Entry(existing).State = EntityState.Detached;
+            var winner = await dbContext.MatchScores.FirstOrDefaultAsync(
+                row => row.JobPostingId == jobId && row.ResumeId == resolvedResumeId.Value,
+                cancellationToken);
+            if (winner is null)
+            {
+                throw;
+            }
+
+            winner.MatchPercentage = percentage;
+            winner.AlgorithmUsed = algorithm;
+            winner.CalculatedAt = now;
+            await dbContext.SaveChangesAsync(cancellationToken);
+            existing = winner;
+        }
 
         return ServiceResult<ScoredMatch>.Ok(new ScoredMatch(
             ToDto(existing, jobId, resolvedResumeId.Value),
@@ -504,17 +648,31 @@ public sealed class MatchScoreService(
 
     private async Task<List<MatchTrainingRow>> LoadTrainingRowsAsync(CancellationToken cancellationToken)
     {
-        var applications = await dbContext.Applications
-            .AsNoTracking()
-            .Where(application => application.CurrentStatus == ApplicationStatus.Offered
-                || application.CurrentStatus == ApplicationStatus.Rejected
-                || application.CurrentStatus == ApplicationStatus.Withdrawn)
-            .OrderBy(application => application.Id)
-            .Select(application => new TrainingApplication(
+        // Synthetic demo rows, deactivated users and erased accounts (@deleted.invalid)
+        // never reach training: their outcomes are not real hiring signal.
+        var applications = await (
+            from application in dbContext.Applications.AsNoTracking()
+            join candidate in dbContext.Candidates.AsNoTracking()
+                on application.CandidateId equals candidate.Id
+            join user in dbContext.Users.AsNoTracking()
+                on candidate.UserId equals user.Id
+            where (application.CurrentStatus == ApplicationStatus.Offered
+                    || application.CurrentStatus == ApplicationStatus.Rejected
+                    || application.CurrentStatus == ApplicationStatus.Withdrawn)
+                && application.IsSynthetic == false
+                && user.IsActive
+                && (user.Email == null
+                    || (!user.Email.EndsWith(SyntheticEmailDomain)
+                        && !user.Email.EndsWith(DeletedEmailDomain)))
+            orderby application.Id
+            select new TrainingApplication(
                 application.Id,
                 application.JobPostingId,
                 application.ResumeId,
-                application.CurrentStatus))
+                application.CurrentStatus,
+                application.CandidateId,
+                application.SnapshotJson,
+                application.JobSnapshotJson))
             .ToListAsync(cancellationToken);
 
         if (applications.Count == 0)
@@ -558,65 +716,46 @@ public sealed class MatchScoreService(
             return new List<MatchTrainingRow>();
         }
 
-        var jobIds = eligible.Select(application => application.JobPostingId).Distinct().ToList();
-        var resumeIds = eligible.Select(application => application.ResumeId).Distinct().ToList();
-
-        var jobExperiences = await dbContext.JobPostings
-            .AsNoTracking()
-            .Where(job => jobIds.Contains(job.Id))
-            .Select(job => new { job.Id, job.ExperienceRequired })
-            .ToListAsync(cancellationToken);
-        var jobSkillRows = await dbContext.JobSkills
-            .AsNoTracking()
-            .Where(skill => jobIds.Contains(skill.JobPostingId))
-            .Select(skill => new
-            {
-                skill.JobPostingId,
-                skill.SkillId,
-                skill.ImportanceWeight,
-                skill.MinYears
-            })
-            .ToListAsync(cancellationToken);
-        var resumeSkillRows = await dbContext.ResumeSkills
-            .AsNoTracking()
-            .Where(skill => resumeIds.Contains(skill.ResumeId))
-            .Select(skill => new
-            {
-                skill.ResumeId,
-                skill.SkillId,
-                skill.YearsOfExperience
-            })
-            .ToListAsync(cancellationToken);
-
-        var experienceByJob = jobExperiences.ToDictionary(job => job.Id, job => job.ExperienceRequired);
-        var jobSkillsByJob = jobSkillRows
-            .GroupBy(skill => skill.JobPostingId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.ToDictionary(
-                    skill => skill.SkillId,
-                    skill => (skill.ImportanceWeight, skill.MinYears)));
-        var resumeYearsByResume = resumeSkillRows
-            .GroupBy(skill => skill.ResumeId)
-            .ToDictionary(
-                group => group.Key,
-                group => group.ToDictionary(skill => skill.SkillId, skill => skill.YearsOfExperience));
-
         var rows = new List<MatchTrainingRow>(eligible.Count);
         foreach (var application in eligible)
         {
-            if (!experienceByJob.TryGetValue(application.JobPostingId, out var experienceRequired)
-                || !jobSkillsByJob.TryGetValue(application.JobPostingId, out var jobSkillRequirements)
-                || !resumeYearsByResume.TryGetValue(application.ResumeId, out var resumeYears))
+            // Features come only from the apply-time snapshots. Rows frozen before
+            // snapshots existed (or scrubbed by erasure) are left out rather than
+            // rebuilt from skills edited after the outcome was decided.
+            if (string.IsNullOrWhiteSpace(application.SnapshotJson)
+                || string.IsNullOrWhiteSpace(application.JobSnapshotJson))
             {
                 continue;
             }
 
+            ResumeSnapshot? resumeSnapshot;
+            JobSnapshot? jobSnapshot;
+            try
+            {
+                resumeSnapshot = JsonSerializer.Deserialize<ResumeSnapshot>(application.SnapshotJson);
+                jobSnapshot = JsonSerializer.Deserialize<JobSnapshot>(application.JobSnapshotJson);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+
+            if (resumeSnapshot is null || jobSnapshot is null)
+            {
+                continue;
+            }
+
+            var resumeYears = resumeSnapshot.Skills
+                .GroupBy(skill => skill.SkillId)
+                .ToDictionary(group => group.Key, group => group.First().YearsOfExperience);
+            var jobSkills = jobSnapshot.Skills
+                .GroupBy(skill => skill.SkillId)
+                .ToDictionary(group => group.Key, group => group.First());
             var features = MatchFeatureExtractor.Extract(
-                jobSkillRequirements.ToDictionary(pair => pair.Key, pair => pair.Value.ImportanceWeight),
+                jobSkills.ToDictionary(pair => pair.Key, pair => pair.Value.ImportanceWeight),
                 resumeYears,
-                experienceRequired,
-                jobSkillRequirements.ToDictionary(pair => pair.Key, pair => pair.Value.MinYears));
+                jobSnapshot.ExperienceRequired,
+                jobSkills.ToDictionary(pair => pair.Key, pair => pair.Value.MinYears));
             if (features is null)
             {
                 continue;
@@ -628,40 +767,111 @@ public sealed class MatchScoreService(
                 MatchedWeightRatio = (float)features.MatchedWeightRatio,
                 MatchedCountRatio = (float)features.MatchedCountRatio,
                 ExperienceGap = (float)features.ExperienceGap,
-                HasAllRequired = features.HasAllRequired ? 1f : 0f
+                HasAllRequired = features.HasAllRequired ? 1f : 0f,
+                GroupId = application.CandidateId
             });
         }
 
         return rows;
     }
 
-    private static (List<MatchTrainingRow> Train, List<MatchTrainingRow> Test) SplitStratified(
+    internal static (List<MatchTrainingRow> Train, List<MatchTrainingRow> Test) SplitStratified(
         IReadOnlyList<MatchTrainingRow> rows)
     {
         var random = new Random(SplitSeed);
-        var train = new List<MatchTrainingRow>(rows.Count);
-        var test = new List<MatchTrainingRow>(rows.Count);
 
-        // ponytail: stratify so a small minority class (needed to train at all) also
-        // appears in the hold-out; a plain shuffle could put every offer in one side.
-        foreach (var group in rows.GroupBy(row => row.Label).OrderBy(group => group.Key))
+        // Group-aware split: every application of one candidate lands on one side
+        // only, so the hold-out never contains people the model trained on.
+        // ponytail: rows without a group id are treated as one-row groups.
+        var groups = rows
+            .Select((row, index) => (Row: row, Index: index))
+            .GroupBy(item => item.Row.GroupId > 0 ? item.Row.GroupId : -item.Index - 1)
+            .Select(group => group.Select(item => item.Row).ToList())
+            .ToList();
+        for (var index = groups.Count - 1; index > 0; index--)
         {
-            var shuffled = group.ToList();
-            for (var index = shuffled.Count - 1; index > 0; index--)
-            {
-                var swap = random.Next(index + 1);
-                (shuffled[index], shuffled[swap]) = (shuffled[swap], shuffled[index]);
-            }
-
-            var testCount = Math.Clamp(
-                (int)Math.Round(shuffled.Count * TestFraction, MidpointRounding.AwayFromZero),
-                1,
-                shuffled.Count - 1);
-            test.AddRange(shuffled.Take(testCount));
-            train.AddRange(shuffled.Skip(testCount));
+            var swap = random.Next(index + 1);
+            (groups[index], groups[swap]) = (groups[swap], groups[index]);
         }
 
-        return (train, test);
+        var needPos = (int)Math.Round(rows.Count(row => row.Label) * TestFraction, MidpointRounding.AwayFromZero);
+        var needNeg = (int)Math.Round(rows.Count(row => !row.Label) * TestFraction, MidpointRounding.AwayFromZero);
+        var targetTest = Math.Max(1, (int)Math.Round(rows.Count * TestFraction, MidpointRounding.AwayFromZero));
+
+        var testGroups = new List<List<MatchTrainingRow>>();
+        var trainGroups = new List<List<MatchTrainingRow>>(groups);
+        var testPos = 0;
+        var testNeg = 0;
+        foreach (var group in groups.ToList())
+        {
+            var pos = group.Count(row => row.Label);
+            var neg = group.Count - pos;
+            var before = Math.Abs(testPos - needPos) + Math.Abs(testNeg - needNeg);
+            var after = Math.Abs(testPos + pos - needPos) + Math.Abs(testNeg + neg - needNeg);
+            if (after < before)
+            {
+                trainGroups.Remove(group);
+                testGroups.Add(group);
+                testPos += pos;
+                testNeg += neg;
+            }
+        }
+
+        while (testGroups.SelectMany(group => group).Count() < targetTest && trainGroups.Count > 1)
+        {
+            var group = trainGroups[0];
+            trainGroups.RemoveAt(0);
+            testGroups.Add(group);
+        }
+
+        // Keep both classes present on both sides when the data allows it.
+        static bool MoveSmallestGroupWithLabel(
+            List<List<MatchTrainingRow>> from,
+            List<List<MatchTrainingRow>> to,
+            bool label)
+        {
+            var candidate = from
+                .Where(group => group.Any(row => row.Label == label))
+                .OrderBy(group => group.Count)
+                .FirstOrDefault();
+            if (candidate is null
+                || !from.Where(group => !ReferenceEquals(group, candidate))
+                    .Any(group => group.Any(row => row.Label == label)))
+            {
+                return false;
+            }
+
+            from.Remove(candidate);
+            to.Add(candidate);
+            return true;
+        }
+
+        if (rows.Any(row => row.Label) && rows.Any(row => !row.Label))
+        {
+            if (!testGroups.SelectMany(group => group).Any(row => row.Label))
+            {
+                MoveSmallestGroupWithLabel(trainGroups, testGroups, true);
+            }
+
+            if (!testGroups.SelectMany(group => group).Any(row => !row.Label))
+            {
+                MoveSmallestGroupWithLabel(trainGroups, testGroups, false);
+            }
+
+            if (!trainGroups.SelectMany(group => group).Any(row => row.Label))
+            {
+                MoveSmallestGroupWithLabel(testGroups, trainGroups, true);
+            }
+
+            if (!trainGroups.SelectMany(group => group).Any(row => !row.Label))
+            {
+                MoveSmallestGroupWithLabel(testGroups, trainGroups, false);
+            }
+        }
+
+        return (
+            trainGroups.SelectMany(group => group).ToList(),
+            testGroups.SelectMany(group => group).ToList());
     }
 
     private static MatchScoreDto ToDto(MatchScore score, int jobId, int resumeId) =>
@@ -725,7 +935,10 @@ public sealed class MatchScoreService(
         int Id,
         int JobPostingId,
         int ResumeId,
-        ApplicationStatus Status);
+        ApplicationStatus Status,
+        int CandidateId,
+        string? SnapshotJson,
+        string? JobSnapshotJson);
 
     private sealed record ScoredMatch(
         MatchScoreDto Score,

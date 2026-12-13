@@ -24,6 +24,9 @@ public class ModelTrainingLog
     /// <summary>Whether this run's model is the one currently used for scoring.</summary>
     public bool IsActive { get; set; }
 
+    /// <summary>True when the run trained on synthetic demo data. Synthetic rows are excluded from training, so real runs are false.</summary>
+    public bool IsSynthetic { get; set; }
+
     /// <summary>User who triggered the training run. Null for scheduled runs.</summary>
     public Users.ApplicationUser? TrainedBy { get; set; }
 }

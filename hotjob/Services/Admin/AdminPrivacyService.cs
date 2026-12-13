@@ -7,6 +7,7 @@ using hotjob.Models.Users;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
+using hotjob.Services.ML;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -33,7 +34,8 @@ public sealed class AdminPrivacyService(
     IAdminAuditService auditService,
     ICvFileStorage cvFileStorage,
     ILogger<AdminPrivacyService> logger,
-    TimeProvider? timeProvider = null) : IAdminPrivacyService
+    TimeProvider? timeProvider = null,
+    IMatchScoreService? matchScoreService = null) : IAdminPrivacyService
 {
     public const string AnonymizedName = "Deleted user";
     public const string RemovedResumeTitle = "Removed resume";
@@ -287,6 +289,27 @@ public sealed class AdminPrivacyService(
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 logger.LogWarning(exception, "Could not delete CV file {File} while erasing user {UserId}.", file, userId);
+            }
+        }
+
+        // Retrain best-effort so the serving model stops reflecting the erased
+        // candidate. The erasure has already committed; a training failure (for
+        // example too little remaining data) must not fail the erasure.
+        if (matchScoreService is not null)
+        {
+            try
+            {
+                var retrain = await matchScoreService.TrainAsync(actingAdminId, cancellationToken);
+                if (!retrain.Success)
+                {
+                    logger.LogWarning(
+                        "Match model retrain after erasing user {UserId} failed: {Errors}",
+                        userId, string.Join("; ", retrain.Errors));
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Match model retrain after erasing user {UserId} failed.", userId);
             }
         }
 

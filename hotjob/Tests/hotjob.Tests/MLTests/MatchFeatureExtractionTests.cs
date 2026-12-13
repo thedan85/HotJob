@@ -39,7 +39,7 @@ public sealed class MatchFeatureExtractionTests
     }
 
     [Fact]
-    public void Extract_ExperienceGap_SumsEveryResumeSkillYear()
+    public void Extract_ExperienceGap_SumsOnlyMatchedSkillYears()
     {
         var features = MatchFeatureExtractor.Extract(
             JobSkills,
@@ -47,7 +47,8 @@ public sealed class MatchFeatureExtractionTests
             experienceRequired: 6);
 
         Assert.NotNull(features);
-        Assert.Equal(3, features.ExperienceGap);
+        // Only matched skills (1, 2) count: 2 + 3 - 6 = -1. The unrelated skill 99 must not inflate the gap.
+        Assert.Equal(-1, features.ExperienceGap);
     }
 
     [Fact]
@@ -79,7 +80,9 @@ public sealed class MatchFeatureExtractionTests
 
         Assert.NotNull(features);
         Assert.Equal((2d / 3 + 1) / 2, features.MatchedWeightRatio, 10);
-        Assert.True(features.HasAllRequired);
+        // Skill 1 is present but at 2 of the required 3 years, so not every required
+        // skill is met even though partial credit was earned.
+        Assert.False(features.HasAllRequired);
     }
 
     [Fact]

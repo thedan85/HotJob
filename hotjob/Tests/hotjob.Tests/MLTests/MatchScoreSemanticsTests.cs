@@ -413,6 +413,47 @@ public sealed class MatchScoreSemanticsTests
         return (application.Id, job.Id, resume.Id);
     }
 
+    [Fact]
+    public void DisplayedPercentages_AreFloored_NotRounded()
+    {
+        var jobs = ReadSource("hotjob/Components/Pages/Jobs.razor");
+        var detail = ReadSource("hotjob/Components/Pages/JobDetail.razor");
+        var recommended = ReadSource("hotjob/Components/Pages/RecommendedJobs.razor");
+        var interviews = ReadSource("hotjob/Components/Pages/Employer/Interviews.razor");
+
+        // 59.6% must display as 59%, matching the raw threshold comparisons (default 60).
+        Assert.Contains("Math.Floor(match)", jobs);
+        Assert.DoesNotContain("match.ToString(", jobs);
+        Assert.Contains("Math.Floor(matchScore.MatchPercentage)", detail);
+        Assert.DoesNotContain("matchScore.MatchPercentage.ToString(\"0\")", detail);
+        Assert.Contains("Math.Floor(job.MatchPercentage.Value)", recommended);
+        Assert.DoesNotContain("job.MatchPercentage.Value:0", recommended);
+        Assert.Contains("Math.Floor(a.MatchPercentage.Value)", interviews);
+        Assert.DoesNotContain("a.MatchPercentage.Value.ToString(\"0\")", interviews);
+    }
+
+    [Fact]
+    public void AdminModel_KnownActiveLogWithoutServingModel_IsNotReportedActive()
+    {
+        var adminModel = ReadSource("hotjob/Components/Pages/Admin/AdminModel.razor");
+
+        Assert.Contains("IsModelAvailable", adminModel);
+        Assert.Contains("Not serving", adminModel);
+    }
+
+    [Fact]
+    public void Docs_DescribeCoveragePrimarySemantics()
+    {
+        var spec = ReadSource("docs/specs/ml-matchscore.md");
+        var synthetic = ReadSource("docs/ml-synthetic-training.md");
+
+        Assert.Contains("skill-coverage:v1", spec);
+        Assert.DoesNotContain("nhân 100 ra MatchPercentage", spec);
+        Assert.DoesNotContain("AlgorithmUsed là FastTreeBinary", spec);
+        Assert.DoesNotContain("Calculated with the trained ML model (FastTreeBinary)", synthetic);
+        Assert.Contains("skill coverage", synthetic, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string ReadSource(string relativePath)
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

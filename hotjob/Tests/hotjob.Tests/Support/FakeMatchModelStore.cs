@@ -16,8 +16,12 @@ public sealed class FakeMatchModelStore(string? version = null, double probabili
 
     public bool IsModelAvailable => ModelVersion is not null;
 
+    /// <summary>How many times a prediction was requested through this double.</summary>
+    public int PredictCallCount { get; private set; }
+
     public bool TryPredict(MatchFeatures features, out double probability)
     {
+        PredictCallCount++;
         probability = Probability;
         return ModelVersion is not null;
     }

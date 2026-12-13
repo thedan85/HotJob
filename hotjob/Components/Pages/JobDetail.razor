@@ -217,10 +217,10 @@ else
                             }
                             else if (matchScore is { Available: true })
                             {
-                                <div class="job-match-meter" style="@($"--match:{matchScore.MatchPercentage.ToString("0", System.Globalization.CultureInfo.InvariantCulture)}")">
+                                <div class="job-match-meter" style="@($"--match:{Math.Floor(matchScore.MatchPercentage).ToString("0", System.Globalization.CultureInfo.InvariantCulture)}")">
                                     <span class="job-match-meter-ring" aria-hidden="true"></span>
                                     <span class="job-match-meter-copy">
-                                        <strong>@matchScore.MatchPercentage.ToString("0")%</strong>
+                                        <strong>@Math.Floor(matchScore.MatchPercentage).ToString("0")%</strong>
                                         <span>skill coverage</span>
                                     </span>
                                 </div>
@@ -517,9 +517,10 @@ else
                     advancedError = advanced.Errors.FirstOrDefault() ?? "Advanced analysis is unavailable right now.";
                 }
             }
-            catch (Exception exception)
+            catch (Exception)
             {
-                matchError = exception.Message;
+                // Never surface raw exception text (for example a database message) to candidates.
+                matchError = "Your match score could not be calculated right now. Please try again.";
             }
             finally
             {

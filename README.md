@@ -21,7 +21,7 @@ Registration is candidate-only. A candidate can tap **Become Employer** to add t
 - **Resume/CV management** — multiple CVs per user, file upload, and an immutable snapshot frozen at apply time so HR always sees exactly what was submitted.
 - **Job search & filtering** — by keyword, category, skill, salary range, and location; save jobs; view your applications; withdraw before an offer is made.
 - **Skill-based search & matching** — structured skills taxonomy powers refined job search and a skill-match query per resume.
-- **ML.NET MatchScore** — a 0–100 resume↔job match score shown *before* the Apply button, trained with FastTree and logged to `ModelTrainingLogs`.
+- **ML.NET MatchScore** — a 0–100 resume↔job match score shown *before* the Apply button: weighted skill coverage is the primary score, and a FastTree model trained on finished applications is logged to `ModelTrainingLogs` and shown only as a separate Premium signal.
 - **Job alerts** — get notified about new jobs matching your profile (free tier).
 - **Premium plans** — subscribe via VNPay for premium candidate features.
 - **Sign in with Google** — alongside classic Identity email/password login and JWT access/refresh tokens.
