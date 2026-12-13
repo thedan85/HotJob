@@ -1,4 +1,5 @@
 using hotjob.Tests.Support.ResumeParsing;
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.Models;
@@ -61,6 +62,74 @@ public sealed partial class ResumeServiceTests
         Assert.Null(result.Data);
     }
 
+
+    [Fact]
+    public async Task CreateAsync_ErasureLandingAfterPrecheck_ReturnsConflictAndWritesNothing()
+    {
+        var connectionString =
+            $"Data Source=resume-erasure-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var (userId, candidateId) = await SeedCandidateAsync(fx, "erasure-create@example.test");
+        var input = await SimpleInputAsync(fx, "CV");
+        fx.Db.ChangeTracker.Clear();
+
+        var race = new EraseCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            CandidateId = candidateId,
+            UserId = userId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx).CreateAsync(userId, input);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("no longer make changes", string.Join(" ", result.Errors));
+        Assert.Equal(0, await racingFx.Db.Resumes.AsNoTracking()
+            .CountAsync(resume => resume.CandidateId == candidateId));
+    }
+
+    private sealed class EraseCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int CandidateId { get; init; }
+        public string UserId { get; init; } = string.Empty;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var placeholder = $"deleted-{UserId}@deleted.invalid";
+                await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false)
+                        .SetProperty(user => user.Email, placeholder),
+                        cancellationToken);
+                await db.Candidates
+                    .Where(candidate => candidate.Id == CandidateId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(candidate => candidate.FullName, "Deleted user"),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
     private sealed class DeleteResumeOnSaveInterceptor : SaveChangesInterceptor
     {
         public override async ValueTask<int> SavedChangesAsync(

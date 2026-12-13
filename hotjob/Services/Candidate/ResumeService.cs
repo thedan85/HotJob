@@ -2,6 +2,7 @@ using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.Models.Resume;
+using hotjob.Services.Admin;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -82,33 +83,55 @@ public sealed class ResumeService(
         if (errors.Count > 0)
             return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.Validation, errors);
 
-        var count = await dbContext.Resumes.CountAsync(
-            resume => resume.CandidateId == candidate.Data, cancellationToken);
-        if (count >= MaxResumes)
+        var createdId = 0;
+        await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
-            return ServiceResult<ResumeDetailDto>.Fail(
-                ServiceErrorType.Conflict,
-                $"You can keep up to {MaxResumes} resumes. Delete one before adding another.");
+            try
+            {
+                if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(
+                        ServiceErrorType.Conflict, "This account can no longer make changes.");
+                }
+
+                var count = await dbContext.Resumes.CountAsync(
+                    resume => resume.CandidateId == candidate.Data, cancellationToken);
+                if (count >= MaxResumes)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(
+                        ServiceErrorType.Conflict,
+                        $"You can keep up to {MaxResumes} resumes. Delete one before adding another.");
+                }
+
+                var hasPrimary = await dbContext.Resumes
+                    .AnyAsync(resume => resume.CandidateId == candidate.Data && resume.IsPrimary, cancellationToken);
+
+                var resume = new Resume
+                {
+                    CandidateId = candidate.Data,
+                    Title = input.Title.Trim(),
+                    Summary = Normalize(input.Summary),
+                    IsPrimary = !hasPrimary,
+                    CreatedAt = timeProvider.GetUtcNow().UtcDateTime
+                };
+                ApplyChildren(resume, input);
+
+                dbContext.Resumes.Add(resume);
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                createdId = resume.Id;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
         }
+        logger.LogInformation("Candidate {CandidateId} created resume {ResumeId}.", candidate.Data, createdId);
 
-        var hasPrimary = await dbContext.Resumes
-            .AnyAsync(resume => resume.CandidateId == candidate.Data && resume.IsPrimary, cancellationToken);
-
-        var resume = new Resume
-        {
-            CandidateId = candidate.Data,
-            Title = input.Title.Trim(),
-            Summary = Normalize(input.Summary),
-            IsPrimary = !hasPrimary,
-            CreatedAt = timeProvider.GetUtcNow().UtcDateTime
-        };
-        ApplyChildren(resume, input);
-
-        dbContext.Resumes.Add(resume);
-        await dbContext.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Candidate {CandidateId} created resume {ResumeId}.", candidate.Data, resume.Id);
-
-        var detail = await LoadDetailAsync(candidate.Data, resume.Id, cancellationToken);
+        var detail = await LoadDetailAsync(candidate.Data, createdId, cancellationToken);
         return DetailResult(detail);
     }
 
@@ -294,6 +317,13 @@ public sealed class ResumeService(
         {
             try
             {
+                if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(
+                        ServiceErrorType.Conflict, "This account can no longer make changes.");
+                }
+
                 await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
                 var resume = await dbContext.Resumes
                     .FirstOrDefaultAsync(
@@ -396,6 +426,26 @@ public sealed class ResumeService(
     // Serialize per-resume file operations: the row lock is held by the
     // caller's transaction until the FileUrl commit and the
     // reference-check/delete decision are done.
+    // Candidate touch-lock first (same statement/order as erasure), then recheck:
+    // a writer queued behind an erasure transaction sees the erased account here.
+    private async Task<bool> LockCandidateAndRecheckAsync(
+        int candidateId, string userId, CancellationToken cancellationToken)
+    {
+        await dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FullName, row => row.FullName),
+                cancellationToken);
+
+        var account = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(row => row.Id == candidateId && row.UserId == userId)
+            .Select(row => new { row.User.IsActive, row.User.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return account is { IsActive: true }
+            && !AdminPrivacyService.IsAnonymizedEmail(account.Email);
+    }
     private async Task LockResumeRowAsync(int resumeId, int candidateId, CancellationToken cancellationToken)
     {
         if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)

@@ -6,6 +6,7 @@ using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using hotjob.Services.Admin;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -195,6 +196,13 @@ public sealed class ApplicationService(
 
         try
         {
+            if (!await LockCandidateAndRecheckAsync(candidate.Data.Id, candidate.Data.UserId, cancellationToken))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplyResultDto>.Fail(
+                    ServiceErrorType.Conflict, "This account can no longer make changes.");
+            }
+
             await LockJobRowAsync(job.Id, job.ExpiryDate, cancellationToken);
             await LockResumeRowAsync(resume.Id, candidate.Data.Id, cancellationToken);
 
@@ -642,6 +650,26 @@ public sealed class ApplicationService(
             ? VietnamTime.FromVietnam(expiry.Date.AddDays(1))
             : VietnamTime.NormalizeToUtc(expiry);
 
+    // Candidate touch-lock first (same statement/order as erasure), then recheck:
+    // a writer queued behind an erasure transaction sees the erased account here.
+    private async Task<bool> LockCandidateAndRecheckAsync(
+        int candidateId, string userId, CancellationToken cancellationToken)
+    {
+        await dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FullName, row => row.FullName),
+                cancellationToken);
+
+        var account = await dbContext.Candidates
+            .AsNoTracking()
+            .Where(row => row.Id == candidateId && row.UserId == userId)
+            .Select(row => new { row.User.IsActive, row.User.Email })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return account is { IsActive: true }
+            && !AdminPrivacyService.IsAnonymizedEmail(account.Email);
+    }
     private async Task LockJobRowAsync(int jobId, DateTime? expiry, CancellationToken cancellationToken)
     {
         if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)

@@ -913,6 +913,76 @@ public sealed class ApplicationServiceTests
         var afterEdit = await fx.Db.Applications.AsNoTracking().SingleAsync();
         Assert.Equal(frozenJson, afterEdit.JobSnapshotJson);
     }
+
+    [Fact]
+    public async Task ApplyAsync_ErasureLandingAfterPrecheck_ReturnsConflictAndWritesNothing()
+    {
+        var connectionString =
+            $"Data Source=apply-erasure-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        DetachAll(fx);
+
+        var race = new EraseCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            CandidateId = candidateId,
+            UserId = userId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("no longer make changes", string.Join(" ", result.Errors));
+        Assert.Equal(0, await racingFx.Db.Applications.AsNoTracking().CountAsync());
+        Assert.Equal(0, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    private sealed class EraseCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int CandidateId { get; init; }
+        public string UserId { get; init; } = string.Empty;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var placeholder = $"deleted-{UserId}@deleted.invalid";
+                await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false)
+                        .SetProperty(user => user.Email, placeholder),
+                        cancellationToken);
+                await db.Candidates
+                    .Where(candidate => candidate.Id == CandidateId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(candidate => candidate.FullName, "Deleted user"),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
     private sealed class CloseJobAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;
