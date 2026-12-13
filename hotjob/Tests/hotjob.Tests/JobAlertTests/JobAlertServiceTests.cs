@@ -648,6 +648,77 @@ public sealed class JobAlertServiceTests
         Assert.Contains(logger.Entries, entry =>
             entry.Level == LogLevel.Warning
             && entry.Message.Contains(job.Id.ToString(), StringComparison.Ordinal));
+        // Retryable failure: the sweep marker stays unset so the job is retried later.
+        Assert.Null(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+    }
+
+    [Fact]
+    public async Task PermanentScoreFailure_StillMarksFanOutComplete()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var temp = new TempModelDirectory();
+        var clock = new FakeTimeProvider(Start);
+
+        await MatchTestData.CreateCandidateAsync(fx, "permanent-failure@example.com", ("C#", 3));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], title: "Backend engineer");
+        fx.Db.ChangeTracker.Clear();
+
+        var created = await CreateService(
+                fx, temp, clock,
+                scores: new FailMatchScores(ServiceErrorType.Validation))
+            .NotifyForPublishedJobAsync(job.Id);
+
+        Assert.Equal(0, created);
+        Assert.NotNull(await fx.Db.JobPostings.AsNoTracking()
+            .Where(row => row.Id == job.Id)
+            .Select(row => row.AlertsFanOutCompletedAt)
+            .SingleAsync());
+    }
+
+    [Fact]
+    public async Task FanOut_FifthConsecutiveFailure_DeadLettersTheJob()
+    {
+        var interceptor = new FailMatchScoreSaveInterceptor();
+        await using var fx = await TestFixture.CreateAsync(services =>
+        {
+            services.AddDbContext<ApplicationDbContext>(
+                options => options.AddInterceptors(interceptor));
+            services.AddScoped<IJobAlertService>(sp => new JobAlertService(
+                sp.GetRequiredService<ApplicationDbContext>(),
+                new OkMatchScores(),
+                Options.Create(new JobAlertsOptions { MinMatchPercent = 60 }),
+                new FakeTimeProvider(Start),
+                NullLogger<JobAlertService>.Instance));
+        });
+        using var temp = new TempModelDirectory();
+
+        var candidate = await MatchTestData.CreateCandidateAsync(fx, "dead-letter@example.com", ("C#", 3));
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var job = await MatchTestData.CreateJobAsync(
+            fx, company.Id, [(csharp.Id, 10)], title: "Backend engineer");
+        interceptor.PoisonResumeId = await fx.Db.Resumes.AsNoTracking()
+            .Where(resume => resume.CandidateId == candidate.Candidate.Id)
+            .Select(resume => resume.Id)
+            .SingleAsync();
+        job.AlertsFanOutAttempts = 4;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        interceptor.Arm();
+
+        var created = await CreateService(fx, temp, new FakeTimeProvider(Start))
+            .NotifyForPublishedJobAsync(job.Id);
+
+        Assert.Equal(0, created);
+        var stored = await fx.Db.JobPostings.AsNoTracking().SingleAsync(row => row.Id == job.Id);
+        Assert.Equal(5, stored.AlertsFanOutAttempts);
+        Assert.NotNull(stored.AlertsFanOutCompletedAt);
     }
 
     [Fact]
@@ -817,12 +888,12 @@ public sealed class JobAlertServiceTests
             throw new NotImplementedException();
     }
 
-    private sealed class FailMatchScores : IMatchScoreService
+    private sealed class FailMatchScores(ServiceErrorType errorType = ServiceErrorType.Conflict) : IMatchScoreService
     {
         public Task<ServiceResult<MatchScoreDto>> GetAsync(
             string? userId, int jobId, int? resumeId = null, CancellationToken cancellationToken = default) =>
             Task.FromResult(ServiceResult<MatchScoreDto>.Fail(
-                ServiceErrorType.Conflict, "score unavailable"));
+                errorType, "score unavailable"));
 
         public Task<ServiceResult<MatchScoreDto>> EnsureCoverageAsync(
             int candidateId, int jobId, int resumeId, CancellationToken cancellationToken = default) =>

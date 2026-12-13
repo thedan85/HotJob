@@ -1200,9 +1200,16 @@ public sealed class MatchScoreService(
             {
                 // Detach the failed insert before returning: leaving it Added poisons
                 // every later SaveChanges on this shared context (job-alert fan-out).
-                dbContext.Entry(existing).State = EntityState.Detached;
+                // A tracked update stays tracked but returns to its persisted state so the
+                // failed values are not written by a later unrelated SaveChanges.
+                var failedEntry = dbContext.Entry(existing);
+                failedEntry.State = failedEntry.State == EntityState.Added
+                    ? EntityState.Detached
+                    : EntityState.Unchanged;
                 if (!IsDuplicateKeyFailure(exception) || attempt >= 2)
                 {
+                    // Retryable: the alert sweep retries this job a bounded number of
+                    // times, then dead-letters it so the batch cannot starve.
                     return ServiceResult<ScoredMatch>.Fail(
                         ServiceErrorType.Conflict,
                         "Your match score could not be calculated right now. Please try again.");

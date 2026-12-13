@@ -27,6 +27,10 @@ public sealed class JobAlertService(
 {
     private const string TitlePrefix = "New matching job: ";
 
+    // A job whose fan-out keeps failing would otherwise sit at the front of the
+    // sweep's Id-ordered batch forever and starve later jobs.
+    private const int MaxFanOutAttempts = 5;
+
     public async Task<int> NotifyForPublishedJobAsync(
         int jobPostingId,
         CancellationToken cancellationToken = default)
@@ -217,6 +221,25 @@ public sealed class JobAlertService(
         {
             await MarkFanOutCompletedAsync(job.Id, now, cancellationToken);
         }
+        else if (!cancelled)
+        {
+            var attempts = await dbContext.JobPostings
+                .Where(row => row.Id == job.Id)
+                .Select(row => row.AlertsFanOutAttempts)
+                .SingleAsync(cancellationToken) + 1;
+            await dbContext.JobPostings
+                .Where(row => row.Id == job.Id)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(row => row.AlertsFanOutAttempts, attempts),
+                    cancellationToken);
+            if (attempts >= MaxFanOutAttempts)
+            {
+                logger.LogError(
+                    "Job-alert fan-out for job {JobId} failed {Attempts} times; marking it complete so the sweep can continue.",
+                    job.Id, attempts);
+                await MarkFanOutCompletedAsync(job.Id, now, cancellationToken);
+            }
+        }
 
         return created;
     }
@@ -383,9 +406,9 @@ public sealed class JobAlertService(
                 userId, jobId, resumeId, cancellationToken);
             if (!result.Success)
             {
-                // Only a transient scorer conflict is worth a sweep retry; a permanent
+                // Only a transient scorer failure is worth a sweep retry; a permanent
                 // validation/not-found failure must not keep the fan-out marker unset forever.
-                failed |= result.ErrorType == ServiceErrorType.Conflict;
+                failed |= result.ErrorType is ServiceErrorType.Conflict or ServiceErrorType.ServiceUnavailable;
                 logger.LogWarning(
                     "Match score lookup failed for user {UserId} on job {JobId} resume {ResumeId}: {Errors}",
                     userId, jobId, resumeId, string.Join("; ", result.Errors));

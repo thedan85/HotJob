@@ -429,10 +429,16 @@ public sealed class AdminNotificationAndRemovalTests
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
 
-        var result = await fx.CreateJobAdminService().RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.");
+        var push = new RecordingBroadcaster();
+        var service = new hotjob.Services.Admin.JobAdminService(
+            fx.Db, fx.CreateAuditService(), NullLogger<hotjob.Services.Admin.JobAdminService>.Instance,
+            broadcaster: push);
+        var result = await service.RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.");
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         Assert.Equal(2, result.Data);
+        // Push recipients are gated the same way as saved notifications.
+        Assert.Equal(new[] { activeUserId }, push.UserIdsFor("Application closed"));
         var closedNotes = await fx.Db.Notifications.AsNoTracking()
             .Where(n => n.Title == "Application closed")
             .Select(n => n.UserId)
@@ -473,6 +479,20 @@ public sealed class AdminNotificationAndRemovalTests
                 Assert.True(i > 0 && char.IsHighSurrogate(note.Content[i - 1]),
                     "Content contains a lone low surrogate.");
             }
+        }
+    }
+
+    private sealed class RecordingBroadcaster : hotjob.Services.Notifications.INotificationBroadcaster
+    {
+        private readonly List<(string UserId, string Title)> entries = [];
+
+        public IReadOnlyList<string> UserIdsFor(string title) =>
+            entries.Where(entry => entry.Title == title).Select(entry => entry.UserId).ToList();
+
+        public Task NotifyAsync(string userId, string title, CancellationToken cancellationToken = default)
+        {
+            entries.Add((userId, title));
+            return Task.CompletedTask;
         }
     }
 }

@@ -77,6 +77,12 @@ public class JobPosting
     /// </summary>
     public DateTime? AlertsFanOutCompletedAt { get; set; }
 
+    /// <summary>
+    /// Consecutive failed fan-out runs; the sweep dead-letters the job after
+    /// <c>MaxFanOutAttempts</c> so one stuck job cannot starve the batch.
+    /// </summary>
+    public int AlertsFanOutAttempts { get; set; }
+
     /// <summary>Admin who reviewed this job.</summary>
     [MaxLength(255)]
     public string? ReviewedByAdminId { get; set; }
