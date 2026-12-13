@@ -105,6 +105,21 @@ public sealed class ApplicationService(
                 ServiceErrorType.Conflict, "This job is no longer accepting applications.");
         }
 
+        // Dual-profile accounts must not apply to their own company's jobs.
+        var isOwnCompanyEmployer = await dbContext.Employers
+            .AsNoTracking()
+            .AnyAsync(employer => employer.UserId == candidate.Data.UserId
+                && employer.CompanyProfileId == job.CompanyProfileId
+                && employer.MembershipStatus == MembershipStatus.Active
+                && employer.IsActive
+                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive),
+                cancellationToken);
+        if (isOwnCompanyEmployer)
+        {
+            return ServiceResult<ApplyResultDto>.Fail(
+                ServiceErrorType.Conflict, "You cannot apply to a job at your own company.");
+        }
+
         var resume = await dbContext.Resumes
             .AsNoTracking()
             .Include(row => row.Educations)

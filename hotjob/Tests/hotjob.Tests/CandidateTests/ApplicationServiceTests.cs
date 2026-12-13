@@ -834,6 +834,37 @@ public sealed class ApplicationServiceTests
             push.UserIds.OrderBy(id => id, StringComparer.Ordinal));
     }
 
+
+    [Fact]
+    public async Task ApplyAsync_EmployerMemberOfJobCompany_Rejected_UnrelatedCandidateStillApplies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var job = await SeedJobAsync(fx);
+
+        var dualUserId = job.ActiveEmployerUserIds[0];
+        var dualCandidate = new Candidate { UserId = dualUserId, FullName = "Dual Profile" };
+        fx.Db.Candidates.Add(dualCandidate);
+        await fx.Db.SaveChangesAsync();
+        var dualResumeId = await SeedResumeAsync(fx, dualCandidate.Id);
+        DetachAll(fx);
+
+        var rejected = await NewService(fx, clock).ApplyAsync(dualUserId, job.JobId, dualResumeId, null);
+
+        Assert.False(rejected.Success);
+        Assert.Equal(ServiceErrorType.Conflict, rejected.ErrorType);
+        Assert.Contains("your own company", string.Join(" ", rejected.Errors));
+        Assert.Equal(0, await fx.Db.Applications.AsNoTracking().CountAsync());
+
+        var (unrelatedUserId, unrelatedCandidateId) = await SeedCandidateAsync(fx, "unrelated-apply@example.com");
+        var unrelatedResumeId = await SeedResumeAsync(fx, unrelatedCandidateId);
+        DetachAll(fx);
+
+        var allowed = await NewService(fx, clock).ApplyAsync(unrelatedUserId, job.JobId, unrelatedResumeId, null);
+
+        Assert.True(allowed.Success, string.Join("; ", allowed.Errors));
+        Assert.Equal(1, await fx.Db.Applications.AsNoTracking().CountAsync());
+    }
     private sealed class CloseJobAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;
