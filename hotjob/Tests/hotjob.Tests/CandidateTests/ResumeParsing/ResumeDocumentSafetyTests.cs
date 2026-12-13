@@ -547,6 +547,40 @@ public sealed class ResumeDocumentSafetyTests
         return pdf!;
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PdfLiteralObjectSyntaxInsideUncompressedStream_IsAccepted(bool indirectLength)
+    {
+        var content = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (7 0 obj << /Type /Catalog >> endobj) Tj ET");
+        var dict = indirectLength ? "<< /Length 9 0 R >>" : $"<< /Length {content.Length} >>";
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody(dict, content)),
+            (7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            (9, content.Length.ToString()));
+        var result = new PdfResumeTextExtractor().Extract(pdf, default);
+        Assert.Contains("7 0 obj", result.Text);
+    }
+
+    [Fact]
+    public void PdfRepeatingInStreamHeaders_FailsFast()
+    {
+        var payload = System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("1 0 obj\n", 125_000)));
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody($"<< /Length {payload.Length} >>", payload)),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+        var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        stopwatch.Stop();
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"scanner took {stopwatch.Elapsed}");
+    }
+
     private static byte[] StreamBody(string dict, byte[] data)
     {
         using var output = new MemoryStream();

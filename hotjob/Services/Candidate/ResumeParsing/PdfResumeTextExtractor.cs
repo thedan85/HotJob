@@ -41,6 +41,11 @@ internal static class PdfStreamScanner
 {
     internal const string CapExceededMessage = "Decoded PDF content exceeds the size limit.";
 
+    // Fail-closed collection bounds: legit CV PDFs (even 5 MB) sit far
+    // below these; crafted repeated-header streams hit them immediately.
+    private const int MaxCollectedObjects = 100_000;
+    private const long MaxRetainedChars = 32_000_000;
+
     private const string UnresolvedFilter = "\0unresolved";
 
     internal sealed class ParsedPdf
@@ -54,6 +59,7 @@ internal static class PdfStreamScanner
     {
         public required int Number { get; init; }
         public required int Generation { get; init; }
+        public required int HeaderAt { get; init; }
         public required string DictText { get; init; }
         public string? BodyText { get; init; }
         public int DataStart { get; init; } = -1;
@@ -87,6 +93,12 @@ internal static class PdfStreamScanner
     {
         var text = Encoding.Latin1.GetString(pdf);
         var rawObjects = new List<RawObject>();
+        var retainedChars = 0L;
+        // Monotonic caches: candidate bodyStarts only move forward, so the
+        // first "stream"/"endobj" at or after a bodyStart never moves back.
+        // Reusing them keeps scan-all linear instead of rescanning per header.
+        var nextStreamAt = -1;
+        var nextEndObjAt = -1;
         var position = 0;
         while (position < text.Length)
         {
@@ -100,8 +112,12 @@ internal static class PdfStreamScanner
                 continue;
             }
 
-            var streamAt = text.IndexOf("stream", bodyStart, StringComparison.Ordinal);
-            var endObjAt = text.IndexOf("endobj", bodyStart, StringComparison.Ordinal);
+            if (nextStreamAt < bodyStart)
+                nextStreamAt = text.IndexOf("stream", bodyStart, StringComparison.Ordinal);
+            var streamAt = nextStreamAt;
+            if (nextEndObjAt < bodyStart)
+                nextEndObjAt = text.IndexOf("endobj", bodyStart, StringComparison.Ordinal);
+            var endObjAt = nextEndObjAt;
             if (endObjAt < 0)
                 break;
 
@@ -123,10 +139,15 @@ internal static class PdfStreamScanner
                 dictText = text[bodyStart..endObjAt];
             }
 
+            retainedChars += dictText.Length + (Math.Min(endObjAt, text.Length) - bodyStart);
+            if (rawObjects.Count >= MaxCollectedObjects || retainedChars > MaxRetainedChars)
+                throw new InvalidDataException("PDF object count or retained content exceeds the limit.");
+
             rawObjects.Add(new RawObject
             {
                 Number = number,
                 Generation = generation,
+                HeaderAt = objAt,
                 DictText = dictText,
                 BodyText = text[bodyStart..Math.Min(endObjAt, text.Length)],
                 DataStart = dataStart,
@@ -143,8 +164,46 @@ internal static class PdfStreamScanner
         // Key by (number, generation): PdfPig resolves references through the
         // xref entry for that exact generation, so a later duplicate object
         // with another generation must never shadow the referenced one.
+        // Range-aware dedupe: a candidate whose header lies inside another
+        // object's resolved stream data range is stream content (e.g. literal
+        // "7 0 obj" text in an uncompressed stream), not a real object, so it
+        // must not trigger the duplicate check. Dropped candidates still
+        // count as streams below, so a bomb hidden inside apparent stream
+        // data stays capped. Two iterations: resolving indirect lengths may
+        // need a map already cleaned of in-range candidates.
+        var dedupeCandidates = rawObjects;
+        for (var iteration = 0; iteration < 2; iteration++)
+        {
+            var tentative = new Dictionary<(int Number, int Generation), string>();
+            foreach (var raw in dedupeCandidates)
+                tentative.TryAdd((raw.Number, raw.Generation), raw.BodyText ?? raw.DictText);
+            var ranges = new List<(int Start, int End)>();
+            foreach (var raw in dedupeCandidates)
+            {
+                if (raw.DataStart >= 0)
+                    ranges.Add((raw.DataStart, ResolveStreamRangeEnd(pdf, raw, tentative)));
+            }
+            var sortedRanges = ranges.OrderBy(range => range.Start).ToList();
+            var inRange = new HashSet<RawObject>();
+            var maxEnd = -1;
+            var rangeIndex = 0;
+            foreach (var raw in dedupeCandidates.OrderBy(candidate => candidate.HeaderAt))
+            {
+                while (rangeIndex < sortedRanges.Count && sortedRanges[rangeIndex].Start <= raw.HeaderAt)
+                {
+                    maxEnd = Math.Max(maxEnd, sortedRanges[rangeIndex].End);
+                    rangeIndex++;
+                }
+                if (raw.HeaderAt < maxEnd)
+                    inRange.Add(raw);
+            }
+            if (inRange.Count == 0)
+                break;
+            dedupeCandidates = dedupeCandidates.Where(raw => !inRange.Contains(raw)).ToList();
+        }
+
         var objectsByKey = new Dictionary<(int Number, int Generation), string>();
-        foreach (var raw in rawObjects)
+        foreach (var raw in dedupeCandidates)
             AddObjectBody(objectsByKey, (raw.Number, raw.Generation), raw.BodyText ?? raw.DictText);
 
         var objectTexts = rawObjects.Select(raw => raw.DictText).ToList();
@@ -278,6 +337,26 @@ internal static class PdfStreamScanner
             return;
         }
         objectsByKey[key] = body;
+    }
+
+    // End of a stream's data by resolved /Length (direct, or indirect via
+    // the tentative map). Unresolved length means no trustworthy range.
+    private static int ResolveStreamRangeEnd(
+        ReadOnlySpan<byte> pdf, RawObject raw,
+        Dictionary<(int Number, int Generation), string> tentative)
+    {
+        var length = ParseDirectLongValue(raw.DictText, "Length");
+        if (length is null)
+        {
+            var indirect = ParseIndirectLength(raw.DictText);
+            if (indirect is { } key && tentative.TryGetValue(key, out var body)
+                && long.TryParse(FirstInteger(body), out var resolved))
+                length = resolved;
+        }
+        if (length is null || length.Value < 0)
+            return raw.DataStart;
+        var end = (long)raw.DataStart + length.Value;
+        return end >= pdf.Length ? pdf.Length : (int)end;
     }
 
     private static bool IsTerminalImageCodecStream(
