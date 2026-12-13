@@ -905,8 +905,8 @@ public sealed class MatchTrainingTests
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
-        public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
-            Task.CompletedTask;
+        public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
+            Task.FromResult(true);
     }
 
 }
