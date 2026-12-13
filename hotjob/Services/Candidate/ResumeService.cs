@@ -544,9 +544,12 @@ public sealed class ResumeService(
                     continue;
                 }
 
-                if (!referenced)
-                    await fileStorage.DeleteAsync(url, cancellationToken);
-                await fileStorage.CompletePendingRecheckAsync(url, cancellationToken);
+                // Only complete the recheck when referenced (nothing to delete)
+                // or the delete succeeded. A failed delete records a plain
+                // pending entry; completing unconditionally would erase it and
+                // lose the retry.
+                if (referenced || await fileStorage.DeleteAsync(url, cancellationToken))
+                    await fileStorage.CompletePendingRecheckAsync(url, cancellationToken);
             }
         }
         catch (Exception)

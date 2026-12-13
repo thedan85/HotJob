@@ -3,6 +3,8 @@ using System.Text;
 using hotjob.Services.Candidate.ResumeParsing;
 using hotjob.Tests.Support.ResumeParsing;
 using UglyToad.PdfPig;
+using UglyToad.PdfPig.Filters;
+using UglyToad.PdfPig.Tokens;
 
 namespace hotjob.Tests.CandidateTests.ResumeParsing;
 
@@ -101,6 +103,12 @@ public sealed class ResumeDocumentSafetyTests
     [InlineData("endstream")]
     [InlineData("longdict")]
     [InlineData("objstm")]
+    [InlineData("newline-header")]
+    [InlineData("tab-header")]
+    [InlineData("comment-header")]
+    [InlineData("hex-filter")]
+    [InlineData("depth4-filter")]
+    [InlineData("lzw")]
     public void PdfFlateBomb_BypassVariants_AreRejected(string variant)
     {
         var bombPlain = new byte[11 * 1024 * 1024];
@@ -156,6 +164,57 @@ public sealed class ResumeDocumentSafetyTests
                     (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
                 break;
             }
+            case "newline-header":
+            case "tab-header":
+            case "comment-header":
+            {
+                var compressed = ZlibCompress(bombPlain);
+                var separator = variant switch { "newline-header" => "\n", "tab-header" => "\t", _ => " %bomb\n" };
+                pdf = BuildPdfWithSeparator(separator,
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /FlateDecode >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            case "hex-filter":
+            {
+                var compressed = ZlibCompress(bombPlain);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /Flate#44ecode >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
+            case "depth4-filter":
+            {
+                var compressed = ZlibCompress(bombPlain);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter 6 0 R >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+                    (6, "7 0 R"),
+                    (7, "8 0 R"),
+                    (8, "9 0 R"),
+                    (9, "/FlateDecode"));
+                break;
+            }
+            case "lzw":
+            {
+                var compressed = LzwCompress(bombPlain);
+                pdf = BuildPdf(
+                    (1, "<< /Type /Catalog /Pages 2 0 R >>"),
+                    (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+                    (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+                    (4, StreamBody($"<< /Length {compressed.Length} /Filter /LZWDecode >>", compressed)),
+                    (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"));
+                break;
+            }
             default:
             {
                 var compressed = ZlibCompress(bombPlain);
@@ -179,6 +238,33 @@ public sealed class ResumeDocumentSafetyTests
             () => new PdfResumeTextExtractor().Extract(pdf, default));
     }
 
+    [Fact]
+    public void LzwTestEncoder_MatchesPdfPigDecoder()
+    {
+        var rng = new Random(42);
+        var plain = new byte[200_000];
+        for (var i = 0; i < plain.Length; i++) plain[i] = (byte)('A' + rng.Next(8));
+        var encoded = LzwCompress(plain);
+        var decoded = new LzwFilter().Decode(encoded.AsMemory(),
+            new DictionaryToken(new Dictionary<NameToken, IToken>()), null!, 0);
+        Assert.Equal(plain, decoded.ToArray());
+    }
+
+    [Fact]
+    public void HexEscapedJavaScriptAction_IsDetected()
+    {
+        Assert.True(PdfStreamScanner.HasJavaScriptAction(
+            ["<< /Open#41ction << /S /Java#53cript /#4AS (app.alert(1)) >> >>"]));
+        var pdf = BuildPdf(
+            (1, "<< /Type /Catalog /Pages 2 0 R /Open#41ction 6 0 R >>"),
+            (2, "<< /Type /Pages /Count 1 /Kids [3 0 R] >>"),
+            (3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+            (4, StreamBody("<< /Length 2 >>", System.Text.Encoding.ASCII.GetBytes("BT"))),
+            (5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            (6, "<< /S /Java#53cript /#4AS (app.alert(1)) >>"));
+        var result = global::hotjob.Services.Candidate.CvFileValidation.ValidateStructure(pdf, ".pdf", default);
+        Assert.False(result.Success);
+    }
     private static byte[] StreamBody(string dict, byte[] data)
     {
         using var output = new MemoryStream();
@@ -188,7 +274,11 @@ public sealed class ResumeDocumentSafetyTests
         return output.ToArray();
     }
 
-    private static byte[] BuildPdf(params (int Number, object Body)[] objects)
+    private static byte[] BuildPdf(params (int Number, object Body)[] objects) => BuildPdfCore(" ", objects);
+
+    private static byte[] BuildPdfWithSeparator(string headerSeparator, params (int Number, object Body)[] objects) => BuildPdfCore(headerSeparator, objects);
+
+    private static byte[] BuildPdfCore(string headerSeparator, (int Number, object Body)[] objects)
     {
         var sorted = objects.OrderBy(o => o.Number).ToArray();
         var max = sorted.Max(o => o.Number);
@@ -199,7 +289,7 @@ public sealed class ResumeDocumentSafetyTests
         foreach (var (number, body) in sorted)
         {
             offsets[number] = output.Position;
-            Write($"{number} 0 obj\n");
+            Write($"{number} 0{headerSeparator}obj\n");
             output.Write(body is byte[] bytes ? bytes : System.Text.Encoding.ASCII.GetBytes((string)body));
             Write("\nendobj\n");
         }
@@ -211,6 +301,59 @@ public sealed class ResumeDocumentSafetyTests
         return output.ToArray();
     }
 
+    private static byte[] LzwCompress(byte[] plain)
+    {
+        using var output = new MemoryStream();
+        var bitBuffer = 0;
+        var bitCount = 0;
+        var dictionary = new Dictionary<(int Prefix, byte Next), int>();
+        var nextCode = 258;
+        var codeLength = 9;
+        void Emit(int code)
+        {
+            bitBuffer = (bitBuffer << codeLength) | code;
+            bitCount += codeLength;
+            while (bitCount >= 8)
+            {
+                bitCount -= 8;
+                output.WriteByte((byte)(bitBuffer >> bitCount));
+                bitBuffer &= (1 << bitCount) - 1;
+            }
+        }
+        void Reset()
+        {
+            dictionary.Clear();
+            nextCode = 258;
+            codeLength = 9;
+        }
+        Reset();
+        Emit(256);
+        var prefix = (int)plain[0];
+        foreach (var b in plain.Skip(1))
+        {
+            if (dictionary.TryGetValue((prefix, b), out var existing))
+            {
+                prefix = existing;
+                continue;
+            }
+            Emit(prefix);
+            if (nextCode < 4096)
+            {
+                dictionary[(prefix, b)] = nextCode++;
+                if (codeLength < 12 && nextCode == (1 << codeLength)) codeLength++;
+            }
+            else
+            {
+                Emit(256);
+                Reset();
+            }
+            prefix = b;
+        }
+        Emit(prefix);
+        Emit(257);
+        if (bitCount > 0) output.WriteByte((byte)(bitBuffer << (8 - bitCount)));
+        return output.ToArray();
+    }
     private static byte[] ZlibCompress(byte[] plain)
     {
         using var output = new MemoryStream();

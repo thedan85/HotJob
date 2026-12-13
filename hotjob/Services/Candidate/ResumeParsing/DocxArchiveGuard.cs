@@ -44,10 +44,30 @@ internal sealed class DocxArchiveGuard
                 DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
                 MaxCharactersInDocument = 2_000_000, MaxCharactersFromEntities = 1
             });
+            var isRels = name.EndsWith(".rels", StringComparison.OrdinalIgnoreCase);
             while (reader.Read())
             {
                 ct.ThrowIfCancellationRequested();
                 if (reader.Depth > 64) throw new InvalidDataException();
+                if (reader.NodeType == XmlNodeType.Element && reader.HasAttributes)
+                {
+                    for (var i = 0; i < reader.AttributeCount; i++)
+                    {
+                        reader.MoveToAttribute(i);
+                        var attribute = reader.LocalName;
+                        var value = reader.Value;
+                        if (string.Equals(attribute, "ContentType", StringComparison.OrdinalIgnoreCase)
+                            && (value.Contains("macroEnabled", StringComparison.OrdinalIgnoreCase)
+                                || value.Contains("vbaProject", StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidDataException();
+                        if (isRels
+                            && (string.Equals(attribute, "Type", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(attribute, "Target", StringComparison.OrdinalIgnoreCase))
+                            && value.Contains("vbaProject", StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException();
+                    }
+                    reader.MoveToElement();
+                }
             }
         }
     }

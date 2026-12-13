@@ -105,6 +105,11 @@ public sealed class CvDownloadController(
                 .ToListAsync(cancellationToken);
             if (companyIds.Count > 0)
             {
+                // Intentional retention: withdrawn/rejected applications keep
+                // access to their frozen snapshot file. The application row is
+                // the employer's record of what was submitted; retracting access
+                // on a status change is a product decision. Do not add a status
+                // filter here without that decision.
                 var snapshots = await dbContext.Applications
                     .AsNoTracking()
                     .Where(application => application.CandidateId == candidateId

@@ -41,9 +41,11 @@ internal static class PdfStreamScanner
 {
     internal const string CapExceededMessage = "Decoded PDF content exceeds the size limit.";
 
+    private const string UnresolvedFilter = "\0unresolved";
+
     internal sealed class ParsedPdf
     {
-        public required List<(string DictionaryText, byte[] Data, IReadOnlyList<string> Filters)> Streams { get; init; }
+        public required List<(string DictionaryText, byte[] Data, IReadOnlyList<string> Filters, bool? LzwEarlyChange)> Streams { get; init; }
         public required List<string> ObjectTexts { get; init; }
     }
 
@@ -62,10 +64,13 @@ internal static class PdfStreamScanner
         var total = 0L;
         foreach (var stream in parsed.Streams)
         {
-            var decoded = DecodeCapped(stream.Data, stream.Filters, maxDecodedBytes - total, ct);
-            if (decoded is null)
+            // Image-codec streams (DCT/JPX/CCITT/JBIG2) hold pixel data only:
+            // PdfPig never turns them into text, so they cannot expand GetText
+            // output and stay exempt. Every other stream must decode within
+            // budget; unknown filters and unresolvable references fail closed.
+            if (IsImageCodecStream(stream.DictionaryText, stream.Filters))
                 continue;
-            total += decoded.Value;
+            total += DecodeCapped(stream.Data, stream.Filters, stream.LzwEarlyChange, maxDecodedBytes - total, ct);
             if (total > maxDecodedBytes)
                 throw new InvalidDataException(CapExceededMessage);
         }
@@ -132,22 +137,22 @@ internal static class PdfStreamScanner
         foreach (var raw in rawObjects.Where(raw => raw.DataStart >= 0).ToList())
         {
             ct.ThrowIfCancellationRequested();
-            if (!raw.DictText.Contains("/ObjStm", StringComparison.Ordinal))
+            if (!DecodeNameEscapes(raw.DictText).Contains("/ObjStm", StringComparison.Ordinal))
                 continue;
             var filters = ResolveFilters(raw.DictText, objectsByNumber);
             var data = Slice(pdf, raw, objectsByNumber);
-            var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct);
+            var decoded = DecodeToBytes(data, filters, 10 * 1024 * 1024, ct, ResolveLzwEarlyChange(raw.DictText, objectsByNumber));
             if (decoded is null)
                 continue;
             ExpandObjectStream(decoded, raw.DictText, objectsByNumber, objectTexts);
         }
 
-        var streams = new List<(string, byte[], IReadOnlyList<string>)>();
+        var streams = new List<(string, byte[], IReadOnlyList<string>, bool?)>();
         foreach (var raw in rawObjects.Where(raw => raw.DataStart >= 0))
         {
             ct.ThrowIfCancellationRequested();
             var filters = ResolveFilters(raw.DictText, objectsByNumber);
-            streams.Add((raw.DictText, Slice(pdf, raw, objectsByNumber), filters));
+            streams.Add((raw.DictText, Slice(pdf, raw, objectsByNumber), filters, ResolveLzwEarlyChange(raw.DictText, objectsByNumber)));
         }
 
         return new ParsedPdf { Streams = streams, ObjectTexts = objectTexts };
@@ -157,8 +162,11 @@ internal static class PdfStreamScanner
     {
         foreach (var text in objectTexts)
         {
-            if (HasNameToken(text, "JavaScript") || HasNameToken(text, "OpenAction")
-                || HasNameToken(text, "JS") || HasNameToken(text, "AA"))
+            // PDF name tokens may hex-escape bytes (#41 = 'A'); PdfPig decodes
+            // them, so decode before matching or /Open#41ction slips through.
+            var decoded = DecodeNameEscapes(text);
+            if (HasNameToken(decoded, "JavaScript") || HasNameToken(decoded, "OpenAction")
+                || HasNameToken(decoded, "JS") || HasNameToken(decoded, "AA"))
                 return true;
         }
         return false;
@@ -174,6 +182,87 @@ internal static class PdfStreamScanner
             if (after >= text.Length || !char.IsLetterOrDigit(text[after]))
                 return true;
             index = after;
+        }
+        return false;
+    }
+
+    private static string DecodeNameEscapes(string text)
+    {
+        if (!text.Contains('#'))
+            return text;
+        var builder = new StringBuilder(text.Length);
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '#' && i + 2 < text.Length
+                && Uri.IsHexDigit(text[i + 1]) && Uri.IsHexDigit(text[i + 2]))
+            {
+                builder.Append((char)(HexValue(text[i + 1]) * 16 + HexValue(text[i + 2])));
+                i += 2;
+            }
+            else
+            {
+                builder.Append(text[i]);
+            }
+        }
+        return builder.ToString();
+    }
+
+    private static bool TryReadPdfName(string text, int slashIndex, out string name, out int endIndex)
+    {
+        name = string.Empty;
+        endIndex = slashIndex;
+        if (slashIndex < 0 || slashIndex >= text.Length || text[slashIndex] != '/')
+            return false;
+        var builder = new StringBuilder();
+        var index = slashIndex + 1;
+        while (index < text.Length && !IsPdfNameTerminator(text[index]))
+        {
+            if (text[index] == '#' && index + 2 < text.Length
+                && Uri.IsHexDigit(text[index + 1]) && Uri.IsHexDigit(text[index + 2]))
+            {
+                builder.Append((char)(HexValue(text[index + 1]) * 16 + HexValue(text[index + 2])));
+                index += 3;
+            }
+            else
+            {
+                builder.Append(text[index]);
+                index++;
+            }
+        }
+        name = builder.ToString();
+        endIndex = index;
+        return name.Length > 0;
+    }
+
+    private static int HexValue(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        _ => 0
+    };
+
+    private static bool IsPdfWhitespace(char c) => c is '\t' or '\n' or '\f' or '\r' or ' ' or '\0';
+
+    private static bool IsPdfNameTerminator(char c) =>
+        IsPdfWhitespace(c) || c is '(' or ')' or '<' or '>' or '[' or ']' or '{' or '}' or '/' or '%';
+
+    private static bool IsImageCodecStream(string dictText, IReadOnlyList<string> filters)
+    {
+        if (filters.Count == 0 || filters.Any(filter => filter is not ("DCTDecode" or "JPXDecode" or "CCITTFaxDecode" or "JBIG2Decode")))
+            return false;
+        var decoded = DecodeNameEscapes(dictText);
+        var index = 0;
+        while ((index = decoded.IndexOf("/Subtype", index, StringComparison.Ordinal)) >= 0)
+        {
+            var after = index + "/Subtype".Length;
+            if (after < decoded.Length && !IsPdfNameTerminator(decoded[after]))
+            {
+                index = after;
+                continue;
+            }
+            var slash = decoded.IndexOf('/', after);
+            return slash >= 0 && TryReadPdfName(decoded, slash, out var subtype, out _) && subtype == "Image";
         }
         return false;
     }
@@ -266,17 +355,19 @@ internal static class PdfStreamScanner
 
     private static string? FindValueToken(string dictText, string key)
     {
-        var needle = "/" + key;
         var index = 0;
-        while ((index = dictText.IndexOf(needle, index, StringComparison.Ordinal)) >= 0)
+        while ((index = dictText.IndexOf('/', index)) >= 0)
         {
-            var after = index + needle.Length;
-            if (after < dictText.Length && char.IsLetterOrDigit(dictText[after]))
+            if (TryReadPdfName(dictText, index, out var name, out var endIndex))
             {
-                index = after;
-                continue;
+                if (string.Equals(name, key, StringComparison.Ordinal))
+                    return dictText[endIndex..];
+                index = endIndex;
             }
-            return dictText[(after)..];
+            else
+            {
+                index++;
+            }
         }
         return null;
     }
@@ -286,50 +377,124 @@ internal static class PdfStreamScanner
         var value = FindValueToken(dictText, "Filter") ?? FindValueToken(dictText, "F");
         if (value is null)
             return [];
-        return ParseFilterValue(value, objectsByNumber, depth: 0);
+        // null means the reference chain could not be fully resolved; the
+        // sentinel makes DecodeCapped fail closed instead of skipping it.
+        return ParseFilterValue(value, objectsByNumber, new HashSet<int>()) ?? [UnresolvedFilter];
     }
 
-    private static IReadOnlyList<string> ParseFilterValue(string value, Dictionary<int, string> objectsByNumber, int depth)
+    private static IReadOnlyList<string>? ParseFilterValue(
+        string value, Dictionary<int, string> objectsByNumber, HashSet<int> visited)
     {
-        if (depth > 3)
-            return [];
         var trimmed = value.TrimStart();
         if (trimmed.StartsWith('['))
         {
             var close = trimmed.IndexOf(']');
             var inside = close >= 0 ? trimmed[1..close] : trimmed[1..];
-            return ParseNames(inside);
+            return ParseFilterArray(inside, objectsByNumber, visited);
         }
         if (trimmed.StartsWith('/'))
         {
-            var end = 1;
-            while (end < trimmed.Length && char.IsLetterOrDigit(trimmed[end])) end++;
-            return end > 1 ? [NormalizeFilter(trimmed[1..end])] : [];
+            return TryReadPdfName(trimmed, 0, out var name, out _)
+                ? [NormalizeFilter(name)]
+                : null;
         }
         var (number, _) = ParseIndirectReference(trimmed);
-        if (number >= 0 && objectsByNumber.TryGetValue(number, out var target))
-            return ParseFilterValue(target, objectsByNumber, depth + 1);
-        return [];
+        if (number < 0)
+            return null;
+        var branch = new HashSet<int>(visited);
+        if (!branch.Add(number) || !objectsByNumber.TryGetValue(number, out var target))
+            return null;
+        return ParseFilterValue(target, objectsByNumber, branch);
     }
 
-    private static List<string> ParseNames(string text)
+    private static IReadOnlyList<string>? ParseFilterArray(
+        string inside, Dictionary<int, string> objectsByNumber, HashSet<int> visited)
     {
-        var names = new List<string>();
+        var filters = new List<string>();
         var index = 0;
-        while (index < text.Length)
+        while (index < inside.Length)
         {
-            var slash = text.IndexOf('/', index);
-            if (slash < 0)
-                break;
-            var end = slash + 1;
-            while (end < text.Length && char.IsLetterOrDigit(text[end])) end++;
-            if (end > slash + 1)
-                names.Add(NormalizeFilter(text[(slash + 1)..end]));
-            index = Math.Max(end, slash + 1);
+            var current = inside[index];
+            if (IsPdfWhitespace(current))
+            {
+                index++;
+                continue;
+            }
+            if (current == '/')
+            {
+                if (!TryReadPdfName(inside, index, out var name, out var end))
+                    return null;
+                filters.Add(NormalizeFilter(name));
+                index = end;
+                continue;
+            }
+            if (char.IsDigit(current))
+            {
+                var (number, _) = ParseIndirectReference(inside[index..]);
+                if (number < 0)
+                    return null;
+                var branch = new HashSet<int>(visited);
+                if (!branch.Add(number) || !objectsByNumber.TryGetValue(number, out var target))
+                    return null;
+                var resolved = ParseFilterValue(target, objectsByNumber, branch);
+                if (resolved is null)
+                    return null;
+                filters.AddRange(resolved);
+                var cursor = index;
+                while (cursor < inside.Length && char.IsDigit(inside[cursor])) cursor++;
+                while (cursor < inside.Length && IsPdfWhitespace(inside[cursor])) cursor++;
+                while (cursor < inside.Length && char.IsDigit(inside[cursor])) cursor++;
+                while (cursor < inside.Length && IsPdfWhitespace(inside[cursor])) cursor++;
+                if (cursor >= inside.Length || inside[cursor] != 'R')
+                    return null;
+                index = cursor + 1;
+                continue;
+            }
+            return null;
         }
-        return names;
+        return filters;
     }
 
+    /// <summary>EarlyChange as PdfPig reads it: default true, 0/1 from DecodeParms (direct or indirect). Null when present but unresolvable.</summary>
+    private static bool? ResolveLzwEarlyChange(string dictText, Dictionary<int, string> objectsByNumber)
+    {
+        var direct = ParseEarlyChangeValue(FindValueToken(dictText, "EarlyChange"));
+        if (direct is not null)
+            return direct >= 0 ? direct == 1 : null;
+        var parms = FindValueToken(dictText, "DecodeParms") ?? FindValueToken(dictText, "DP");
+        if (parms is null)
+            return true;
+        var trimmed = parms.TrimStart();
+        string? parmsText = null;
+        if (trimmed.StartsWith('/'))
+        {
+            return null;
+        }
+        if (trimmed.Length > 0 && char.IsDigit(trimmed[0]))
+        {
+            var (number, _) = ParseIndirectReference(trimmed);
+            if (number < 0 || !objectsByNumber.TryGetValue(number, out parmsText))
+                return null;
+        }
+        else
+        {
+            parmsText = trimmed;
+        }
+        var nested = ParseEarlyChangeValue(FindValueToken(parmsText, "EarlyChange"));
+        return nested is null ? true : nested >= 0 ? nested == 1 : null;
+    }
+
+    private static int? ParseEarlyChangeValue(string? value)
+    {
+        if (value is null)
+            return null;
+        var trimmed = value.TrimStart();
+        var end = 0;
+        while (end < trimmed.Length && char.IsDigit(trimmed[end])) end++;
+        if (end == 0 || !int.TryParse(trimmed[..end], out var parsed))
+            return -1;
+        return parsed is 0 or 1 ? parsed : -1;
+    }
     private static string NormalizeFilter(string name) => name switch
     {
         "FlateDecode" or "Fl" => "FlateDecode",
@@ -337,6 +502,8 @@ internal static class PdfStreamScanner
         "ASCIIHexDecode" or "AHx" => "ASCIIHexDecode",
         "RunLengthDecode" or "RL" => "RunLengthDecode",
         "LZWDecode" or "LZW" => "LZWDecode",
+        "DCTDecode" or "DCT" => "DCTDecode",
+        "CCITTFaxDecode" or "CCF" => "CCITTFaxDecode",
         _ => name
     };
 
@@ -367,17 +534,19 @@ internal static class PdfStreamScanner
         }
     }
 
-    private static long? DecodeCapped(byte[] data, IReadOnlyList<string> filters, long budget, CancellationToken ct)
+    private static long DecodeCapped(byte[] data, IReadOnlyList<string> filters, bool? earlyChange, long budget, CancellationToken ct)
     {
         if (budget < 0)
             throw new InvalidDataException(CapExceededMessage);
-        var decoded = DecodeToBytes(data, filters, budget, ct, out var unsupported);
-        if (unsupported)
-            return null;
-        return decoded?.Length ?? 0;
+        var decoded = DecodeToBytes(data, filters, budget, ct, earlyChange, out var unsupported);
+        // Fail closed: an unknown filter, an unresolvable reference, or a
+        // stream our decoders cannot read must not skip the cap silently.
+        if (unsupported || decoded is null)
+            throw new InvalidDataException("Unsupported or unresolvable PDF stream.");
+        return decoded.Length;
     }
 
-    private static byte[]? DecodeToBytes(byte[] data, IReadOnlyList<string> filters, long budget, CancellationToken ct, out bool unsupported)
+    private static byte[]? DecodeToBytes(byte[] data, IReadOnlyList<string> filters, long budget, CancellationToken ct, bool? earlyChange, out bool unsupported)
     {
         unsupported = false;
         try
@@ -400,6 +569,14 @@ internal static class PdfStreamScanner
                     case "RunLengthDecode":
                         current = DecodeRunLength(current, budget, ct);
                         break;
+                    case "LZWDecode":
+                        if (earlyChange is null)
+                        {
+                            unsupported = true;
+                            return null;
+                        }
+                        current = DecodeLzw(current, budget, ct, earlyChange.Value);
+                        break;
                     default:
                         unsupported = true;
                         return null;
@@ -421,9 +598,76 @@ internal static class PdfStreamScanner
         }
     }
 
-    private static byte[]? DecodeToBytes(byte[] data, IReadOnlyList<string> filters, long budget, CancellationToken ct) =>
-        DecodeToBytes(data, filters, budget, ct, out _);
+    private static byte[]? DecodeToBytes(byte[] data, IReadOnlyList<string> filters, long budget, CancellationToken ct, bool? earlyChange = null) =>
+        DecodeToBytes(data, filters, budget, ct, earlyChange, out _);
 
+    /// <summary>PDF LZWDecode, counting output against the budget. Code length grows at the EarlyChange point PdfPig uses (verified against its LzwFilter).</summary>
+    private static byte[] DecodeLzw(byte[] data, long budget, CancellationToken ct, bool earlyChange)
+    {
+        using var output = new MemoryStream();
+        var dictionary = new List<byte[]>(4096);
+        void Reset()
+        {
+            dictionary.Clear();
+            for (var i = 0; i < 256; i++)
+                dictionary.Add([(byte)i]);
+            dictionary.Add([]);
+            dictionary.Add([]);
+        }
+        Reset();
+        var codeLength = 9;
+        byte[]? previous = null;
+        var bitPosition = 0;
+        int ReadCode(int length)
+        {
+            if (bitPosition + length > data.Length * 8)
+                return -1;
+            var value = 0;
+            for (var i = 0; i < length; i++)
+            {
+                value = (value << 1) | ((data[bitPosition >> 3] >> (7 - (bitPosition & 7))) & 1);
+                bitPosition++;
+            }
+            return value;
+        }
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var code = ReadCode(codeLength);
+            if (code < 0)
+                break;
+            if (code == 256)
+            {
+                Reset();
+                codeLength = 9;
+                previous = null;
+                continue;
+            }
+            if (code == 257)
+                break;
+            byte[] entry;
+            if (code < dictionary.Count)
+                entry = dictionary[code];
+            else if (code == dictionary.Count && previous is not null)
+                entry = previous.Concat(new[] { previous[0] }).ToArray();
+            else
+                throw new InvalidDataException();
+            if (entry.Length == 0)
+                throw new InvalidDataException();
+            if (output.Length + entry.Length > budget)
+                throw new InvalidDataException(CapExceededMessage);
+            output.Write(entry);
+            if (previous is not null && dictionary.Count < 4096)
+            {
+                dictionary.Add(previous.Concat(new[] { entry[0] }).ToArray());
+                var threshold = (1 << codeLength) - (earlyChange ? 1 : 0);
+                if (codeLength < 12 && dictionary.Count == threshold)
+                    codeLength++;
+            }
+            previous = entry;
+        }
+        return output.ToArray();
+    }
     /// <summary>Decodes a filter chain counting output bytes; throws the cap exception past budget. Null on corrupt/unsupported data.</summary>
     private static byte[] InflateCapped(byte[] data, long budget, CancellationToken ct)
     {
@@ -579,20 +823,49 @@ internal static class PdfStreamScanner
     {
         number = -1;
         bodyStart = objAt + 3;
-        // Scan backwards: <num> <gen> obj
+        // Scan backwards over PDF whitespace and comments: <num> <gen> obj
+        // may be separated by newlines, tabs, or % comments, all of which
+        // PdfPig accepts via the xref table.
         var cursor = objAt - 1;
-        while (cursor >= 0 && text[cursor] == ' ') cursor--;
+        if (!SkipPdfSpaceBackward(text, ref cursor) || cursor < 0 || !char.IsDigit(text[cursor]))
+            return false;
         var genEnd = cursor + 1;
         while (cursor >= 0 && char.IsDigit(text[cursor])) cursor--;
         if (genEnd == cursor + 1)
             return false;
-        if (cursor < 0 || text[cursor] is not (' ' or '\t' or '\r' or '\n'))
+        if (!SkipPdfSpaceBackward(text, ref cursor) || cursor < 0 || !char.IsDigit(text[cursor]))
             return false;
-        while (cursor >= 0 && char.IsWhiteSpace(text[cursor])) cursor--;
         var numEnd = cursor + 1;
         while (cursor >= 0 && char.IsDigit(text[cursor])) cursor--;
         if (numEnd == cursor + 1)
             return false;
+        if (cursor >= 0 && char.IsLetter(text[cursor]))
+            return false;
         return int.TryParse(text[(cursor + 1)..numEnd], out number);
+    }
+
+    private static bool SkipPdfSpaceBackward(string text, ref int cursor)
+    {
+        var skipped = false;
+        while (true)
+        {
+            while (cursor >= 0 && IsPdfWhitespace(text[cursor]))
+            {
+                cursor--;
+                skipped = true;
+            }
+            if (cursor < 0)
+                return skipped;
+            // A comment runs from % to end-of-line; when scanning backwards
+            // the cursor sits at its last char, so jump to just before %.
+            var lineStart = cursor;
+            while (lineStart >= 0 && text[lineStart] is not ('\r' or '\n')) lineStart--;
+            var start = lineStart + 1;
+            var percent = text.IndexOf('%', start, cursor - start + 1);
+            if (percent < 0)
+                return skipped;
+            cursor = percent - 1;
+            skipped = true;
+        }
     }
 }

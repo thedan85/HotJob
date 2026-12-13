@@ -26,6 +26,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using hotjob.Configuration;
+using System.Security.Cryptography;
 using hotjob.Services.Email;
 using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Account.EmailVerification;
@@ -274,29 +275,7 @@ try
     if (Directory.Exists(legacyRoot)
         && !string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(privateRoot), StringComparison.OrdinalIgnoreCase))
     {
-        foreach (var legacyFile in Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories))
-        {
-            var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            if (!File.Exists(destination))
-            {
-                File.Move(legacyFile, destination);
-            }
-            else if (new FileInfo(destination).Length == new FileInfo(legacyFile).Length)
-            {
-                // Destination was already migrated by an earlier partial run:
-                // verify by size, then remove the anonymously served copy.
-                File.Delete(legacyFile);
-            }
-            else
-            {
-                throw new InvalidOperationException(
-                    $"CV migration destination already exists with a different size: {destination}");
-            }
-        }
-
-        if (Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories).Any())
-            throw new InvalidOperationException("Legacy CV files remain under wwwroot after migration.");
+        LegacyCvMigrator.Migrate(legacyRoot, privateRoot);
     }
 }
 catch (Exception exception)
@@ -386,3 +365,47 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+internal static class LegacyCvMigrator
+{
+    public static void Migrate(string legacyRoot, string privateRoot)
+    {
+        foreach (var legacyFile in Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (!File.Exists(destination))
+            {
+                File.Move(legacyFile, destination);
+            }
+            else if (SameContentHash(destination, legacyFile))
+            {
+                // Destination was already migrated by an earlier partial run:
+                // verify by SHA256 (same length is not enough), then remove
+                // the anonymously served copy.
+                File.Delete(legacyFile);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"CV migration destination already exists with different content: {destination}");
+            }
+        }
+
+        if (Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories).Any())
+            throw new InvalidOperationException("Legacy CV files remain under wwwroot after migration.");
+    }
+
+    private static bool SameContentHash(string firstPath, string secondPath)
+    {
+        if (new FileInfo(firstPath).Length != new FileInfo(secondPath).Length)
+            return false;
+        return HashFile(firstPath).AsSpan().SequenceEqual(HashFile(secondPath));
+    }
+
+    private static byte[] HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SHA256.HashData(stream);
+    }
+}

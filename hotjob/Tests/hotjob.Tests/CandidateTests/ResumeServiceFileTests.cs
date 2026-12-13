@@ -355,6 +355,84 @@ public sealed partial class ResumeServiceTests
         Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadFileAsync_DrainDeleteFailure_KeepsPlainRetry_UnlessDeleteSucceeded(bool deleteSucceeds)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, deleteSucceeds ? "drain-ok@example.test" : "drain-fail@example.test");
+        var real = new CvFileStorage(files.Root, Microsoft.Extensions.Logging.Abstractions.NullLogger<CvFileStorage>.Instance);
+        var storage = new DrainStorage(real, deleteSucceeds);
+        var service = new ResumeService(fx.Db, storage, TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ResumeService>.Instance);
+        var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+        var url = await UploadPdfAsync(service, userId, created.Data!.Id);
+        var resume = await fx.Db.Resumes.FindAsync(created.Data.Id);
+        resume!.FileUrl = null;
+        await fx.Db.SaveChangesAsync();
+        storage.Pending.Add("recheck:" + url);
+
+        await using var replacement = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+        var result = await service.UploadFileAsync(userId, created.Data.Id, "new.pdf", replacement.Length, replacement);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        if (deleteSucceeds)
+        {
+            Assert.Contains(url, storage.Completed);
+            Assert.DoesNotContain(url, storage.Pending);
+            Assert.False(File.Exists(files.PathFor(url)));
+        }
+        else
+        {
+            Assert.DoesNotContain(url, storage.Completed);
+            Assert.Contains(url, storage.Pending);
+            Assert.True(File.Exists(files.PathFor(url)));
+        }
+    }
+    private sealed class DrainStorage(ICvFileStorage inner, bool deleteSucceeds) : ICvFileStorage
+    {
+        public List<string> Pending { get; } = [];
+        public List<string> Completed { get; } = [];
+
+        public Task<ServiceResult<string>> SaveAsync(
+            int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
+            inner.SaveAsync(candidateId, fileName, length, content, cancellationToken);
+
+        public async Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            if (deleteSucceeds)
+                return await inner.DeleteAsync(relativeUrl, cancellationToken);
+            // Mirrors real CvFileStorage: an IO failure records a plain retry entry.
+            Pending.Add(relativeUrl!);
+            return false;
+        }
+
+        public bool TryResolvePath(string? relativeUrl, out string fullPath) =>
+            inner.TryResolvePath(relativeUrl, out fullPath);
+
+        public Task RecordPendingDeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            if (!string.IsNullOrWhiteSpace(relativeUrl))
+                Pending.Add("recheck:" + relativeUrl);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> ReadPendingRecheckUrlsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(Pending
+                .Where(line => line.StartsWith("recheck:", StringComparison.Ordinal))
+                .Select(line => line["recheck:".Length..])
+                .Distinct(StringComparer.Ordinal).ToList());
+
+        public Task CompletePendingRecheckAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            Completed.Add(relativeUrl!);
+            Pending.RemoveAll(line => string.Equals(line, relativeUrl, StringComparison.Ordinal)
+                || string.Equals(line, "recheck:" + relativeUrl, StringComparison.Ordinal));
+            return Task.CompletedTask;
+        }
+    }
         private sealed class FailingCleanupStorage(bool canceled, ICvFileStorage? inner = null) : ICvFileStorage
     {
         public Task<ServiceResult<string>> SaveAsync(
