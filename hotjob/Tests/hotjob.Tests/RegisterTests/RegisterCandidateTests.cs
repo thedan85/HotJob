@@ -2,9 +2,12 @@ using hotjob.Data;
 using hotjob.DTOs.Authentication;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using System.Data.Common;
 using hotjob.Tests.Support;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace hotjob.Tests;
 
@@ -234,6 +237,62 @@ public sealed class RegisterCandidateTests
         Assert.Null(employerForm.Data.CompanyProfileId);
     }
 
+
+    [Fact]
+    public async Task Register_UniqueViolationAfterCreate_RivalCommittedOnRollback_ReturnsGenericAccepted()
+    {
+        var connectionString = $"Data Source=register-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var winnerFx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        ApplicationUser? rival = null;
+        var throwOnSave = new ThrowOnceOnCandidateSaveInterceptor();
+        var commitOnRollback = new CommitRivalOnRollbackInterceptor(async () =>
+        {
+            rival = new ApplicationUser
+            {
+                UserName = "race@example.com",
+                Email = "race@example.com",
+                EmailConfirmed = false,
+                IsActive = true
+            };
+            var created = await winnerFx.UserManager.CreateAsync(rival, "Str0ng!Pass1");
+            Assert.True(created.Succeeded, string.Join("; ", created.Errors.Select(error => error.Description)));
+        });
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(
+                options => options.AddInterceptors(throwOnSave, commitOnRollback)),
+            connectionString);
+
+        // CreateAsync succeeds (user insert save passes); the save that flushes the
+        // added Candidate throws a unique-violation DbUpdateException, and the rival
+        // registration commits in the rollback gap, like a concurrent request.
+        var result = await racingFx.Service.RegisterAsync(ValidCandidate("race@example.com"));
+
+        Assert.Equal(1, throwOnSave.Runs);
+        Assert.NotNull(rival);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.NotEqual(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.True(Guid.TryParse(result.Data!.UserId, out _),
+            $"UserId should be Guid-formatted, got '{result.Data.UserId}'");
+        Assert.NotEqual(rival!.Id, result.Data.UserId);
+        Assert.Equal("race@example.com", result.Data.Email);
+        Assert.True(result.Data.HasCandidateProfile);
+        Assert.False(result.Data.HasEmployerProfile);
+        Assert.Null(result.Data.CompanyProfileId);
+
+        // Indistinguishable from the sequential duplicate path.
+        var sequential = await racingFx.Service.RegisterAsync(ValidCandidate("race@example.com"));
+        Assert.True(sequential.Success, string.Join("; ", sequential.Errors));
+        Assert.Equal(sequential.Data!.Email, result.Data.Email);
+        Assert.Equal(sequential.Data.HasCandidateProfile, result.Data.HasCandidateProfile);
+        Assert.Equal(sequential.Data.HasEmployerProfile, result.Data.HasEmployerProfile);
+        Assert.Equal(sequential.Data.CompanyProfileId, result.Data.CompanyProfileId);
+        Assert.Equal(sequential.Data.VerificationEmailSent, result.Data.VerificationEmailSent);
+        Assert.NotEqual(sequential.Data.UserId, result.Data.UserId);
+
+        Assert.Equal(1, await racingFx.Db.Users.CountAsync(user => user.Email == "race@example.com"));
+        Assert.Equal(0, await racingFx.Db.Candidates.CountAsync());
+    }
+
     private sealed class CountingPasswordHasher : IPasswordHasher<ApplicationUser>
     {
         private readonly IPasswordHasher<ApplicationUser> inner = new PasswordHasher<ApplicationUser>();
@@ -248,6 +307,43 @@ public sealed class RegisterCandidateTests
         {
             VerifyCount++;
             return inner.VerifyHashedPassword(user, hashedPassword, providedPassword);
+        }
+    }
+
+    /// <summary>Throws once, on the first save carrying an Added Candidate (after CreateAsync succeeded).</summary>
+    private sealed class ThrowOnceOnCandidateSaveInterceptor : SaveChangesInterceptor
+    {
+        private int runs;
+
+        public int Runs => Volatile.Read(ref runs);
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<Candidate>()
+                    .Any(entry => entry.State == EntityState.Added)
+                && Interlocked.Exchange(ref runs, 1) == 0)
+            {
+                throw new DbUpdateException(
+                    "Simulated unique-violation save failure.",
+                    new Exception("UNIQUE constraint failed: AspNetUsers.NormalizedEmail"));
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>Commits the rival registration once the racing transaction has rolled back.</summary>
+    private sealed class CommitRivalOnRollbackInterceptor(Func<Task> action) : DbTransactionInterceptor
+    {
+        public override async Task TransactionRolledBackAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            await action();
         }
     }
 

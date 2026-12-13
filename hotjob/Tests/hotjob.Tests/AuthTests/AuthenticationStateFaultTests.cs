@@ -48,7 +48,7 @@ public sealed class AuthenticationStateFaultTests
         Assert.Contains("Change password", await ui.HtmlAsync());
     }
 
-    // Every async-void auth handler must use the OCE-excluding catch so cancellation is not swallowed.
+    // Every async-void auth handler must catch all exceptions (cancellation included): nothing may escape async void.
     [Theory]
     [InlineData("Pages/AccountSecurity.razor")]
     [InlineData("Pages/JobDetail.razor")]
@@ -65,7 +65,7 @@ public sealed class AuthenticationStateFaultTests
     [InlineData("Pages/Employer/Company.razor")]
     [InlineData("Pages/Employer/Interviews.razor")]
     [InlineData("Pages/Employer/Jobs.razor")]
-    public void Handler_ExcludesOperationCanceledException(string relativePath)
+    public void Handler_CatchesAllExceptions(string relativePath)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         string? source = null;
@@ -79,8 +79,11 @@ public sealed class AuthenticationStateFaultTests
         if (source is null) return; // Source tree not present (packaged test run).
         var handlerAt = source.IndexOf("private async void OnAuthenticationStateChanged", StringComparison.Ordinal);
         Assert.True(handlerAt >= 0, $"{relativePath} has no async-void auth handler.");
-        var segment = source[handlerAt..Math.Min(source.Length, handlerAt + 4000)];
-        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", segment);
+        var handlerEnd = source.IndexOf("\n    }", handlerAt, StringComparison.Ordinal);
+        Assert.True(handlerEnd > handlerAt, $"{relativePath} auth handler has no closing brace.");
+        var segment = source[handlerAt..handlerEnd];
+        Assert.Contains("catch (Exception)", segment);
+        Assert.DoesNotContain("when (ex is not OperationCanceledException)", segment);
     }
 
     private sealed class CapturingSyncContext : SynchronizationContext

@@ -116,6 +116,15 @@ public sealed class AccountService(
         {
             await transaction.RollbackAsync(cancellationToken);
             logger.LogWarning(exception, "Registration database conflict for {Email}.", request.Email);
+            // A concurrent registration of this email may have committed while
+            // this transaction ran: answer exactly like the sequential duplicate
+            // path, or the Conflict below leaks that the email exists.
+            if (IsUniqueConstraintViolation(exception)
+                && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
+            {
+                return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
+            }
+
             return ServiceResult<RegisteredAccountResponse>.Fail(
                 IsUniqueConstraintViolation(exception) ? ServiceErrorType.Conflict : ServiceErrorType.Validation,
                 IsUniqueConstraintViolation(exception)

@@ -196,9 +196,9 @@
                 }
             });
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception)
         {
-            // The circuit is gone or the auth-state read faulted; there is nothing left to update.
+            // The circuit is gone or the auth-state read faulted; there is nothing left to update: async void, nothing may escape.
         }
     }
 

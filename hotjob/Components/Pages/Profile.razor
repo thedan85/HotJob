@@ -482,9 +482,9 @@ else
                 });
             }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception)
         {
-            // A faulted auth-state task or load must not tear down the circuit.
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 
