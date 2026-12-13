@@ -351,7 +351,8 @@ public sealed class JobService(
             catch (Exception)
             {
                 // A failed delete would otherwise stay pending and retry on the next circuit save.
-                dbContext.Entry(job).State = EntityState.Detached;
+                // Detach the whole graph: Remove(job) also marked tracked skills/mappings Deleted.
+                DetachJobGraph(job);
                 throw;
             }
             logger.LogInformation("Employer {EmployerId} deleted draft job {JobId}.", employer.Id, job.Id);
@@ -1466,12 +1467,12 @@ public sealed class JobService(
                     jobSkill => resumeSkillIds.Contains(jobSkill.SkillId)),
                 TotalSkillCount = job.JobSkills.Count(),
                 TotalWeight = job.JobSkills.Sum(jobSkill => jobSkill.ImportanceWeight),
-                // Same per-skill credit ScoreAsync applies: full when MinYears is 0, else
+                // Same per-skill credit ScoreAsync applies: full when MinYears is not positive, else
                 // capped at resumeYears/MinYears — so projection ranking matches displayed scores.
                 MatchedWeight = job.JobSkills
                     .Where(jobSkill => resumeSkillIds.Contains(jobSkill.SkillId))
                     .Sum(jobSkill => jobSkill.ImportanceWeight *
-                        (jobSkill.MinYears == 0
+                        (jobSkill.MinYears <= 0
                             ? 1d
                             : Math.Min(1d, (double)dbContext.ResumeSkills
                                 .Where(resumeSkill => resumeSkill.ResumeId == resumeId && resumeSkill.SkillId == jobSkill.SkillId)
