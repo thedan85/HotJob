@@ -729,8 +729,6 @@ public sealed class AdminAuditFixesTests
             var text = File.ReadAllText(file);
             if (!text.Contains("@page", StringComparison.Ordinal))
                 continue;
-            if (Path.GetFileName(file) == "AdminModel.razor")
-                continue; // owned by the ML cluster
             routed++;
             Assert.Contains("@attribute [Authorize(Roles = \"Admin\")]", text);
         }
