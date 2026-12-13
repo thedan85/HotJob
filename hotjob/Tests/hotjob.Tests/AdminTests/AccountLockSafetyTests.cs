@@ -261,6 +261,66 @@ public sealed class AccountLockSafetyTests
         Assert.True(session.IsAuthenticated);
     }
 
+    [Fact]
+    public async Task Circuit_DoesNotClearSessionReplacedDuringRevalidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync("user@example.com");
+        var session = new AuthSession();
+        var provider = new HotJobAuthStateProvider(session, fx.TokenService);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        // Rotate the stamp so the captured session fails revalidation.
+        Assert.True((await fx.UserManager.UpdateSecurityStampAsync(user)).Succeeded);
+
+        var replaced = false;
+        var factory = new ReplacingScopeFactory(
+            fx.Services.GetRequiredService<IServiceScopeFactory>(),
+            () =>
+            {
+                if (replaced) return;
+                replaced = true;
+                // Interleave: a fresh sign-in (same user, new stamp) lands while
+                // this revalidation is between capture and its sign-out decision.
+                Assert.True(provider.SignIn(Tokens(fx, user)));
+            });
+        var handler = new AccountStatusCircuitHandler(
+            session,
+            provider,
+            factory,
+            TimeProvider.System,
+            NullLogger<AccountStatusCircuitHandler>.Instance);
+
+        var result = await handler.RevalidateAsync(CancellationToken.None);
+
+        Assert.True(replaced);
+        Assert.False(result);
+        // Old code signed out unconditionally here (same user), clearing the
+        // replacement session; the snapshot guard must preserve it.
+        Assert.True(session.IsAuthenticated);
+    }
+
+    private sealed class ReplacingScopeFactory(IServiceScopeFactory inner, Action onDbContext) : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => new ReplacingScope(inner.CreateScope(), onDbContext);
+
+        private sealed class ReplacingScope(IServiceScope innerScope, Action callback) : IServiceScope
+        {
+            public IServiceProvider ServiceProvider => new ReplacingProvider(innerScope.ServiceProvider, callback);
+            public void Dispose() => innerScope.Dispose();
+        }
+
+        private sealed class ReplacingProvider(IServiceProvider innerProvider, Action callback) : IServiceProvider
+        {
+            public object? GetService(Type serviceType)
+            {
+                if (serviceType == typeof(ApplicationDbContext))
+                    callback();
+                return innerProvider.GetService(serviceType);
+            }
+        }
+    }
+
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)
     {
         var claims = new List<Claim>();

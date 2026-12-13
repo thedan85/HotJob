@@ -40,8 +40,7 @@ public sealed class AccountStatusCircuitHandler(
     /// </summary>
     public async Task<bool> RevalidateAsync(CancellationToken cancellationToken)
     {
-        var tokens = session.Tokens;
-        var snapshot = authStateProvider.CaptureSession();
+        var (tokens, snapshot) = authStateProvider.CaptureSessionTokens();
         var userId = tokens?.UserId;
         if (string.IsNullOrEmpty(userId))
             return true;
@@ -66,11 +65,11 @@ public sealed class AccountStatusCircuitHandler(
         if (account is { IsActive: true } && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 
-        // Only sign out if the same user is still on the circuit (they may have switched meanwhile).
-        if (session.Tokens?.UserId == userId)
+        // Snapshot-guarded: a session replaced during the DB read (even for the
+        // same user, revision differs) is never cleared by this stale tick.
+        if (authStateProvider.TrySignOutSession(snapshot))
         {
             logger.LogInformation("Signing out circuit for user {UserId}: account disabled or its sessions were ended.", userId);
-            authStateProvider.SignOut();
         }
 
         return false;

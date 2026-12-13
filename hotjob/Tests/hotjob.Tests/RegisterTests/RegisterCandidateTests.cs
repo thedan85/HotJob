@@ -109,7 +109,7 @@ public sealed class RegisterCandidateTests
         var second = await fx.Service.RegisterAsync(ValidCandidate("boss-dup@example.com"));
 
         Assert.True(second.Success, string.Join("; ", second.Errors));
-        Assert.Equal("", second.Data!.UserId);
+        Assert.True(Guid.TryParse(second.Data!.UserId, out _), $"UserId should be Guid-formatted, got '{second.Data.UserId}'");
         Assert.Equal("boss-dup@example.com", second.Data.Email);
         Assert.True(second.Data.HasCandidateProfile);
         Assert.False(second.Data.HasEmployerProfile);

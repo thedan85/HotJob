@@ -32,7 +32,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance, seedCatalog: true);
 
         var company = await fx.Db.CompanyProfiles.SingleAsync(c => c.CompanyName == "Acme Corp");
         Assert.Equal(CompanyStatus.Approved, company.Status);
@@ -53,8 +53,8 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance,
-            seedCatalog: false);
+        // No seedCatalog argument: the safe default (false) must skip catalog users.
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
 
         Assert.NotNull(await fx.UserManager.FindByEmailAsync("employer@example.com"));
         Assert.NotNull(await fx.UserManager.FindByEmailAsync("candidate@example.com"));
@@ -68,7 +68,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance, seedCatalog: true);
 
         var job = await fx.Db.JobPostings
             .Include(j => j.JobSkills)
@@ -94,7 +94,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance, seedCatalog: true);
 
         var candidateUser = await fx.UserManager.FindByEmailAsync("candidate@example.com");
         Assert.NotNull(candidateUser);
@@ -117,13 +117,13 @@ public sealed class DemoSeederTests
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
         var seed = DemoSeed();
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
         var applicationCount = await fx.Db.Applications.CountAsync();
         var jobCount = await fx.Db.JobPostings.CountAsync();
         var candidateCount = await fx.Db.Candidates.CountAsync();
         var resumeCount = await fx.Db.Resumes.CountAsync();
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
 
         Assert.Equal(1, await fx.Db.CompanyProfiles.CountAsync(c => c.CompanyName == "Acme Corp"));
         Assert.Equal(1, await fx.Db.JobPostings.CountAsync(j => j.Title == "Senior .NET Developer"));
@@ -142,7 +142,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance, seedCatalog: true);
 
         var company = await fx.Db.CompanyProfiles.SingleAsync(c => c.CompanyName == "Acme Corp");
         var jobs = await fx.Db.JobPostings
@@ -168,7 +168,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, DemoSeed(), NullLogger.Instance, seedCatalog: true);
 
         var catalogCount = await fx.Db.CompanyProfiles.CountAsync(c => c.CompanyName != "Acme Corp");
         Assert.True(catalogCount >= 50, $"Expected at least 50 catalog companies, got {catalogCount}.");
@@ -201,11 +201,11 @@ public sealed class DemoSeederTests
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
         var seed = DemoSeed();
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
         var firstCount = await fx.Db.CompanyProfiles.CountAsync();
         var firstEmployers = await fx.Db.Employers.CountAsync();
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
 
         Assert.Equal(firstCount, await fx.Db.CompanyProfiles.CountAsync());
         Assert.Equal(firstEmployers, await fx.Db.Employers.CountAsync());
@@ -217,7 +217,7 @@ public sealed class DemoSeederTests
         await using var fx = await TestFixture.CreateAsync();
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, new SeedOptions(), NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, new SeedOptions(), NullLogger.Instance, seedCatalog: true);
 
         Assert.Equal(0, await fx.Db.CompanyProfiles.CountAsync());
         Assert.Equal(0, await fx.Db.JobPostings.CountAsync());
@@ -230,7 +230,7 @@ public sealed class DemoSeederTests
         await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
         var seed = DemoSeed();
 
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
 
         var companyIds = await fx.Db.CompanyProfiles.Select(c => c.Id).ToListAsync();
         Assert.NotEmpty(companyIds);
@@ -242,7 +242,7 @@ public sealed class DemoSeederTests
         }
 
         var reviewCount = await fx.Db.Reviews.CountAsync();
-        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance);
+        await DemoSeeder.SeedAsync(fx.Db, fx.UserManager, fx.RoleManager, seed, NullLogger.Instance, seedCatalog: true);
         Assert.Equal(reviewCount, await fx.Db.Reviews.CountAsync());
     }
 }

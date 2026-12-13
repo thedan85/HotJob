@@ -207,6 +207,43 @@ public sealed class UpgradeToEmployerTests
     }
 
     [Fact]
+    public async Task OwnerRemovedMembership_CanUpgradeAgain()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var oldCompany = new CompanyProfile { CompanyName = "Old Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(oldCompany);
+        await fx.Db.SaveChangesAsync();
+        var user = await SeedCandidateAsync(fx);
+        // CompanyService.RemoveMemberAsync shape: Rejected + IsActive=false +
+        // DeactivatedByAdminId = removing owner's id.
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = oldCompany.Id,
+            FullName = "Candidate Person",
+            MembershipStatus = MembershipStatus.Rejected,
+            IsActive = false,
+            DeactivatedByAdminId = "owner-1",
+            DeactivatedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            DeactivationReason = "Removed by the company owner."
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await fx.Service.UpgradeToEmployerAsync(user.Id, new UpgradeToEmployerRequest
+        {
+            FullName = "Candidate Person",
+            CompanyName = "Fresh Co"
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var employer = await fx.Db.Employers.Include(e => e.Company).SingleAsync(e => e.UserId == user.Id);
+        Assert.Equal(MembershipStatus.Active, employer.MembershipStatus);
+        Assert.Equal("Fresh Co", employer.Company.CompanyName);
+        Assert.Null(employer.DeactivatedByAdminId);
+    }
+
+    [Fact]
     public async Task Upgrade_MissingCompany_ReturnsNotFound_AndNoEmployerProfile()
     {
         await using var fx = await TestFixture.CreateAsync();

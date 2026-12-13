@@ -278,11 +278,12 @@ await using (var scope = app.Services.CreateAsyncScope())
         logger,
         cancellationToken);
     // Roles always seed so a fresh database is usable (registration self-creates
-    // Candidate/Employer, but nobody creates Admin). Admin/demo USERS are gated:
+    // Candidate/Employer, but nobody creates Admin). Admin USERS are gated:
     // Development, or a one-off production bootstrap - run once with
     // Seed:Enabled=true and Seed__Admins__0__Email/__Password supplied from the
-    // environment, then restart with Seed:Enabled=false. Demo catalog users
-    // (hard-coded demo passwords) seed only in Development.
+    // environment, then restart with Seed:Enabled=false. The demo dataset
+    // (configured demo users fall back to known dev defaults if copied) seeds
+    // ONLY in Development: keep Seed:Demo passwords empty outside Development.
     await IdentitySeeder.SeedRolesAsync(
         services.GetRequiredService<RoleManager<IdentityRole>>(),
         logger,
@@ -297,6 +298,14 @@ await using (var scope = app.Services.CreateAsyncScope())
             seedOptions,
             logger,
             cancellationToken);
+    }
+    else
+    {
+        logger.LogInformation("Admin user seeding skipped: not Development and Seed:Enabled is false. For first-admin bootstrap, run once with Seed:Enabled=true.");
+    }
+
+    if (app.Environment.IsDevelopment())
+    {
         await DemoSeeder.SeedAsync(
             db,
             services.GetRequiredService<UserManager<ApplicationUser>>(),
@@ -304,15 +313,16 @@ await using (var scope = app.Services.CreateAsyncScope())
             seedOptions,
             logger,
             cancellationToken,
-            seedCatalog: app.Environment.IsDevelopment());
-    }
-    else
-    {
-        logger.LogInformation("Admin/demo user seeding skipped: not Development and Seed:Enabled is false. For first-admin bootstrap, run once with Seed:Enabled=true.");
+            seedCatalog: true);
     }
 }
 
 // Configure the HTTP request pipeline.
+// Opt-in trusted-proxy handling (default off): enable ForwardedHeaders with
+// KnownProxies/KnownNetworks naming the actual proxy hops before any
+// proxied deploy. Never trust-all. Runs first so RemoteIpAddress is the
+// real client IP when rate limiting partitions by IP.
+app.UseAuthForwardedHeaders(builder.Configuration);
 if (!app.Environment.IsDevelopment())
 {
     app.UseWhen(

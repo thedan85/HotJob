@@ -20,7 +20,7 @@ public static class DemoSeeder
         SeedOptions seed,
         ILogger logger,
         CancellationToken cancellationToken = default,
-        bool seedCatalog = true)
+        bool seedCatalog = false)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(userManager);

@@ -149,9 +149,10 @@ public sealed class AccountService(
         }
 
         // Built from the request only: never expose the existing account's id,
-        // profile type or company to an unauthenticated caller.
+        // profile type or company to an unauthenticated caller. The UserId is a
+        // fresh random Guid so it is format-indistinguishable from a real one.
         var response = new RegisteredAccountResponse(
-            string.Empty,
+            Guid.NewGuid().ToString(),
             request.Email.Trim(),
             request.AccountType == AccountType.Candidate,
             request.AccountType == AccountType.Employer,
@@ -312,11 +313,12 @@ public sealed class AccountService(
 
         var existingEmployer = await dbContext.Employers
             .FirstOrDefaultAsync(profile => profile.UserId == userId, cancellationToken);
-        // Admin-deactivated rows are never reusable: the UI also blocks them, and
-        // reusing one would erase the deactivation audit fields.
-        if (existingEmployer is not null
-            && (existingEmployer.DeactivatedByAdminId is not null
-                || existingEmployer is { IsActive: true, MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending }))
+        // Active/Pending rows block reuse whether active or admin-deactivated
+        // (the UI blocks them too; reuse would erase audit fields). Rejected
+        // rows - including owner-removed members, who carry DeactivatedByAdminId
+        // with Status=Rejected - stay reusable.
+        if (existingEmployer is { MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending }
+            && (existingEmployer.IsActive || existingEmployer.DeactivatedByAdminId is not null))
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "You are already an employer.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);

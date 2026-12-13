@@ -1,10 +1,13 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Configuration;
 
 namespace hotjob.Services.Authentication;
 
@@ -27,23 +30,90 @@ public static class AuthRateLimiter
 
     internal const string EmailItemKey = "AuthRateEmail";
 
-    // One fixed-window limiter per partition key (same retention as framework partitions).
-    private sealed class EmailLimiterHolder
-    {
-        private readonly ConcurrentDictionary<string, FixedWindowRateLimiter> limiters = new(StringComparer.Ordinal);
+    internal const int MaxBodyBytes = 8192;
 
-        public RateLimitLease AttemptAcquire(string partitionKey) =>
-            limiters.GetOrAdd(partitionKey, static _ => new FixedWindowRateLimiter(new FixedWindowRateLimiterOptions
+    // Bounded per-key limiters: idle entries are swept+disposed after one idle
+    // window, and beyond the partition cap new keys share a single overflow
+    // bucket, so distinct attacker-controlled emails cannot grow memory.
+    internal sealed class EmailLimiterHolder
+    {
+        internal const int DefaultMaxPartitions = 10_000;
+        private const string OverflowKey = "overflow:partitions";
+
+        private sealed class Entry(FixedWindowRateLimiter limiter)
+        {
+            public FixedWindowRateLimiter Limiter { get; } = limiter;
+            public long LastUsedTicks;
+        }
+
+        private readonly ConcurrentDictionary<string, Entry> limiters = new(StringComparer.Ordinal);
+        private readonly int maxPartitions;
+        private readonly TimeSpan window;
+        private readonly long idleTicks;
+        private readonly TimeProvider timeProvider;
+        private readonly object sweepGate = new();
+        private long nextSweepTicks;
+
+        internal EmailLimiterHolder()
+            : this(DefaultMaxPartitions, Window, TimeProvider.System)
+        {
+        }
+
+        internal EmailLimiterHolder(int maxPartitions, TimeSpan window, TimeProvider timeProvider)
+        {
+            this.maxPartitions = maxPartitions;
+            this.window = window;
+            idleTicks = window.Ticks;
+            this.timeProvider = timeProvider;
+        }
+
+        internal int Count => limiters.Count;
+
+        public RateLimitLease AttemptAcquire(string partitionKey)
+        {
+            var nowTicks = timeProvider.GetUtcNow().Ticks;
+            SweepIfDue(nowTicks);
+
+            if (!limiters.TryGetValue(partitionKey, out var entry))
             {
-                PermitLimit = EmailPermitLimit,
-                Window = Window,
-                QueueLimit = 0
-            })).AttemptAcquire(1);
+                var key = limiters.Count >= maxPartitions ? OverflowKey : partitionKey;
+                entry = limiters.GetOrAdd(key, _ => new Entry(new FixedWindowRateLimiter(
+                    new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = EmailPermitLimit,
+                        Window = window,
+                        QueueLimit = 0
+                    })));
+            }
+
+            Volatile.Write(ref entry.LastUsedTicks, nowTicks);
+            return entry.Limiter.AttemptAcquire(1);
+        }
+
+        private void SweepIfDue(long nowTicks)
+        {
+            if (nowTicks < Interlocked.Read(ref nextSweepTicks))
+                return;
+            lock (sweepGate)
+            {
+                if (nowTicks < nextSweepTicks)
+                    return;
+                nextSweepTicks = nowTicks + idleTicks;
+                foreach (var pair in limiters)
+                {
+                    if (nowTicks - Interlocked.Read(ref pair.Value.LastUsedTicks) > idleTicks
+                        && limiters.TryRemove(pair.Key, out var evicted))
+                    {
+                        evicted.Limiter.Dispose();
+                    }
+                }
+            }
+        }
     }
 
     public static IServiceCollection AddAuthRateLimiter(this IServiceCollection services)
     {
-        services.AddSingleton<EmailLimiterHolder>();
+        services.AddSingleton(_ => new EmailLimiterHolder());
         services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -84,8 +154,11 @@ public static class AuthRateLimiter
                 return;
             }
 
-            if (httpContext.Request.ContentLength is null or <= 8192)
-                await CaptureEmailAsync(httpContext).ConfigureAwait(false);
+            if (await CaptureEmailAsync(httpContext).ConfigureAwait(false))
+            {
+                httpContext.Response.StatusCode = StatusCodes.Status413RequestEntityTooLarge;
+                return;
+            }
 
             var holder = httpContext.RequestServices.GetService<EmailLimiterHolder>();
             if (holder is not null)
@@ -101,19 +174,44 @@ public static class AuthRateLimiter
             await next().ConfigureAwait(false);
         });
 
-    private static async Task CaptureEmailAsync(HttpContext httpContext)
+    // Returns true when the body exceeds MaxBodyBytes (caller answers 413).
+    // Reads at most MaxBodyBytes+1 bytes regardless of declared/chunked length,
+    // so capture is never unbounded. Keeps the LAST string email property,
+    // matching System.Text.Json model-binder duplicate-key semantics.
+    private static async Task<bool> CaptureEmailAsync(HttpContext httpContext)
     {
+        var counted = new MemoryStream();
         try
         {
             httpContext.Request.EnableBuffering();
-            using var reader = new StreamReader(httpContext.Request.Body, Encoding.UTF8,
-                detectEncodingFromByteOrderMarks: true, bufferSize: 4096, leaveOpen: true);
-            var body = await reader.ReadToEndAsync(httpContext.RequestAborted).ConfigureAwait(false);
-            httpContext.Request.Body.Position = 0;
+            var chunk = new byte[4096];
+            var total = 0;
+            while (true)
+            {
+                var read = await httpContext.Request.Body
+                    .ReadAsync(chunk.AsMemory(), httpContext.RequestAborted).ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                total += read;
+                if (total > MaxBodyBytes)
+                    return true;
+                counted.Write(chunk, 0, read);
+            }
 
-            using var doc = JsonDocument.Parse(body);
+            httpContext.Request.Body.Position = 0;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or IOException)
+        {
+            // Fall back to the IP partition; downstream binding reports the error.
+            try { httpContext.Request.Body.Position = 0; } catch (InvalidOperationException) { }
+            return false;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(counted.ToArray()).TrimStart('\uFEFF'));
             if (doc.RootElement.ValueKind != JsonValueKind.Object)
-                return;
+                return false;
             foreach (var property in doc.RootElement.EnumerateObject())
             {
                 if (!string.Equals(property.Name, "email", StringComparison.OrdinalIgnoreCase)
@@ -122,13 +220,38 @@ public static class AuthRateLimiter
                 var email = property.Value.GetString()?.Trim().ToLowerInvariant();
                 if (!string.IsNullOrEmpty(email) && email.Length <= 254)
                     httpContext.Items[EmailItemKey] = email;
-                break;
             }
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or IOException)
+        catch (JsonException)
         {
-            // Fall back to the IP partition; downstream binding reports bad JSON.
-            try { httpContext.Request.Body.Position = 0; } catch (InvalidOperationException) { }
+            // IP fallback partition applies.
         }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Opt-in trusted-proxy handling. Default (ForwardedHeaders:Enabled=false)
+    /// trusts nothing: RemoteIpAddress is the direct peer. Enable only when a
+    /// known proxy strips/spoofs client headers, listing every hop in
+    /// ForwardedHeaders:KnownProxies / KnownNetworks. Never trust-all.
+    /// </summary>
+    public static IApplicationBuilder UseAuthForwardedHeaders(
+        this IApplicationBuilder app, IConfiguration configuration)
+    {
+        if (!configuration.GetValue("ForwardedHeaders:Enabled", false))
+            return app;
+
+        var options = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor,
+            ForwardLimit = 1
+        };
+        foreach (var proxy in configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [])
+            options.KnownProxies.Add(IPAddress.Parse(proxy));
+        foreach (var network in configuration.GetSection("ForwardedHeaders:KnownNetworks").Get<string[]>() ?? [])
+            options.KnownIPNetworks.Add(System.Net.IPNetwork.Parse(network));
+
+        return app.UseForwardedHeaders(options);
     }
 }
