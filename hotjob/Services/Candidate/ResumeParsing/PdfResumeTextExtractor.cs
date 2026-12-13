@@ -132,7 +132,12 @@ internal static class PdfStreamScanner
                 DataStart = dataStart,
                 DataEnd = dataEnd
             });
-            position = Math.Min(endObjAt + 6, text.Length);
+            // Never jump over stream data: an object PdfPig reaches via xref
+            // may physically sit inside another stream's apparent data
+            // (phantom "endstream/endobj" desync). Collect every plausible
+            // header; stream boundaries are bounded later by resolved
+            // lengths in Slice(). Implausible hits fail TryParseHeader.
+            position = objAt + 3;
         }
 
         // Key by (number, generation): PdfPig resolves references through the

@@ -306,7 +306,70 @@ public sealed class ResumeDocumentSafetyTests
     {
         var pdf = BuildIndirectLengthPhantomPdf();
         var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
-        Assert.Equal(PdfStreamScanner.CapExceededMessage, ex.Message);
+        Assert.True(ex.Message == PdfStreamScanner.CapExceededMessage || ex.Message.Contains("Duplicate PDF object"), ex.Message);
+    }
+
+    [Fact]
+    public void PdfIndirectLengthEndstreamPhantom_Bypass_IsRejected()
+    {
+        var pdf = BuildIndirectLengthEndstreamPhantomPdf();
+        using (var document = PdfDocument.Open(pdf))
+        {
+            var text = document.GetPage(1).Text;
+            Assert.True(text.Length > 10_000_000, $"PdfPig extracted only {text.Length} chars");
+        }
+        var ex = Assert.Throws<InvalidDataException>(() => new PdfResumeTextExtractor().Extract(pdf, default));
+        Assert.True(ex.Message == PdfStreamScanner.CapExceededMessage || ex.Message.Contains("Duplicate PDF object"), ex.Message);
+    }
+
+    private static byte[] BuildIndirectLengthEndstreamPhantomPdf()
+    {
+        var bombPlain = System.Text.Encoding.ASCII.GetBytes("BT /F1 24 Tf 100 700 Td (" + new string('A', 11_500_000) + ") Tj ET");
+        var bombCompressed = ZlibCompress(bombPlain);
+        var fakeLength = 0;
+        byte[]? pdf = null;
+        for (var iteration = 0; iteration < 8 && pdf is null; iteration++)
+        {
+            var phantom = "endstream\nendobj\n" + $"6 0 obj\n<< /Length {fakeLength} /Filter /RunLengthDecode >>\nstream\n" + new string('x', 50);
+            var plain = System.Text.Encoding.ASCII.GetBytes(phantom);
+            var decoyData = StoredZlibCompress(plain);
+            using var output = new MemoryStream();
+            void Write(string value) => output.Write(System.Text.Encoding.ASCII.GetBytes(value));
+            var offsets = new long[11];
+            Write("%PDF-1.4\n");
+            offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+            offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
+            offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>\nendobj\n");
+            offsets[4] = output.Position;
+            Write("4 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n");
+            output.Write(decoyData);
+            Write("\nendstream\nendobj\n");
+            offsets[5] = output.Position;
+            Write($"5 0 obj\n<< /Length {bombCompressed.Length} /Filter /FlateDecode >>\nstream\n");
+            output.Write(bombCompressed);
+            output.Write(new byte[300]);
+            var bombEnd = output.Position;
+            Write("\nendstream\nendobj\n");
+            offsets[7] = output.Position; Write("7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+            offsets[10] = output.Position; Write($"10 0 obj\n{decoyData.Length}\nendobj\n");
+            var builtText = System.Text.Encoding.Latin1.GetString(output.ToArray());
+            var fakeHeader = $"6 0 obj\n<< /Length {fakeLength} /Filter /RunLengthDecode >>\nstream\n";
+            var fakeHeaderAt = builtText.IndexOf(fakeHeader, StringComparison.Ordinal);
+            Assert.True(fakeHeaderAt >= 0, "stored decoy payload must appear verbatim in the file");
+            var required = bombEnd - (fakeHeaderAt + fakeHeader.Length);
+            if (required == fakeLength)
+            {
+                var xref = output.Position;
+                Write("xref\n0 11\n0000000000 65535 f \n");
+                for (var i = 1; i <= 10; i++)
+                    Write(offsets[i] == 0 ? "0000000000 65535 f \n" : $"{offsets[i]:D10} 00000 n \n");
+                Write($"trailer\n<< /Size 11 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n");
+                pdf = output.ToArray();
+            }
+            else fakeLength = (int)required;
+        }
+        Assert.True(pdf is not null, "phantom fake length did not converge");
+        return pdf!;
     }
 
     [Fact]
@@ -450,7 +513,7 @@ public sealed class ResumeDocumentSafetyTests
             Write("%PDF-1.4\n");
             offsets[1] = output.Position; Write("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
             offsets[2] = output.Position; Write("2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n");
-            offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> /Contents 5 0 R >>\nendobj\n");
+            offsets[3] = output.Position; Write("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 7 0 R >> >> /Contents 5 0 R >>\nendobj\n");
             offsets[4] = output.Position;
             Write("4 0 obj\n<< /Length 10 0 R /Filter /FlateDecode >>\nstream\n");
             output.Write(decoyData);
