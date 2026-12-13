@@ -17,6 +17,7 @@ using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.Extensions.Logging;
+using MySqlConnector;
 
 namespace hotjob.Services.Job;
 
@@ -106,7 +107,13 @@ public sealed class JobService(
             await using var tx = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             // Re-read inside the transaction so parallel creates cannot both pass on a stale count.
             var currentEntitlement = await entitlementService.GetForCompanyAsync(
-                employer.CompanyProfileId, employer.IsOwner, cancellationToken) ?? entitlement;
+                employer.CompanyProfileId, employer.IsOwner, cancellationToken);
+            if (currentEntitlement is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<JobDetailResponse>.Fail(
+                    ServiceErrorType.Conflict, JobSlotLimitMessage(entitlement));
+            }
             if (!currentEntitlement.CanAddJob)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -121,6 +128,7 @@ public sealed class JobService(
             if (!detail.Success)
             {
                 await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
                 return detail;
             }
 
@@ -128,8 +136,15 @@ public sealed class JobService(
         }
         catch (Exception ex) when (IsQuotaRace(ex))
         {
+            logger.LogWarning(ex, "Job quota race while creating a job for company {CompanyId}; returning the quota conflict.", employer.CompanyProfileId);
+            DetachJobGraph(job);
             return ServiceResult<JobDetailResponse>.Fail(
                 ServiceErrorType.Conflict, JobSlotLimitMessage(entitlement));
+        }
+        catch (Exception)
+        {
+            DetachJobGraph(job);
+            throw;
         }
 
         logger.LogInformation("Employer {EmployerId} created job {JobId} with status {Status}.", employer.Id, job.Id, actualStatus);
@@ -201,7 +216,8 @@ public sealed class JobService(
         ServiceResult<JobDetailResponse> detail;
         try
         {
-            await using var tx = await dbContext.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
+            await using var tx = await dbContext.Database.BeginTransactionAsync(
+                reopening ? IsolationLevel.Serializable : IsolationLevel.ReadCommitted, cancellationToken);
 
             if (reopening)
             {
@@ -265,6 +281,7 @@ public sealed class JobService(
             if (!detail.Success)
             {
                 await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
                 return detail;
             }
 
@@ -272,11 +289,18 @@ public sealed class JobService(
         }
         catch (Exception ex) when (reopening && IsQuotaRace(ex))
         {
+            logger.LogWarning(ex, "Job quota race while reopening job {JobId} for company {CompanyId}; returning the quota conflict.", job.Id, employer.CompanyProfileId);
+            DetachJobGraph(job);
             return ServiceResult<JobDetailResponse>.Fail(
                 ServiceErrorType.Conflict,
                 reopenEntitlement is null
                     ? "You have used all your job slots on your plan. Upgrade to post more."
                     : JobSlotLimitMessage(reopenEntitlement));
+        }
+        catch (Exception)
+        {
+            DetachJobGraph(job);
+            throw;
         }
 
         logger.LogInformation("Employer {EmployerId} updated job {JobId}.", employer.Id, job.Id);
@@ -624,6 +648,8 @@ public sealed class JobService(
         }
 
         var categoryIds = (request?.CategoryIds ?? new List<int>()).Distinct().ToList();
+        if (categoryIds.Count > 100)
+            return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, "At most 100 categories are allowed.");
         var errors = await MissingCategoriesAsync(categoryIds, cancellationToken);
         if (errors.Count > 0)
         {
@@ -655,6 +681,8 @@ public sealed class JobService(
         }
 
         var skills = DistinctSkills(request?.Skills ?? new List<JobSkillInput>());
+        if (skills.Count > 100)
+            return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, "At most 100 skills are allowed.");
         var errors = ValidateSkillRequirements(skills);
         errors.AddRange(await MissingSkillsAsync(skills.Select(skill => skill.SkillId).ToList(), cancellationToken));
         if (errors.Count > 0)
@@ -670,22 +698,31 @@ public sealed class JobService(
 
         // Skills, score invalidation and the detail read commit together or not at all.
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        var skillsChanged = ReplaceSkills(job, skills);
-        await jobRepository.SaveChangesAsync(cancellationToken);
-        if (skillsChanged)
+        try
         {
-            await InvalidateMatchScoresAsync(job.Id, cancellationToken);
-        }
+            var skillsChanged = ReplaceSkills(job, skills);
+            await jobRepository.SaveChangesAsync(cancellationToken);
+            if (skillsChanged)
+            {
+                await InvalidateMatchScoresAsync(job.Id, cancellationToken);
+            }
 
-        var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
-        if (!detail.Success)
-        {
-            await tx.RollbackAsync(cancellationToken);
+            var detail = await GetDetailAsync(employer.CompanyProfileId, job.Id, cancellationToken);
+            if (!detail.Success)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return detail;
+            }
+
+            await tx.CommitAsync(cancellationToken);
             return detail;
         }
-
-        await tx.CommitAsync(cancellationToken);
-        return detail;
+        catch (Exception)
+        {
+            DetachJobGraph(job);
+            throw;
+        }
     }
 
     public async Task<ServiceResult<IReadOnlyDictionary<JobStatus, int>>> GetStatusCountsAsync(
@@ -1232,7 +1269,9 @@ public sealed class JobService(
             .ExecuteDeleteAsync(cancellationToken);
     }
 
-    // A parallel quota winner surfaces as a serialization/deadlock/lock failure, never as a second job.
+    // A parallel quota winner surfaces as a deadlock/lock failure, never as a second job.
+    // MySQL is matched by error code (1205 lock wait timeout, 1213 deadlock); SQLite (tests only)
+    // has no error-code dependency here, so its lock messages are matched instead.
     private static bool IsQuotaRace(Exception exception)
     {
         if (exception is not (DbUpdateException or DbException))
@@ -1240,16 +1279,40 @@ public sealed class JobService(
             return false;
         }
 
-        string[] markers = ["deadlock", "lock wait", "database is locked", "busy", "serializ", "1213", "1205"];
         for (var current = exception; current is not null; current = current.InnerException)
         {
-            if (markers.Any(marker => current.Message.Contains(marker, StringComparison.OrdinalIgnoreCase)))
+            if (current is MySqlException mySql
+                && mySql.ErrorCode is MySqlErrorCode.LockWaitTimeout or MySqlErrorCode.LockDeadlock)
+            {
+                return true;
+            }
+
+            if (current.Message.Contains("database is locked", StringComparison.OrdinalIgnoreCase)
+                || current.Message.Contains("database table is locked", StringComparison.OrdinalIgnoreCase)
+                || current.Message.Contains("database schema is locked", StringComparison.OrdinalIgnoreCase))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    // A rolled-back save leaves the job graph Added/Modified (or Unchanged with phantom values
+    // after a successful in-transaction save) in this scoped context; detach it so a later
+    // unrelated SaveChanges in the same circuit cannot flush work the transaction rejected.
+    private void DetachJobGraph(JobPosting job)
+    {
+        foreach (var entry in dbContext.ChangeTracker.Entries<JobSkill>()
+            .Where(e => e.Entity.JobPostingId == job.Id || job.JobSkills.Contains(e.Entity)).ToList())
+            entry.State = EntityState.Detached;
+        foreach (var entry in dbContext.ChangeTracker.Entries<JobCategoryMapping>()
+            .Where(e => e.Entity.JobPostingId == job.Id || job.CategoryMappings.Contains(e.Entity)).ToList())
+            entry.State = EntityState.Detached;
+        var jobEntry = dbContext.ChangeTracker.Entries<JobPosting>()
+            .FirstOrDefault(e => ReferenceEquals(e.Entity, job));
+        if (jobEntry is not null)
+            jobEntry.State = EntityState.Detached;
     }
 
     private static string JobSlotLimitMessage(EmployerEntitlement entitlement) =>
@@ -1349,8 +1412,10 @@ public sealed class JobService(
 
         if (!string.IsNullOrWhiteSpace(city))
         {
+            var cityTerm = city.Trim();
+            if (cityTerm.Length > 200) cityTerm = cityTerm[..200];
             query = query.Where(job => job.Company.Location != null
-                && EF.Functions.Like(job.Company.Location, SqlLike.Contains(city), SqlLike.EscapeCharacter));
+                && EF.Functions.Like(job.Company.Location, SqlLike.Contains(cityTerm), SqlLike.EscapeCharacter));
         }
 
         if (jobType.HasValue)
@@ -1372,6 +1437,11 @@ public sealed class JobService(
                 job.ExpiryDate,
                 MatchedSkillCount = job.JobSkills.Count(
                     jobSkill => resumeSkillIds.Contains(jobSkill.SkillId)),
+                TotalSkillCount = job.JobSkills.Count(),
+                TotalWeight = job.JobSkills.Sum(jobSkill => jobSkill.ImportanceWeight),
+                MatchedWeight = job.JobSkills
+                    .Where(jobSkill => resumeSkillIds.Contains(jobSkill.SkillId))
+                    .Sum(jobSkill => jobSkill.ImportanceWeight),
                 // Legacy model-based/old-rule rows are not skill coverage: never rank
                 // or display them here until the candidate score path refreshes them.
                 MatchPercentage = job.MatchScores
@@ -1383,27 +1453,6 @@ public sealed class JobService(
                 job.FeaturedUntil
             })
             .Where(row => row.MatchedSkillCount >= minSkillMatches);
-
-        if (matchScoreService is not null)
-        {
-            // Rank on the same recomputed coverage the Jobs list badges show, not only on rows a detail view happened to write.
-            var matchingJobIds = await projected.Select(row => row.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
-            if (matchingJobIds.Count > 0)
-            {
-                var scoredJobIds = await dbContext.MatchScores
-                    .AsNoTracking()
-                    .Where(score => score.ResumeId == resumeId
-                        && matchingJobIds.Contains(score.JobPostingId)
-                        && score.AlgorithmUsed == MatchScore.CoverageAlgorithm)
-                    .Select(score => score.JobPostingId)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                foreach (var jobId in matchingJobIds.Except(scoredJobIds))
-                {
-                    await matchScoreService.EnsureCoverageAsync(resume.CandidateId, jobId, resumeId, cancellationToken).ConfigureAwait(false);
-                }
-            }
-        }
 
         var total = await projected.CountAsync(cancellationToken).ConfigureAwait(false);
         var offset = (long)(page - 1) * pageSize;
@@ -1420,7 +1469,12 @@ public sealed class JobService(
 
         var rows = await projected
             .OrderByDescending(row => row.MatchedSkillCount)
-            .ThenByDescending(row => row.MatchPercentage ?? 0)
+            // Unscored jobs rank by weighted coverage computed in the projection (the same
+            // weights ScoreAsync uses), so ranking matches the Jobs list without ensuring
+            // a row for every matching job before paging.
+            .ThenByDescending(row => row.MatchPercentage ?? (row.TotalWeight > 0
+                ? 100d * row.MatchedWeight / row.TotalWeight
+                : row.TotalSkillCount > 0 ? 100d * row.MatchedSkillCount / row.TotalSkillCount : 0d))
             .ThenByDescending(row => row.CreatedAt)
             .ThenByDescending(row => row.Id)
             .Skip((int)offset)
@@ -1452,8 +1506,39 @@ public sealed class JobService(
                     .Select(row => new MatchedSkillDto(row.SkillId, row.SkillName))
                     .ToList());
 
-        var items = rows
-            .Select(row => new SkillMatchJobListItemDto(
+        // Persist real coverage only for the returned page (bounded work); display falls
+        // back to the stored row, then the ensured value, else null as before.
+        var ensuredPercentages = new Dictionary<int, double>();
+        if (matchScoreService is not null && rows.Count > 0)
+        {
+            var storedJobIds = await dbContext.MatchScores
+                .AsNoTracking()
+                .Where(score => score.ResumeId == resumeId
+                    && jobIds.Contains(score.JobPostingId)
+                    && score.AlgorithmUsed == MatchScore.CoverageAlgorithm)
+                .Select(score => score.JobPostingId)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var jobId in jobIds.Except(storedJobIds))
+            {
+                var ensured = await matchScoreService.EnsureCoverageAsync(resume.CandidateId, jobId, resumeId, cancellationToken).ConfigureAwait(false);
+                if (ensured.Success && ensured.Data is { Available: true } dto)
+                {
+                    ensuredPercentages[jobId] = dto.MatchPercentage;
+                }
+            }
+        }
+
+        var items = new List<SkillMatchJobListItemDto>();
+        foreach (var row in rows)
+        {
+            double? percentage = row.MatchPercentage;
+            if (percentage is null && ensuredPercentages.TryGetValue(row.Id, out var ensuredPercentage))
+            {
+                percentage = ensuredPercentage;
+            }
+
+            items.Add(new SkillMatchJobListItemDto(
                 row.Id,
                 row.Title,
                 row.CompanyName,
@@ -1465,10 +1550,10 @@ public sealed class JobService(
                 row.ExpiryDate,
                 row.MatchedSkillCount,
                 skillsByJob.GetValueOrDefault(row.Id) ?? Array.Empty<MatchedSkillDto>(),
-                row.MatchPercentage,
+                percentage,
                 row.CreatedAt,
-                row.FeaturedUntil))
-            .ToList();
+                row.FeaturedUntil));
+        }
 
         return ServiceResult<PagedResponse<SkillMatchJobListItemDto>>.Ok(
             new PagedResponse<SkillMatchJobListItemDto>

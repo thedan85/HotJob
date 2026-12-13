@@ -61,8 +61,10 @@ public sealed class AccountStatusCircuitHandler(
             .Select(employer => new { employer.MembershipStatus, employer.IsActive, CompanyIsActive = employer.Company.IsActive })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
+        // Pending membership is exempt: a candidate who joined a company by ID is waiting on
+        // owner approval and keeps candidate access (employer actions stay guard-gated).
         var employerBlocked = employer is not null
-            && (employer.MembershipStatus != MembershipStatus.Active || !employer.IsActive || !employer.CompanyIsActive);
+            && (employer.MembershipStatus == MembershipStatus.Rejected || !employer.IsActive || !employer.CompanyIsActive);
         if (account is { IsActive: true } && !employerBlocked && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 

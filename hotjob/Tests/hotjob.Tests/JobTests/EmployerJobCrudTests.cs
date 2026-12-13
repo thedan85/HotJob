@@ -386,15 +386,93 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
     }
 
+    [Fact]
+    public async Task Update_WhenScoreInvalidationFails_RollsBackAndRetryApplies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        var (_, resume) = await MatchTestData.CreateCandidateAsync(fx, $"score-upd-{Guid.NewGuid():N}@example.com");
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            JobPostingId = jobId,
+            ResumeId = resume.Id,
+            MatchPercentage = 50,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var interceptor = new FailMatchScoreDeleteInterceptor();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(interceptor)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var failingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var update = new UpdateJobRequest
+        {
+            Title = "Senior .NET Developer",
+            Description = "Build things.",
+            SalaryMin = 1000,
+            SalaryMax = 2000,
+            ExperienceRequired = 3,
+            JobType = JobType.FullTime,
+            Status = JobStatus.Draft,
+            Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }],
+            CategoryIds = [categoryId]
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failingSvc.UpdateAsync(userId, jobId, update));
+
+        // Same context: an unrelated save must not flush the rolled-back update.
+        db.Notifications.Add(new Notification
+        {
+            UserId = userId,
+            Title = "Unrelated",
+            Content = "Unrelated save.",
+            Kind = "test",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal([skillId], await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId).Select(skill => skill.SkillId).ToListAsync());
+        Assert.Equal(1, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+
+        interceptor.FailDeletes = false;
+        var retry = await failingSvc.UpdateAsync(userId, jobId, update);
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal([otherSkill.Id], await fx.Db.JobSkills.AsNoTracking()
+            .Where(skill => skill.JobPostingId == jobId).Select(skill => skill.SkillId).ToListAsync());
+        Assert.Equal(0, await fx.Db.MatchScores.AsNoTracking().CountAsync(score => score.JobPostingId == jobId));
+    }
+
     private sealed class FailMatchScoreDeleteInterceptor : DbCommandInterceptor
     {
+        public bool FailDeletes { get; set; } = true;
+
         public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
             DbCommand command,
             CommandEventData eventData,
             InterceptionResult<int> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
+            if (FailDeletes
+                && command.CommandText.Contains("DELETE", StringComparison.OrdinalIgnoreCase)
                 && command.CommandText.Contains("MatchScores", StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException("Injected match-score delete failure.");

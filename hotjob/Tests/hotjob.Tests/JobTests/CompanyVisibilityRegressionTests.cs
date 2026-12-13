@@ -480,7 +480,7 @@ public sealed class CompanyVisibilityRegressionTests
     [InlineData(JobStatus.Expired, true)]
     [InlineData(JobStatus.Published, true)]
     [InlineData(JobStatus.Published, false)]
-    public async Task CompanyActivity_HidesAndRestoresSavedJobsAndAlertFeed_WithoutFilteringJobState(
+    public async Task CompanyActivity_HidesAndRestoresSavedOpenJobsAndAlertFeed(
         JobStatus status, bool expired)
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -511,8 +511,18 @@ public sealed class CompanyVisibilityRegressionTests
             fx.Db, new StubMatchScoreService(), Options.Create(new JobAlertsOptions()),
             TimeProvider.System, NullLogger<JobAlertService>.Instance);
 
+        // L52 semantics: only open jobs (Published + unexpired) appear in saved jobs.
+        var open = status == JobStatus.Published && !expired;
         var before = await jobs.GetSavedJobsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(status, Assert.Single(before.Data!.Items).Status);
+        if (open)
+        {
+            Assert.Equal(status, Assert.Single(before.Data!.Items).Status);
+        }
+        else
+        {
+            Assert.Empty(before.Data!.Items);
+            Assert.Equal(0, before.Data.TotalCount);
+        }
         var feedBefore = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
         Assert.Equal(2, feedBefore.Data!.TotalCount);
         Assert.Equal(1, feedBefore.Data.UnreadCount);
@@ -532,12 +542,20 @@ public sealed class CompanyVisibilityRegressionTests
         await fx.Db.SaveChangesAsync();
 
         var restored = await jobs.GetSavedJobsAsync(candidate.UserId, 1, 20);
-        var item = Assert.Single(restored.Data!.Items);
-        Assert.Equal(1, restored.Data.TotalCount);
-        Assert.Equal(job.Id, item.JobId);
-        Assert.Equal(status, item.Status);
-        Assert.Equal(expiry, item.ExpiryDate);
-        Assert.Equal(savedAt, item.SavedAt);
+        if (open)
+        {
+            var item = Assert.Single(restored.Data!.Items);
+            Assert.Equal(1, restored.Data.TotalCount);
+            Assert.Equal(job.Id, item.JobId);
+            Assert.Equal(status, item.Status);
+            Assert.Equal(expiry, item.ExpiryDate);
+            Assert.Equal(savedAt, item.SavedAt);
+        }
+        else
+        {
+            Assert.Empty(restored.Data!.Items);
+            Assert.Equal(0, restored.Data.TotalCount);
+        }
         var feedRestored = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
         Assert.Equal(2, feedRestored.Data!.TotalCount);
         Assert.Equal(1, feedRestored.Data.UnreadCount);

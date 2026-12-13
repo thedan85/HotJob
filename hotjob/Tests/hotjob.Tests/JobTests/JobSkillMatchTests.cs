@@ -12,6 +12,7 @@ using hotjob.Services.Job;
 using hotjob.Services.ML;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.JobTests;
@@ -304,6 +305,68 @@ public sealed class JobSkillMatchTests
         Assert.True(result.Success);
         Assert.Equal(new[] { unseenId, viewedId }, result.Data!.Items.Select(item => item.Id).ToArray());
         Assert.Equal(90d, result.Data.Items[0].MatchPercentage!.Value);
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResumeAsync_RealScoring_UnscoredJobRanksFirstAndPersists()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#");
+        var viewedId = await SeedJobAsync(fx, "Viewed 30", ["C#"], resumeId: resumeId, score: 30);
+
+        // Unseen job: C# weight 9 (matched) + Python weight 1 (unmatched) => real coverage 90.
+        var company = new CompanyProfile
+        {
+            CompanyName = $"Company {Guid.NewGuid():N}",
+            Location = "Hanoi",
+            Status = CompanyStatus.Approved
+        };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        var unseen = new JobPosting
+        {
+            CompanyProfileId = company.Id,
+            Title = "Unseen 90",
+            Description = "Build things",
+            JobType = JobType.FullTime,
+            Status = JobStatus.Published,
+            CreatedAt = DateTime.UtcNow
+        };
+        fx.Db.JobPostings.Add(unseen);
+        await fx.Db.SaveChangesAsync();
+        var csharp = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var python = await MatchTestData.GetOrCreateSkillAsync(fx, "Python");
+        fx.Db.JobSkills.AddRange(
+            new JobSkill { JobPostingId = unseen.Id, SkillId = csharp.Id, ImportanceWeight = 9 },
+            new JobSkill { JobPostingId = unseen.Id, SkillId = python.Id, ImportanceWeight = 1 });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var realScores = new MatchScoreService(
+            fx.Db,
+            new FakeMatchModelStore(),
+            new CandidatePremiumService(fx.Db, TimeProvider.System),
+            Options.Create(new MatchScoreOptions()),
+            TimeProvider.System,
+            NullLogger<MatchScoreService>.Instance);
+        var svc = new JobService(
+            fx.Db,
+            new JobPostingRepository(fx.Db),
+            new EntitlementService(fx.Db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System,
+            broadcaster: null,
+            matchScoreService: realScores);
+
+        var result = await svc.GetJobsMatchingResumeAsync(userId, resumeId, null, null, 1, 1, 20);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(new[] { unseen.Id, viewedId }, result.Data!.Items.Select(item => item.Id).ToArray());
+        Assert.Equal(90d, result.Data.Items[0].MatchPercentage!.Value, 6);
+        var stored = await fx.Db.MatchScores.AsNoTracking().SingleAsync(score => score.JobPostingId == unseen.Id);
+        Assert.Equal(MatchScore.CoverageAlgorithm, stored.AlgorithmUsed);
+        Assert.Equal(90d, stored.MatchPercentage, 6);
     }
 
     private sealed class EnsuringMatchScoreService(ApplicationDbContext db, IReadOnlyDictionary<int, double> scores) : IMatchScoreService

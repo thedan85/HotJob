@@ -266,15 +266,6 @@ public sealed class InterviewService(
         if (SameVisibleValues(interview, replacement))
             return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
-        if (replacement.Status != InterviewStatus.Cancelled)
-        {
-            var existingInterviews = await repo.ListInterviewsAsync(interview.ApplicationId, cancellationToken);
-            if (existingInterviews.Any(existing => existing.Id != interview.Id && existing.Status != InterviewStatus.Cancelled
-                && (existing.Round == replacement.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == replacement.InterviewDate)))
-                return ServiceResult<InterviewResponse>.Fail(
-                    ServiceErrorType.Conflict, "An interview with the same round or time already exists for this application.");
-        }
-
         // Reschedule/complete/edit: the guarded write also requires the
         // application to still be open in the database at write time.
         return await PersistAsync(employerResult.Data!.CompanyProfileId, interview, replacement, requireOpenApplication: true, cancellationToken);
@@ -331,6 +322,31 @@ public sealed class InterviewService(
         await using var tx = await repo.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Lock the application row first (as CreateAsync does) so the duplicate
+            // check below is atomic against concurrent creates/updates: writers
+            // serialize on this lock, then read each other's committed interviews.
+            var locked = await repo.TryLockOwnedApplicationAsync(
+                companyProfileId, current.ApplicationId, current.Application.CurrentStatus, cancellationToken);
+            if (!locked)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<InterviewResponse>.Fail(
+                    ServiceErrorType.Conflict,
+                    $"Application changed from {current.Application.CurrentStatus} before the update.");
+            }
+
+            if (replacement.Status != InterviewStatus.Cancelled)
+            {
+                var existingInterviews = await repo.ListInterviewsAsync(current.ApplicationId, cancellationToken);
+                if (existingInterviews.Any(existing => existing.Id != current.Id && existing.Status != InterviewStatus.Cancelled
+                    && (existing.Round == replacement.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == replacement.InterviewDate)))
+                {
+                    await tx.RollbackAsync(cancellationToken);
+                    return ServiceResult<InterviewResponse>.Fail(
+                        ServiceErrorType.Conflict, "An interview with the same round or time already exists for this application.");
+                }
+            }
+
             var affected = await repo.TryUpdateInterviewAsync(
                 companyProfileId, current.Id, current.Revision, replacement, requireOpenApplication, cancellationToken);
             if (affected == 0)

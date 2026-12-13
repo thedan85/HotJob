@@ -232,6 +232,67 @@ public sealed class AccountLockSafetyTests
         Assert.False(session.IsAuthenticated);
     }
 
+    [Fact]
+    public async Task Circuit_KeepsPendingEmployerMember()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await SeedEmployerUserAsync(fx, "pending-boss@example.com", MembershipStatus.Pending);
+        var (handler, session, provider) = CreateCircuit(fx);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Circuit_SignsOutSuspendedEmployer()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await SeedEmployerUserAsync(fx, "suspended-boss@example.com", MembershipStatus.Active, employerActive: false);
+        var (handler, session, provider) = CreateCircuit(fx);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.False(session.IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Circuit_SignsOutWhenCompanyDeactivated()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await SeedEmployerUserAsync(fx, "inactive-co-boss@example.com", MembershipStatus.Active, companyActive: false);
+        var (handler, session, provider) = CreateCircuit(fx);
+        Assert.True(provider.SignIn(Tokens(fx, user)));
+
+        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.False(session.IsAuthenticated);
+    }
+
+    private static async Task<ApplicationUser> SeedEmployerUserAsync(
+        TestFixture fx, string email, MembershipStatus membership, bool employerActive = true, bool companyActive = true)
+    {
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var company = new CompanyProfile
+        {
+            CompanyName = $"Co {Guid.NewGuid():N}",
+            Status = CompanyStatus.Approved,
+            IsActive = companyActive
+        };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Boss",
+            MembershipStatus = membership,
+            IsActive = employerActive
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        return user;
+    }
+
     private static TokenValidatedContext TokenContext(TestFixture fx, string? userId, string? securityStamp = null)
     {
         var claims = new List<Claim>();

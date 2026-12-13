@@ -1,3 +1,4 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Job;
 using hotjob.Models;
@@ -10,6 +11,7 @@ using hotjob.Services.Common;
 using hotjob.Services.Job;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.BillingTests;
@@ -363,6 +365,122 @@ public sealed class EntitlementQuotaTests
             {
                 try { File.Delete(dbPath + suffix); } catch { /* best-effort temp cleanup */ }
             }
+        }
+    }
+
+    [Fact]
+    public async Task ParallelReopens_FreeQuotaOne_ExactlyOneSucceeds()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hotjob-reopen-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+        try
+        {
+            string userId;
+            int skillId;
+            int categoryId;
+            await using (var fx1 = await TestFixture.CreateAsync(sqliteConnectionString: connectionString))
+            {
+                await DatabaseSeeder.SeedAsync(fx1.Db, NullLogger.Instance);
+                (userId, skillId, categoryId, _) = await SeedEmployerAsync(fx1);
+                var svc1 = CreateService(fx1);
+                var first = await svc1.CreateAsync(userId, NewRequest(skillId, categoryId));
+                Assert.True(first.Success, string.Join("; ", first.Errors));
+                Assert.True((await svc1.DeleteOrCloseAsync(userId, first.Data!.Id)).Success);
+                var second = await svc1.CreateAsync(userId, NewRequest(skillId, categoryId));
+                Assert.True(second.Success, string.Join("; ", second.Errors));
+                Assert.True((await svc1.DeleteOrCloseAsync(userId, second.Data!.Id)).Success);
+
+                await using var fx2 = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+                var svc2 = CreateService(fx2);
+
+                var results = await Task.WhenAll(
+                    svc1.UpdateAsync(userId, first.Data.Id, UpdateRequest(skillId, categoryId, JobStatus.Published)),
+                    svc2.UpdateAsync(userId, second.Data.Id, UpdateRequest(skillId, categoryId, JobStatus.Published)));
+
+                Assert.Single(results, r => r.Success);
+                Assert.Single(results, r => !r.Success && r.ErrorType == ServiceErrorType.Conflict);
+                Assert.Equal(1, await fx1.Db.JobPostings.AsNoTracking().CountAsync(job =>
+                    job.Status == JobStatus.Draft || job.Status == JobStatus.PendingApproval
+                    || job.Status == JobStatus.Approved || job.Status == JobStatus.Published));
+            }
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+            {
+                try { File.Delete(dbPath + suffix); } catch { /* best-effort temp cleanup */ }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CreateAsync_RaceLossThenUnrelatedSave_DoesNotFlushPhantomJob()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+        var (userId, skillId, categoryId, _) = await SeedEmployerAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        // One-shot interceptor: the first JobPostings insert loses the quota race.
+        var interceptor = new FailFirstJobInsertInterceptor();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(interceptor)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var svc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+
+        var raced = await svc.CreateAsync(userId, NewRequest(skillId, categoryId, JobStatus.Draft));
+        Assert.False(raced.Success);
+        Assert.Equal(ServiceErrorType.Conflict, raced.ErrorType);
+
+        // Same scoped context: an unrelated save must not flush the rolled-back job.
+        db.Notifications.Add(new Notification
+        {
+            UserId = userId,
+            Title = "Unrelated",
+            Content = "Unrelated save.",
+            Kind = "test",
+            CreatedAt = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(0, await fx.Db.JobPostings.AsNoTracking().CountAsync());
+        Assert.Equal(1, await fx.Db.Notifications.AsNoTracking().CountAsync());
+
+        // Retry on the same context now succeeds exactly once.
+        var retry = await svc.CreateAsync(userId, NewRequest(skillId, categoryId, JobStatus.Draft));
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(1, await fx.Db.JobPostings.AsNoTracking().CountAsync());
+    }
+
+    private sealed class FailFirstJobInsertInterceptor : DbCommandInterceptor
+    {
+        private bool _failed;
+
+        // EF SQLite inserts run through the reader path (RETURNING), not NonQuery.
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!_failed
+                && command.CommandText.Contains("INSERT", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase))
+            {
+                _failed = true;
+                throw new DbUpdateException("database is locked", new Exception("database is locked"));
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

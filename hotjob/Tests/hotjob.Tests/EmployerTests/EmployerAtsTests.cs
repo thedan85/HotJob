@@ -1420,4 +1420,42 @@ public sealed class EmployerAtsTests
         Assert.False(updated.Success);
         Assert.Equal(ServiceErrorType.Validation, updated.ErrorType);
     }
+
+    [Fact]
+    public async Task UpdateInterview_OntoDuplicateRound_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        var first = new Interview
+        {
+            ApplicationId = appId,
+            Round = 1,
+            InterviewDate = DateTime.UtcNow.AddDays(2),
+            InterviewType = InterviewType.Online,
+            LocationOrLink = "https://meet.example/1",
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        var second = new Interview
+        {
+            ApplicationId = appId,
+            Round = 2,
+            InterviewDate = DateTime.UtcNow.AddDays(3),
+            InterviewType = InterviewType.Online,
+            LocationOrLink = "https://meet.example/2",
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        fx.Db.Interviews.AddRange(first, second);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var result = await Interviews(fx).UpdateAsync(owner, second.Id, new UpdateInterviewRequest { Round = 1 });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(2, fx.Db.Interviews.AsNoTracking().Single(i => i.Id == second.Id).Round);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+    }
 }
