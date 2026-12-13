@@ -44,7 +44,7 @@ public sealed class AdminApplicationService(
             applications = applications.Where(application => application.JobPostingId == jobId);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = SqlLike.Contains(query.Search);
+            var pattern = SqlLike.Contains(query.Search.Trim());
             applications = applications.Where(application =>
                 EF.Functions.Like(application.Candidate.FullName, pattern, SqlLike.EscapeCharacter)
                 || EF.Functions.Like(application.Candidate.User.Email!, pattern, SqlLike.EscapeCharacter)

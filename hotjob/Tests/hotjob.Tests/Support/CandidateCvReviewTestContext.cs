@@ -398,9 +398,9 @@ internal sealed class FakeCvFileStorage : ICvFileStorage
         return ServiceResult<string>.Ok("/uploads/cv/test.pdf");
     }
 
-    public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+    public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
     {
         DeleteCalls++;
-        return Task.CompletedTask;
+        return Task.FromResult(true);
     }
 }

@@ -1,6 +1,9 @@
 @page "/admin/accounts/{UserId}"
+@using Microsoft.AspNetCore.Authorization
+@attribute [Authorize(Roles = "Admin")]
 @layout Layout.AdminLayout
 @rendermode InteractiveServer
+@implements IDisposable
 @using hotjob.Data
 @using hotjob.DTOs.Admin
 @using hotjob.Services.Admin
@@ -46,7 +49,8 @@
                 {
                     <div class="workspace-notice" role="status">
                         <p><strong>Temporary password:</strong> <code>@temporaryPassword</code></p>
-                        <p class="workspace-sub">Shown only once. Give it to the user through a trusted channel and ask them to change it after signing in. All their sessions were ended.</p>
+                        <p class="workspace-sub">Shown only once and hidden after 60 seconds. Give it to the user through a trusted channel and ask them to change it after signing in. All their sessions were ended.</p>
+                        <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" @onclick="HideTemporaryPassword">Hide</button>
                     </div>
                 }
 
@@ -94,7 +98,7 @@
                             <div><dt>Discoverable by employers</dt><dd>@(candidate.IsDiscoverable ? "Yes" : "No")</dd></div>
                         </dl>
 
-                        @if (premiumPlans.Count > 0)
+                        @if (premiumPlans.Count > 0 && !IsErased)
                         {
                             <div class="admin-reject-form">
                                 <label class="workspace-field">
@@ -267,6 +271,43 @@
     private string? actionMessage;
     private bool actionSucceeded;
     private string? temporaryPassword;
+    private CancellationTokenSource? passwordTimerCts;
+
+    private void HideTemporaryPassword()
+    {
+        passwordTimerCts?.Cancel();
+        temporaryPassword = null;
+    }
+
+    private void StartPasswordTimer()
+    {
+        passwordTimerCts?.Cancel();
+        passwordTimerCts?.Dispose();
+        passwordTimerCts = new CancellationTokenSource();
+        _ = HidePasswordAfterDelayAsync(passwordTimerCts.Token);
+    }
+
+    private async Task HidePasswordAfterDelayAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(60), cancellationToken);
+            await InvokeAsync(() =>
+            {
+                temporaryPassword = null;
+                StateHasChanged();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        passwordTimerCts?.Cancel();
+        passwordTimerCts?.Dispose();
+    }
     private string? currentUserId;
     private string? loadedUserId;
     private IReadOnlyList<AdminPlanDto> premiumPlans = [];
@@ -287,7 +328,7 @@
         if (loadedUserId != UserId)
         {
             loadedUserId = UserId;
-            temporaryPassword = null;
+            HideTemporaryPassword();
             actionMessage = null;
             await LoadAsync();
         }
@@ -350,6 +391,8 @@
         {
             var result = await AdminUserService.ResetPasswordAsync(UserId);
             temporaryPassword = result.Data?.TemporaryPassword;
+            if (temporaryPassword is not null)
+                StartPasswordTimer();
             return result;
         }, "Password reset.");
     }
@@ -400,7 +443,8 @@
 
         if (actionSucceeded && outcome is not null)
         {
-            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed ({outcome.ApplicationsWithdrawn} withdrawn, {outcome.InterviewsCancelled} interview(s) cancelled), {outcome.FilesDeleted} file(s) removed.";
+            actionMessage = $"Personal data erased: {outcome.ResumesDeleted} resume(s) deleted, {outcome.ResumesScrubbed} emptied, {outcome.ApplicationsScrubbed} application(s) scrubbed ({outcome.ApplicationsWithdrawn} withdrawn, {outcome.InterviewsCancelled} interview(s) cancelled), {outcome.FilesDeleted} file(s) removed."
+                + (outcome.FilesFailed > 0 ? $" Warning: {outcome.FilesFailed} file(s) could not be deleted and remain on disk." : "");
             eraseReason = null;
             eraseConfirmEmail = null;
         }

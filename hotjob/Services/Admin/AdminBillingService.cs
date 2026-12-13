@@ -88,7 +88,7 @@ public sealed class AdminBillingService(
             payments = payments.Where(payment => payment.CreatedAt < to);
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = SqlLike.Contains(query.Search);
+            var pattern = SqlLike.Contains(query.Search.Trim());
             payments = payments.Where(payment =>
                 EF.Functions.Like(payment.VnpTxnRef, pattern, SqlLike.EscapeCharacter)
                 || EF.Functions.Like(payment.PayerUser.Email!, pattern, SqlLike.EscapeCharacter));
@@ -340,9 +340,12 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
         var adminId = await auditService.GetRequiredAdminIdAsync();
 
-        var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
+        var candidate = await dbContext.Candidates.Include(row => row.User)
+            .FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
         if (candidate is null)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.NotFound, "This account has no candidate profile.");
+        if (AdminPrivacyService.IsAnonymizedEmail(candidate.User.Email))
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This account's personal data has been erased.");
 
         var plan = await dbContext.Plans.FirstOrDefaultAsync(
             row => row.Code == planCode && row.Audience == PlanAudience.Candidate, cancellationToken);

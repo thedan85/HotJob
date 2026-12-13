@@ -154,7 +154,7 @@ public sealed class AdminService(
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var pattern = SqlLike.Contains(query.Search);
+            var pattern = SqlLike.Contains(query.Search.Trim());
             users = users.Where(user =>
                 EF.Functions.Like(user.Email!, pattern, SqlLike.EscapeCharacter)
                 || (user.Candidate != null && EF.Functions.Like(user.Candidate.FullName, pattern, SqlLike.EscapeCharacter))
@@ -329,8 +329,21 @@ public sealed class AdminService(
         var committed = false;
         try
         {
-        dbContext.JobPostings.Remove(job);
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // Guarded inside the transaction: an application created after the pre-check must not cascade away.
+        var deleted = await dbContext.JobPostings
+            .Where(row => row.Id == jobId && !dbContext.Applications.Any(application => application.JobPostingId == jobId))
+            .ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
+        if (deleted == 0)
+        {
+            // The finally below rolls back once and clears tracking.
+            return ServiceResult<bool>.Fail(ServiceErrorType.Conflict, "This job has applications. Remove it instead so their history is kept.");
+        }
+
+        // ExecuteDelete bypasses the tracker; detach so FindAsync cannot resurrect the row on this context.
+        var trackedJob = dbContext.ChangeTracker.Entries<JobPosting>()
+            .FirstOrDefault(entry => entry.Entity.Id == jobId);
+        if (trackedJob is not null)
+            trackedJob.State = EntityState.Detached;
 
         await auditService.LogAsync(
             AuditActions.JobDelete,

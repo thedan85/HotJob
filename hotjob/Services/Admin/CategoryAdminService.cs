@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
@@ -5,6 +6,7 @@ using hotjob.Models.Admin;
 using hotjob.Models.Job;
 using hotjob.Services.Common;
 using Microsoft.EntityFrameworkCore;
+using MySqlConnector;
 
 namespace hotjob.Services.Admin;
 
@@ -42,7 +44,7 @@ public sealed class CategoryAdminService(
         var query = dbContext.JobCategories.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var pattern = SqlLike.Contains(search.ToLower());
+            var pattern = SqlLike.Contains(search.Trim().ToLower());
             query = query.Where(category =>
                 EF.Functions.Like(category.Name.ToLower(), pattern, SqlLike.EscapeCharacter));
         }
@@ -79,7 +81,7 @@ public sealed class CategoryAdminService(
                     $"Created category '{name}'.");
             }, cancellationToken);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (IsNameUniqueViolation(ex))
         {
             // Lost a race with another admin on the unique name index; the transaction was rolled back.
             return ServiceResult<AdminCategoryDto>.Fail(ServiceErrorType.Conflict, "A category with this name already exists.");
@@ -119,7 +121,7 @@ public sealed class CategoryAdminService(
                     before == name ? $"Updated category '{name}'." : $"Renamed category '{before}' to '{name}'.");
             }, cancellationToken);
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (IsNameUniqueViolation(ex))
         {
             return ServiceResult<AdminCategoryDto>.Fail(ServiceErrorType.Conflict, "A category with this name already exists.");
         }
@@ -143,18 +145,52 @@ public sealed class CategoryAdminService(
                 $"Category '{category.Name}' is used by {jobCount} job(s). Move those jobs to another category first.");
         }
 
-        await AdminWriteTransaction.RunAsync(dbContext, async () =>
+        var lostRace = false;
+        try
         {
-            dbContext.JobCategories.Remove(category);
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await auditService.LogAsync(
-                AuditActions.CategoryDelete,
-                AuditTargetTypes.Category,
-                categoryId.ToString(CultureInfo.InvariantCulture),
-                $"Deleted category '{category.Name}'.");
-        }, cancellationToken);
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                // Guarded inside the transaction: a mapping created after the pre-check must not cascade away.
+                var deleted = await dbContext.JobCategories
+                    .Where(row => row.Id == categoryId && !dbContext.JobCategoryMappings.Any(mapping => mapping.JobCategoryId == categoryId))
+                    .ExecuteDeleteAsync(cancellationToken);
+                if (deleted == 0)
+                {
+                    lostRace = true;
+                    throw new DbUpdateConcurrencyException("Category became used concurrently.");
+                }
+                var trackedCategory = dbContext.ChangeTracker.Entries<JobCategory>()
+                    .FirstOrDefault(entry => entry.Entity.Id == categoryId);
+                if (trackedCategory is not null)
+                    trackedCategory.State = EntityState.Detached;
+                await auditService.LogAsync(
+                    AuditActions.CategoryDelete,
+                    AuditTargetTypes.Category,
+                    categoryId.ToString(CultureInfo.InvariantCulture),
+                    $"Deleted category '{category.Name}'.");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            return ServiceResult.Fail(ServiceErrorType.Conflict, $"Category '{category.Name}' is used by a job. Move those jobs to another category first.");
+        }
 
         return ServiceResult.Ok();
+    }
+
+    // Only the JobCategories.Name unique index counts as a conflict; every other DbUpdateException
+    // (audit insert, FK, storage) must surface instead of being misreported as a name clash.
+    private static bool IsNameUniqueViolation(DbUpdateException exception)
+    {
+        for (Exception? inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is MySqlException { ErrorCode: MySqlErrorCode.DuplicateKeyEntry })
+                return true;
+            if (inner is DbException dbException
+                && dbException.Message.Contains("UNIQUE constraint failed: JobCategories.Name", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private Task<bool> NameTakenAsync(string name, int? exceptId, CancellationToken cancellationToken)

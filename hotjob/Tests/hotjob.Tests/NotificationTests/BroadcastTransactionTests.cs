@@ -52,6 +52,7 @@ public sealed class BroadcastTransactionTests
     {
         await using var fx = await BroadcastTestSupport.CreateAsync();
         await BroadcastTestSupport.SignInAdminAsync(fx);
+        await BroadcastTestSupport.SeedUserAsync(fx, "candidate", AppRoles.Candidate);
         var clock = new FakeTimeProvider(
             new DateTimeOffset(2026, 11, 30, 9, 15, 22, TimeSpan.Zero).AddTicks(1_234_567));
         var request = BroadcastTestSupport.Request();
@@ -120,8 +121,8 @@ public sealed class BroadcastTransactionTests
         Assert.Equal(ServiceErrorType.Conflict, retry.ErrorType);
         Assert.Single(await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync());
         Assert.Single(await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync());
-        // "All" includes the signed-in admin and the seeded candidate.
-        Assert.Equal(2, await fx.Db.Notifications.CountAsync());
+        // "All" excludes pure admins; only the seeded candidate receives a copy.
+        Assert.Equal(1, await fx.Db.Notifications.CountAsync());
         Assert.Empty(retryPush.UserIds);
     }
 
@@ -146,9 +147,9 @@ public sealed class BroadcastTransactionTests
         Assert.NotEqual(first.Data!.BroadcastId, second.Data!.BroadcastId);
         Assert.Equal(2, (await fx.Db.NotificationBroadcasts.AsNoTracking().ToListAsync()).Count);
         Assert.Equal(2, (await fx.Db.AdminAuditLogs.AsNoTracking().ToListAsync()).Count);
-        Assert.Equal(6, await fx.Db.Notifications.CountAsync());
-        Assert.Equal(3, firstPush.UserIds.Count);
-        Assert.Equal(3, secondPush.UserIds.Count);
+        Assert.Equal(2, await fx.Db.Notifications.CountAsync());
+        Assert.Equal(1, firstPush.UserIds.Count);
+        Assert.Equal(1, secondPush.UserIds.Count);
         Assert.Contains(firstAdmin.Id, await fx.Db.NotificationBroadcasts.Select(b => b.AdminUserId).ToListAsync());
     }
 
@@ -283,6 +284,7 @@ public sealed class BroadcastTransactionTests
             User = BroadcastTestSupport.Principal(admin.Id, staleEmail, AppRoles.Admin)
         };
         switcher.OnFirstClaim = () => fx.SignInAdmin(otherAdmin.Id, otherAdmin.Email!);
+        await BroadcastTestSupport.SeedUserAsync(fx, "candidate", AppRoles.Candidate);
 
         var result = await BroadcastTestSupport.Service(fx, new RecordingBroadcaster())
             .SendAsync(BroadcastTestSupport.Request(audience: "All"));

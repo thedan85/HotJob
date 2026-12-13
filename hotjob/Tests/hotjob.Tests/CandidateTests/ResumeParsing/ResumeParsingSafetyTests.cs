@@ -137,7 +137,7 @@ public sealed class ResumeParsingSafetyTests
         public int Calls { get; private set; }
         public Task<ServiceResult<string>> SaveAsync(int id, string? name, long length, Stream content, CancellationToken cancellationToken = default)
         { Calls++; throw new InvalidOperationException("Parser attempted storage."); }
-        public Task DeleteAsync(string? url, CancellationToken cancellationToken = default)
+        public Task<bool> DeleteAsync(string? url, CancellationToken cancellationToken = default)
         { Calls++; throw new InvalidOperationException("Parser attempted deletion."); }
     }
 }

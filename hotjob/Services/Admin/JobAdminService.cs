@@ -8,6 +8,7 @@ using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -17,7 +18,8 @@ public sealed class JobAdminService(
     ApplicationDbContext dbContext,
     IAdminAuditService auditService,
     ILogger<JobAdminService> logger,
-    TimeProvider? timeProvider = null) : IJobAdminService
+    TimeProvider? timeProvider = null,
+    INotificationBroadcaster? broadcaster = null) : IJobAdminService
 {
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
 
@@ -70,7 +72,7 @@ public sealed class JobAdminService(
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = SqlLike.Contains(search);
+            var term = SqlLike.Contains(search.Trim());
             query = query.Where(j =>
                 EF.Functions.Like(j.Title, term, SqlLike.EscapeCharacter) ||
                 EF.Functions.Like(j.Company.CompanyName, term, SqlLike.EscapeCharacter));
@@ -162,13 +164,27 @@ public sealed class JobAdminService(
         if (job.Status != JobStatus.PendingApproval)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only jobs pending approval can be approved (current status: {job.Status}).");
 
+        var recipients = await MemberUserIdsAsync(job.CompanyProfileId, cancellationToken);
+        var lostRace = false;
+        try
+        {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
-            job.Status = JobStatus.Approved;
-            job.ReviewedAt = now;
-            job.ReviewedByAdminId = adminUserId;
-            job.RejectionReason = null;
+            var affected = await dbContext.JobPostings
+                .Where(row => row.Id == jobId && row.Status == JobStatus.PendingApproval)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, JobStatus.Approved)
+                    .SetProperty(row => row.ReviewedAt, now)
+                    .SetProperty(row => row.ReviewedByAdminId, adminUserId)
+                    .SetProperty(row => row.RejectionReason, (string?)null),
+                    cancellationToken);
+            if (affected == 0)
+            {
+                lostRace = true;
+                throw new DbUpdateConcurrencyException("Job changed concurrently.");
+            }
+            await ReloadTrackedJobAsync(jobId, cancellationToken);
             // Approval does not publish: tell the employers so the job does not sit idle (it can be
             // reviewed again after edits, so no job id here: Kind + job id must stay unique).
             await CompanyMemberNotifier.StageForActiveMembersAsync(
@@ -188,6 +204,12 @@ public sealed class JobAdminService(
                 job.Id.ToString(),
                 $"Approved job '{job.Title}' at '{job.Company.CompanyName}'.");
         }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "This job was already decided by someone else.");
+        }
+        await NotifyRecipientsAsync(recipients, "Job approved", cancellationToken);
 
         logger.LogInformation("Admin {AdminId} approved job posting {JobId}.", adminUserId, jobId);
         return ServiceResult.Ok();
@@ -212,13 +234,27 @@ public sealed class JobAdminService(
         if (job.Status != JobStatus.PendingApproval)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only jobs pending approval can be rejected (current status: {job.Status}).");
 
+        var recipients = await MemberUserIdsAsync(job.CompanyProfileId, cancellationToken);
+        var lostRace = false;
+        try
+        {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
-            job.Status = JobStatus.Rejected;
-            job.ReviewedAt = now;
-            job.ReviewedByAdminId = adminUserId;
-            job.RejectionReason = trimmed;
+            var affected = await dbContext.JobPostings
+                .Where(row => row.Id == jobId && row.Status == JobStatus.PendingApproval)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, JobStatus.Rejected)
+                    .SetProperty(row => row.ReviewedAt, now)
+                    .SetProperty(row => row.ReviewedByAdminId, adminUserId)
+                    .SetProperty(row => row.RejectionReason, trimmed),
+                    cancellationToken);
+            if (affected == 0)
+            {
+                lostRace = true;
+                throw new DbUpdateConcurrencyException("Job changed concurrently.");
+            }
+            await ReloadTrackedJobAsync(jobId, cancellationToken);
             await CompanyMemberNotifier.StageForActiveMembersAsync(
                 dbContext,
                 job.CompanyProfileId,
@@ -236,6 +272,12 @@ public sealed class JobAdminService(
                 job.Id.ToString(),
                 $"Rejected job '{job.Title}' at '{job.Company.CompanyName}': {trimmed}");
         }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "This job was already decided by someone else.");
+        }
+        await NotifyRecipientsAsync(recipients, "Job rejected", cancellationToken);
 
         logger.LogInformation("Admin {AdminId} rejected job posting {JobId}. Reason: {Reason}", adminUserId, jobId, trimmed);
         return ServiceResult.Ok();
@@ -265,16 +307,34 @@ public sealed class JobAdminService(
             return ServiceResult<int>.Fail(ServiceErrorType.Conflict, "This job has already been removed.");
 
         var rejected = 0;
+        var memberIds = await MemberUserIdsAsync(job.CompanyProfileId, cancellationToken);
+        var candidateIds = job.Applications
+            .Where(application => JobClosure.OpenStatuses.Contains(application.CurrentStatus))
+            .Select(application => application.Candidate.UserId)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var lostRace = false;
+        try
+        {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
-            job.Status = JobStatus.Closed;
-            job.ModeratedAt = now;
-            job.ModeratedByAdminId = adminUserId;
-            job.ModerationReason = trimmed;
-            // A removed job is never shown again, so a running feature window ends with it (no refund).
-            if (job.FeaturedUntil > now)
-                job.FeaturedUntil = now;
+            var affected = await dbContext.JobPostings
+                .Where(row => row.Id == jobId && row.ModeratedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.Status, JobStatus.Closed)
+                    .SetProperty(row => row.ModeratedAt, now)
+                    .SetProperty(row => row.ModeratedByAdminId, adminUserId)
+                    .SetProperty(row => row.ModerationReason, trimmed)
+                    // A removed job is never shown again, so a running feature window ends with it (no refund).
+                    .SetProperty(row => row.FeaturedUntil, job.FeaturedUntil > now ? now : job.FeaturedUntil),
+                    cancellationToken);
+            if (affected == 0)
+            {
+                lostRace = true;
+                throw new DbUpdateConcurrencyException("Job changed concurrently.");
+            }
+            await ReloadTrackedJobAsync(jobId, cancellationToken);
             rejected = await JobClosure.RejectOpenApplicationsAsync(
                 dbContext, job, adminUserId, ApplicationHistoryNotes.JobRemovedByAdmin, now, cancellationToken);
             await CompanyMemberNotifier.StageForActiveMembersAsync(
@@ -294,11 +354,43 @@ public sealed class JobAdminService(
                 job.Id.ToString(),
                 $"Removed job '{job.Title}' at '{job.Company.CompanyName}' ({rejected} open application(s) closed): {trimmed}");
         }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (lostRace)
+        {
+            return ServiceResult<int>.Fail(ServiceErrorType.Conflict, "This job was already removed by someone else.");
+        }
+        await NotifyRecipientsAsync(memberIds, "Job removed by admin", cancellationToken);
+        await NotifyRecipientsAsync(candidateIds, "Application closed", cancellationToken);
 
         logger.LogInformation(
             "Admin {AdminId} removed job posting {JobId}; {Rejected} open applications closed. Reason: {Reason}",
             adminUserId, jobId, rejected, trimmed);
         return ServiceResult<int>.Ok(rejected);
+    }
+
+    private async Task<List<string>> MemberUserIdsAsync(int companyId, CancellationToken cancellationToken) =>
+        await dbContext.Employers.AsNoTracking()
+            .Where(employer => employer.CompanyProfileId == companyId
+                && employer.MembershipStatus == MembershipStatus.Active
+                && employer.IsActive)
+            .Select(employer => employer.UserId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+    private async Task ReloadTrackedJobAsync(int jobId, CancellationToken cancellationToken)
+    {
+        var entry = dbContext.ChangeTracker.Entries<JobPosting>()
+            .FirstOrDefault(e => e.Entity.Id == jobId);
+        if (entry is not null)
+            await entry.ReloadAsync(cancellationToken);
+    }
+
+    private async Task NotifyRecipientsAsync(List<string> userIds, string title, CancellationToken cancellationToken)
+    {
+        if (broadcaster is null)
+            return;
+        foreach (var userId in userIds)
+            await broadcaster.NotifyAsync(userId, title, cancellationToken);
     }
 
     private Task<JobPosting?> FindAsync(int jobId, CancellationToken cancellationToken) =>

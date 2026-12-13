@@ -75,4 +75,19 @@ public sealed class ReviewAdminController(IReviewAdminService reviewAdminService
 
         return NoContentOrFailure(await reviewAdminService.DeleteAsync(id, adminId, request?.Reason, cancellationToken));
     }
+
+    /// <summary>Restores (unhides) a soft-deleted review.</summary>
+    [HttpPost("{id:int}/restore")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> Restore(int id, CancellationToken cancellationToken)
+    {
+        if (CurrentAdminUserId is not { } adminId)
+        {
+            return MissingAdminIdentity();
+        }
+
+        return NoContentOrFailure(await reviewAdminService.RestoreAsync(id, adminId, cancellationToken));
+    }
 }

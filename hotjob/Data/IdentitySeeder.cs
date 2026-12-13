@@ -1,5 +1,6 @@
 using hotjob.Models.Users;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace hotjob.Data;
@@ -104,7 +105,8 @@ public static class IdentitySeeder
                          !string.IsNullOrWhiteSpace(admin.Email) &&
                          !string.IsNullOrWhiteSpace(admin.Password)))
             {
-                if (await userManager.FindByEmailAsync(adminSeed.Email).ConfigureAwait(false) is null)
+                var existingAdmin = await userManager.FindByEmailAsync(adminSeed.Email).ConfigureAwait(false);
+                if (existingAdmin is null)
                 {
                     var admin = new ApplicationUser
                     {
@@ -115,6 +117,12 @@ public static class IdentitySeeder
                     (await userManager.CreateAsync(admin, adminSeed.Password).ConfigureAwait(false)).ThrowIfFailed();
                     (await userManager.AddToRoleAsync(admin, AppRoles.Admin).ConfigureAwait(false)).ThrowIfFailed();
                     logger.LogInformation("Seeded admin account {Email}.", adminSeed.Email);
+                }
+                else if (!await userManager.IsInRoleAsync(existingAdmin, AppRoles.Admin).ConfigureAwait(false))
+                {
+                    // Repair a crash between CreateAsync and AddToRoleAsync.
+                    (await userManager.AddToRoleAsync(existingAdmin, AppRoles.Admin).ConfigureAwait(false)).ThrowIfFailed();
+                    logger.LogInformation("Repaired missing Admin role for {Email}.", adminSeed.Email);
                 }
             }
 
@@ -145,6 +153,20 @@ public static class IdentitySeeder
                 });
                 await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 logger.LogInformation("Seeded candidate account {Email}.", seed.CandidateEmail);
+            }
+            else
+            {
+                // Repair a crash between CreateAsync, AddToRoleAsync and the profile insert.
+                if (!await userManager.IsInRoleAsync(candidateUser, AppRoles.Candidate).ConfigureAwait(false))
+                {
+                    (await userManager.AddToRoleAsync(candidateUser, AppRoles.Candidate).ConfigureAwait(false)).ThrowIfFailed();
+                }
+                if (!await dbContext.Candidates.AnyAsync(c => c.UserId == candidateUser.Id, cancellationToken).ConfigureAwait(false))
+                {
+                    dbContext.Candidates.Add(new Candidate { UserId = candidateUser.Id, FullName = "Demo Candidate" });
+                    await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    logger.LogInformation("Repaired missing candidate profile for {Email}.", seed.CandidateEmail);
+                }
             }
         }
         catch (OperationCanceledException)

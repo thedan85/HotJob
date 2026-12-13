@@ -339,7 +339,8 @@ public sealed class TransactionalAdminBroadcastService(
         {
             query = audience switch
             {
-                "All" => db.Users.Where(user => user.IsActive).Select(user => user.Id),
+                // Spec: admins have no inbox, so All is Candidate + Employer role holders only.
+                "All" => RoleRecipients(db, AppRoles.Candidate).Concat(RoleRecipients(db, AppRoles.Employer)),
                 "Candidate" => RoleRecipients(db, AppRoles.Candidate),
                 _ => RoleRecipients(db, AppRoles.Employer)
             };

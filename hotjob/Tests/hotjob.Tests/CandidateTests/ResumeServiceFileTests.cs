@@ -316,7 +316,7 @@ public sealed partial class ResumeServiceTests
             inner?.SaveAsync(candidateId, fileName, length, content, cancellationToken)
                 ?? throw new NotSupportedException();
 
-        public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
+        public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
             throw (canceled ? new OperationCanceledException("sensitive") : new IOException("sensitive"));
     }
 

@@ -219,7 +219,7 @@ public sealed class AdminCatalogAndBroadcastTests
         var d = await SeedDirectoryAsync(fx);
         var service = BroadcastService(fx);
 
-        Assert.Equal(5, (await service.CountRecipientsAsync("All", null)).Data); // includes the admin, excludes disabled
+        Assert.Equal(4, (await service.CountRecipientsAsync("All", null)).Data); // candidates + employers, excludes pure admins and disabled
         Assert.Equal(1, (await service.CountRecipientsAsync("Candidate", null)).Data);
         Assert.Equal(3, (await service.CountRecipientsAsync("Employer", null)).Data);
         Assert.Equal(1, (await service.CountRecipientsAsync("Company", d.CompanyId)).Data); // pending member excluded
@@ -233,10 +233,10 @@ public sealed class AdminCatalogAndBroadcastTests
         });
 
         Assert.True(sent.Success, string.Join("; ", sent.Errors));
-        Assert.Equal(5, sent.Data!.RecipientCount);
+        Assert.Equal(4, sent.Data!.RecipientCount);
         var recipients = await RecipientsOfLastBroadcastAsync(fx);
         Assert.DoesNotContain(d.DisabledCandidateUserId, recipients);
-        Assert.Contains(adminId, recipients);
+        Assert.DoesNotContain(adminId, recipients);
         Assert.Contains(d.CandidateUserId, recipients);
 
         var feed = await new CandidateService(fx.Db, new hotjob.Services.Notifications.NotificationInboxService(fx.Services.GetRequiredService<IServiceScopeFactory>(), new RecordingBroadcaster())).GetMyNotificationsAsync(d.OwnerUserId, 1, 20);
@@ -247,7 +247,7 @@ public sealed class AdminCatalogAndBroadcastTests
         Assert.Equal(AuditActions.NotificationBroadcast, log.Action);
         Assert.Equal(AuditTargetTypes.NotificationBroadcast, log.TargetType);
         Assert.Contains("Audience=All", log.Detail);
-        Assert.Contains("Recipients=5", log.Detail);
+        Assert.Contains("Recipients=4", log.Detail);
     }
 
     [Fact]

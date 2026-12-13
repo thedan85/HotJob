@@ -23,4 +23,8 @@ public interface IReviewAdminService
 
     Task<ServiceResult> DeleteAsync(
         int reviewId, string adminUserId, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>Unhides a soft-deleted review and clears its deletion fields.</summary>
+    Task<ServiceResult> RestoreAsync(
+        int reviewId, string adminUserId, CancellationToken cancellationToken = default);
 }
