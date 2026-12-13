@@ -109,7 +109,7 @@ public sealed class ResumeService(
         logger.LogInformation("Candidate {CandidateId} created resume {ResumeId}.", candidate.Data, resume.Id);
 
         var detail = await LoadDetailAsync(candidate.Data, resume.Id, cancellationToken);
-        return ServiceResult<ResumeDetailDto>.Ok(detail!);
+        return DetailResult(detail);
     }
 
     public async Task<ServiceResult<ResumeDetailDto>> UpdateAsync(
@@ -171,7 +171,7 @@ public sealed class ResumeService(
         }
 
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
-        return ServiceResult<ResumeDetailDto>.Ok(detail!);
+        return DetailResult(detail);
     }
 
     public async Task<ServiceResult> DeleteAsync(
@@ -188,6 +188,7 @@ public sealed class ResumeService(
         {
             try
             {
+                await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
                 var resume = await dbContext.Resumes.FirstOrDefaultAsync(
                     row => row.Id == resumeId && row.CandidateId == candidate.Data,
                     cancellationToken);
@@ -236,7 +237,7 @@ public sealed class ResumeService(
             }
         }
 
-        await DeleteFileIfUnreferencedAsync(storedFileUrl, resumeId, cancellationToken);
+        await DeleteFileIfUnreferencedAsync(storedFileUrl, resumeId, candidate.Data, cancellationToken);
         logger.LogInformation("Candidate {CandidateId} deleted resume {ResumeId}.", candidate.Data, resumeId);
         return ServiceResult.Ok();
     }
@@ -263,7 +264,7 @@ public sealed class ResumeService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
-        return ServiceResult<ResumeDetailDto>.Ok(detail!);
+        return DetailResult(detail);
     }
 
     public async Task<ServiceResult<ResumeDetailDto>> UploadFileAsync(
@@ -283,35 +284,51 @@ public sealed class ResumeService(
                 ServiceErrorType.Validation, "CV files must be 5 MB or smaller.");
         }
 
-        var resume = await dbContext.Resumes
-            .FirstOrDefaultAsync(
-                row => row.Id == resumeId && row.CandidateId == candidate.Data,
-                cancellationToken);
-        if (resume is null)
-            return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
-
-        var stored = await fileStorage.SaveAsync(
-            candidate.Data, fileName, length, content, cancellationToken);
-        if (!stored.Success)
-            return ServiceResult<ResumeDetailDto>.Fail(stored.ErrorType!.Value, stored.Errors);
-
-        var previousUrl = resume.FileUrl;
-        resume.FileUrl = stored.Data;
-        try
+        string? previousUrl = null;
+        string? storedUrl = null;
+        await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch
-        {
-            await fileStorage.DeleteAsync(stored.Data, cancellationToken);
-            throw;
+            try
+            {
+                await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
+                var resume = await dbContext.Resumes
+                    .FirstOrDefaultAsync(
+                        row => row.Id == resumeId && row.CandidateId == candidate.Data,
+                        cancellationToken);
+                if (resume is null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+                }
+
+                var stored = await fileStorage.SaveAsync(
+                    candidate.Data, fileName, length, content, cancellationToken);
+                if (!stored.Success)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(stored.ErrorType!.Value, stored.Errors);
+                }
+
+                storedUrl = stored.Data;
+                previousUrl = resume.FileUrl;
+                resume.FileUrl = stored.Data;
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                if (storedUrl is not null)
+                    await fileStorage.DeleteAsync(storedUrl, CancellationToken.None);
+                throw;
+            }
         }
 
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
-        if (!string.Equals(previousUrl, stored.Data, StringComparison.Ordinal))
-            await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, cancellationToken);
+        if (!string.Equals(previousUrl, storedUrl, StringComparison.Ordinal))
+            await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, candidate.Data, cancellationToken);
 
-        return ServiceResult<ResumeDetailDto>.Ok(detail!);
+        return DetailResult(detail);
     }
 
     public async Task<ServiceResult<ResumeDetailDto>> RemoveResumeFileAsync(
@@ -323,31 +340,79 @@ public sealed class ResumeService(
         if (!candidate.Success)
             return ServiceResult<ResumeDetailDto>.Fail(candidate.ErrorType!.Value, candidate.Errors);
 
-        var resume = await dbContext.Resumes.FirstOrDefaultAsync(
-            row => row.Id == resumeId && row.CandidateId == candidate.Data, cancellationToken);
-        if (resume is null)
-            return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
-
-        var previousUrl = resume.FileUrl;
-        if (!string.IsNullOrWhiteSpace(previousUrl))
+        string? previousUrl = null;
+        await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
         {
-            if (!await dbContext.ResumeSkills.AnyAsync(row => row.ResumeId == resumeId, cancellationToken))
+            try
             {
-                return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.Validation,
-                    "Add and save at least one skill before removing the attached file.");
-            }
+                await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
+                var resume = await dbContext.Resumes.FirstOrDefaultAsync(
+                    row => row.Id == resumeId && row.CandidateId == candidate.Data, cancellationToken);
+                if (resume is null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                    return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+                }
 
-            resume.FileUrl = null;
-            await dbContext.SaveChangesAsync(cancellationToken);
+                previousUrl = resume.FileUrl;
+                if (!string.IsNullOrWhiteSpace(previousUrl))
+                {
+                    if (!await dbContext.ResumeSkills.AnyAsync(row => row.ResumeId == resumeId, cancellationToken))
+                    {
+                        await transaction.RollbackAsync(cancellationToken);
+                        return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.Validation,
+                            "Add and save at least one skill before removing the attached file.");
+                    }
+
+                    resume.FileUrl = null;
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                throw;
+            }
         }
 
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
-        await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, cancellationToken);
-        return ServiceResult<ResumeDetailDto>.Ok(detail!);
+        await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, candidate.Data, cancellationToken);
+        return DetailResult(detail);
+    }
+
+    private static ServiceResult<ResumeDetailDto> DetailResult(ResumeDetailDto? detail) =>
+        detail is null
+            ? ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.")
+            : ServiceResult<ResumeDetailDto>.Ok(detail);
+
+    // Serialize per-resume file operations: the row lock is held by the
+    // caller's transaction until the FileUrl commit and the
+    // reference-check/delete decision are done.
+    private async Task LockResumeRowAsync(int resumeId, int candidateId, CancellationToken cancellationToken)
+    {
+        if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT Id FROM Resumes WHERE Id = @p0 AND CandidateId = @p1 FOR UPDATE",
+                resumeId, candidateId)
+                .ToListAsync(cancellationToken);
+            return;
+        }
+
+        // SQLite: a same-value update as the transaction's first write takes
+        // the database write lock until commit (same pattern as the applicant
+        // repository lock).
+        await dbContext.Resumes
+            .Where(row => row.Id == resumeId && row.CandidateId == candidateId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.FileUrl, row => row.FileUrl),
+                cancellationToken);
     }
 
     private async Task DeleteFileIfUnreferencedAsync(
-        string? fileUrl, int resumeId, CancellationToken cancellationToken)
+        string? fileUrl, int resumeId, int candidateId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(fileUrl))
             return;
@@ -362,7 +427,7 @@ public sealed class ResumeService(
             // JSON may be escaped or use camelCase. Parse it rather than searching its raw text.
             // Null JSON is legacy data covered by SnapshotFileUrl; unknown non-null JSON is unsafe.
             var snapshots = await dbContext.Applications.AsNoTracking()
-                .Where(row => row.SnapshotJson != null)
+                .Where(row => row.CandidateId == candidateId && row.SnapshotJson != null)
                 .Select(row => row.SnapshotJson!)
                 .ToListAsync(cancellationToken);
             foreach (var json in snapshots)
@@ -371,7 +436,11 @@ public sealed class ResumeService(
                     return;
             }
 
-            await fileStorage.DeleteAsync(fileUrl, cancellationToken);
+            if (!await fileStorage.DeleteAsync(fileUrl, cancellationToken))
+            {
+                logger.LogWarning("CV cleanup for resume {ResumeId} could not be completed; the saved change remains successful.",
+                    resumeId);
+            }
         }
         catch (Exception)
         {
@@ -431,14 +500,17 @@ public sealed class ResumeService(
         if (string.IsNullOrWhiteSpace(userId))
             return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
 
-        var candidateId = await dbContext.Candidates
+        var candidate = await dbContext.Candidates
             .Where(candidate => candidate.UserId == userId)
-            .Select(candidate => (int?)candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.User.IsActive })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return candidateId is null
-            ? ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.")
-            : ServiceResult<int>.Ok(candidateId.Value);
+        if (candidate is null)
+            return ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+        if (!candidate.IsActive)
+            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "This account is inactive.");
+
+        return ServiceResult<int>.Ok(candidate.Id);
     }
 
     private async Task<ResumeDetailDto?> LoadDetailAsync(

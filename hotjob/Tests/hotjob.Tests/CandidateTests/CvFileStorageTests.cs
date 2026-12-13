@@ -1,5 +1,6 @@
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Tests.Support.ResumeParsing;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
@@ -16,8 +17,8 @@ public sealed class CvFileStorageTests
     private static CvFileStorage NewStorage(string root) =>
         new(root, NullLogger<CvFileStorage>.Instance);
 
-    private static MemoryStream PdfContent(string text = "%PDF-1.4 test") =>
-        new(System.Text.Encoding.ASCII.GetBytes(text));
+    private static MemoryStream PdfContent(string text = "CV test") =>
+        new(ResumeDocumentFactory.Pdf(text));
 
     [Fact]
     public async Task SaveAsync_ValidPdf_StoresGeneratedFileAndReturnsRelativeUrl()
@@ -37,7 +38,7 @@ public sealed class CvFileStorageTests
 
             var stored = Path.Combine(root, result.Data!["/uploads/cv/".Length..]);
             Assert.True(File.Exists(stored));
-            Assert.Equal("%PDF-1.4 test", await File.ReadAllTextAsync(stored));
+            Assert.StartsWith("%PDF-", await File.ReadAllTextAsync(stored));
         }
         finally
         {
@@ -201,5 +202,135 @@ public sealed class CvFileStorageTests
             if (File.Exists(outside)) File.Delete(outside);
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task SaveAsync_RejectsGarbageAfterPdfMagicAndMacroDocx()
+    {
+        var root = NewRoot();
+        try
+        {
+            var storage = NewStorage(root);
+            await using var garbage = new MemoryStream("%PDF-1.4 not a real pdf at all"u8.ToArray());
+            var pdfResult = await storage.SaveAsync(1, "cv.pdf", garbage.Length, garbage);
+            Assert.False(pdfResult.Success);
+            Assert.Equal(ServiceErrorType.Validation, pdfResult.ErrorType);
+
+            byte[] macroDocx;
+            using (var zipStream = new MemoryStream())
+            {
+                using (var zip = new System.IO.Compression.ZipArchive(zipStream, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+                {
+                    WriteZipEntry(zip, "word/document.xml", "<w:document/>");
+                    WriteZipEntry(zip, "word/vbaProject.bin", "macro");
+                }
+                macroDocx = zipStream.ToArray();
+            }
+            await using var docx = new MemoryStream(macroDocx);
+            var docxResult = await storage.SaveAsync(1, "cv.docx", docx.Length, docx);
+            Assert.False(docxResult.Success);
+            Assert.Equal(ServiceErrorType.Validation, docxResult.ErrorType);
+
+            Assert.False(Directory.Exists(Path.Combine(root, "1")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task SaveAsync_SlowDripStream_TimesOutAndLeavesNoPartialFile()
+    {
+        var root = NewRoot();
+        try
+        {
+            var storage = NewStorage(root);
+            await using var content = new SlowDripStream();
+            var save = storage.SaveAsync(1, "cv.pdf", 1024, content, CancellationToken.None);
+            var winner = await Task.WhenAny(save, Task.Delay(TimeSpan.FromSeconds(20)));
+            Assert.Same(save, winner);
+            var result = await save;
+            Assert.False(result.Success);
+            Assert.False(Directory.Exists(Path.Combine(root, "1")));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task DeleteAsync_FailedDelete_IsRecordedPendingAndRetriedOnNextSave()
+    {
+        var root = NewRoot();
+        try
+        {
+            var storage = NewStorage(root);
+            string url;
+            await using (var content = PdfContent())
+            {
+                var saved = await storage.SaveAsync(3, "cv.pdf", content.Length, content);
+                Assert.True(saved.Success);
+                url = saved.Data!;
+            }
+            var stored = Path.Combine(root, url["/uploads/cv/".Length..]);
+            Assert.True(File.Exists(stored));
+
+            await using (new FileStream(stored, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var deleted = await storage.DeleteAsync(url);
+                Assert.False(deleted);
+                Assert.True(File.Exists(stored));
+                Assert.Contains(url, await File.ReadAllTextAsync(Path.Combine(root, ".pending-delete.txt")));
+            }
+
+            await using var next = PdfContent();
+            var nextSaved = await storage.SaveAsync(3, "cv.pdf", next.Length, next);
+            Assert.True(nextSaved.Success);
+            Assert.False(File.Exists(stored));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private static void WriteZipEntry(System.IO.Compression.ZipArchive zip, string name, string text)
+    {
+        var entry = zip.CreateEntry(name);
+        using var writer = new StreamWriter(entry.Open());
+        writer.Write(text);
+    }
+
+    private sealed class SlowDripStream : Stream
+    {
+        private int calls;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+            {
+                "%PDF-"u8.CopyTo(buffer.Span);
+                return ValueTask.FromResult(5);
+            }
+
+            return Slow();
+            static async ValueTask<int> Slow()
+            {
+                await Task.Delay(TimeSpan.FromSeconds(60), CancellationToken.None);
+                return 0;
+            }
+        }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

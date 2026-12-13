@@ -211,10 +211,7 @@ builder.Services.AddResumeParsing(builder.Configuration);
 builder.Services.AddScoped<hotjob.Services.Candidate.IApplicationService, hotjob.Services.Candidate.ApplicationService>();
 builder.Services.AddSingleton<hotjob.Services.Candidate.ICvFileStorage>(services =>
     new hotjob.Services.Candidate.CvFileStorage(
-        Path.Combine(
-            builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
-            "uploads",
-            "cv"),
+        Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv"),
         services.GetRequiredService<ILogger<hotjob.Services.Candidate.CvFileStorage>>()));
 builder.Services.AddScoped<IAccountService, AccountService>();
 builder.Services.AddSingleton<hotjob.Services.Account.EmailChange.EmailChangeChallengeStore>();
@@ -261,6 +258,31 @@ builder.Services.AddScoped<hotjob.Services.Admin.IAdminPrivacyService, hotjob.Se
 builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Services.Admin.ReviewAdminService>();
 
 var app = builder.Build();
+
+// CVs live in private storage now; move any legacy wwwroot uploads once so
+// no file remains reachable as a static asset.
+try
+{
+    var legacyRoot = Path.Combine(
+        builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
+        "uploads", "cv");
+    var privateRoot = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv");
+    if (Directory.Exists(legacyRoot)
+        && !string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(privateRoot), StringComparison.OrdinalIgnoreCase))
+    {
+        foreach (var legacyFile in Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (!File.Exists(destination))
+                File.Move(legacyFile, destination);
+        }
+    }
+}
+catch (Exception exception)
+{
+    app.Logger.LogError(exception, "Could not migrate legacy CV files out of wwwroot.");
+}
 
 await using (var scope = app.Services.CreateAsyncScope())
 {

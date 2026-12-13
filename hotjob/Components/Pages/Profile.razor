@@ -238,7 +238,7 @@ else
                                     </label>
                                     @if (resume.FileUrl is not null)
                                     {
-                                        <a class="profile-btn profile-btn-secondary profile-btn-small" href="@resume.FileUrl" target="_blank" rel="noopener noreferrer" aria-label="View CV @resume.Title">View CV</a>
+                                        <a class="profile-btn profile-btn-secondary profile-btn-small" href="@UploadUrlPolicy.WithAccessToken(resume.FileUrl, AuthSession.Tokens?.AccessToken)" target="_blank" rel="noopener noreferrer" aria-label="View CV @resume.Title">View CV</a>
                                     }
                                     @if (pendingDeleteId != resume.Id)
                                     {

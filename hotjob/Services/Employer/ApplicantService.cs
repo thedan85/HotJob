@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations;
 using hotjob.DTOs.Employer;
 using hotjob.Models;
 using hotjob.Models.Application;
@@ -154,7 +155,12 @@ public sealed class ApplicantService(
         UpdateStatusRequest request,
         CancellationToken cancellationToken = default)
     {
+        var validationResults = new List<ValidationResult>();
+        if (!Validator.TryValidateObject(request, new ValidationContext(request), validationResults, validateAllProperties: true))
+            return ServiceResult<ApplicantDetailResponse>.Fail(ServiceErrorType.Validation, validationResults.Select(result => result.ErrorMessage ?? "Invalid value."));
+
         var notes = request.Notes?.Trim();
+        var internalNotes = request.InternalNotes?.Trim();
         var target = request.Status;
 
         if (!Enum.IsDefined(target))
@@ -228,6 +234,7 @@ public sealed class ApplicantService(
                 Status = target,
                 ChangedByUserId = userId,
                 Notes = string.IsNullOrWhiteSpace(notes) ? null : notes,
+                InternalNotes = string.IsNullOrWhiteSpace(internalNotes) ? null : internalNotes,
                 ChangedAt = now
             };
             repo.AddHistory(addedHistory);

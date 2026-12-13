@@ -1,4 +1,6 @@
+using hotjob.Services.Candidate.ResumeParsing;
 using hotjob.Services.Common;
+using UglyToad.PdfPig;
 
 namespace hotjob.Services.Candidate;
 
@@ -85,6 +87,40 @@ internal static class CvFileValidation
         }
     }
 
+
+    /// <summary>Structural check reused from the parse path, run at upload time before storage.</summary>
+    public static ServiceResult ValidateStructure(byte[] bytes, string extension, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            switch (extension)
+            {
+                case ".pdf":
+                    using (var document = PdfDocument.Open(bytes))
+                    {
+                        if (document.NumberOfPages < 1)
+                            return ServiceResult.Fail(ServiceErrorType.Validation, InvalidSignature);
+                    }
+                    break;
+                case ".docx":
+                    new DocxArchiveGuard().Validate(bytes, ct);
+                    break;
+                case ".doc":
+                    // shortcut: legacy .doc has no structural parser here; keep the magic-byte check only.
+                    break;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return ServiceResult.Fail(ServiceErrorType.Validation, InvalidSignature);
+        }
+        return ServiceResult.Ok();
+    }
     private static ServiceResult<string> Fail(string message) => ServiceResult<string>.Fail(ServiceErrorType.Validation, message);
     private static ServiceResult<ValidatedCvFile> Bad(string message) => ServiceResult<ValidatedCvFile>.Fail(ServiceErrorType.Validation, message);
 

@@ -28,7 +28,7 @@ internal sealed class ResumeContactRedactor(TimeProvider clock)
             {
                 Budget();
                 var folded = ResumeTextNormalization.Fold(line);
-                return Regex.IsMatch(folded, @"^\s*(address|dia chi)\s*:|^\s*\d+[\w /-]*\s+.*\b(street|road|avenue|lane|apartment|duong|pho|ngo|hem)\b",
+                return Regex.IsMatch(folded, @"^\s*(address|home address|dia chi|date of birth|dob|ngay sinh)\s*:|^\s*\d+[\w /-]*\s+.*\b(street|road|avenue|lane|apartment|duong|pho|ngo|hem)\b",
                     RegexOptions.None, ResumeTextNormalization.RegexTimeout) ? "[CONTACT]" : line;
             }));
             text = Replace(text, @"(?:mailto:)?[\w.!#$%&'*+/=?^`{|}~-]+@[\w-]+(?:\.[\w-]+)+", _ => "[CONTACT]");

@@ -2,7 +2,7 @@ using hotjob.Services.Common;
 
 namespace hotjob.Services.Candidate;
 
-/// <summary>Stores candidate CV files below a single uploads root and returns their public URL.</summary>
+/// <summary>Stores candidate CV files below a single private root and returns their file key URL.</summary>
 public interface ICvFileStorage
 {
     /// <summary>Validates and stores one CV file for the candidate.</summary>
@@ -22,5 +22,12 @@ public interface ICvFileStorage
     /// <summary>Deletes a previously stored CV file. Unknown or foreign URLs are ignored.</summary>
     /// <param name="relativeUrl">Value previously returned by <see cref="SaveAsync"/>.</param>
     /// <param name="cancellationToken">Cancellation token.</param>
-    Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default);
+    /// <returns>True when the file is gone (or there was nothing to delete); false when deletion failed and the URL was recorded for retry.</returns>
+    Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default);
+
+    /// <summary>Resolves a stored file key to a local path inside the storage root.</summary>
+    /// <param name="relativeUrl">Value previously returned by <see cref="SaveAsync"/>.</param>
+    /// <param name="fullPath">Local path when the URL is valid.</param>
+    /// <returns>True when the URL resolves inside the storage root.</returns>
+    bool TryResolvePath(string? relativeUrl, out string fullPath);
 }

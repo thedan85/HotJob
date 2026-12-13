@@ -281,8 +281,8 @@ public sealed class AdminPrivacyService(
         {
             try
             {
-                await cvFileStorage.DeleteAsync(file, cancellationToken);
-                filesDeleted++;
+                if (await cvFileStorage.DeleteAsync(file, cancellationToken))
+                    filesDeleted++;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {

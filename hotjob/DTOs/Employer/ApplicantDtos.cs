@@ -56,6 +56,7 @@ public sealed class ApplicantDetailResponse
     public string? SnapshotSummary { get; set; }
     public DateTime AppliedAt { get; set; }
     public bool IsSnapshot { get; set; }
+    public bool SnapshotCorrupt { get; set; }
     public ResumeDetailDto Resume { get; set; } = new();
     public IReadOnlyList<HistoryDto> StatusHistory { get; set; } = Array.Empty<HistoryDto>();
     public IReadOnlyList<InterviewDto> Interviews { get; set; } = Array.Empty<InterviewDto>();
@@ -101,7 +102,8 @@ public sealed record HistoryDto(
     string? ChangedByUserId,
     string? Notes,
     DateTime ChangedAt,
-    string? ChangedByName = null);
+    string? ChangedByName = null,
+    string? InternalNotes = null);
 
 public sealed record InterviewDto(
     int Id,
@@ -111,7 +113,8 @@ public sealed record InterviewDto(
     string? LocationOrLink,
     InterviewType? InterviewType,
     string? Notes,
-    InterviewStatus Status);
+    InterviewStatus Status,
+    string? InternalNotes = null);
 
 public sealed class UpdateStatusRequest
 {
@@ -122,6 +125,10 @@ public sealed class UpdateStatusRequest
 
     [MaxLength(1000)]
     public string? Notes { get; set; }
+
+    /// <summary>Employer-only; never sent to the candidate.</summary>
+    [MaxLength(1000)]
+    public string? InternalNotes { get; set; }
 }
 
 public sealed class CreateInterviewRequest
@@ -142,6 +149,10 @@ public sealed class CreateInterviewRequest
 
     [MaxLength(2000)]
     public string? Notes { get; set; }
+
+    /// <summary>Employer-only; never sent to the candidate.</summary>
+    [MaxLength(2000)]
+    public string? InternalNotes { get; set; }
 }
 
 public sealed class UpdateInterviewRequest
@@ -160,6 +171,10 @@ public sealed class UpdateInterviewRequest
 
     [MaxLength(2000)]
     public string? Notes { get; set; }
+
+    /// <summary>Employer-only; never sent to the candidate.</summary>
+    [MaxLength(2000)]
+    public string? InternalNotes { get; set; }
 
     [EnumDataType(typeof(InterviewStatus))]
     public InterviewStatus? Status { get; set; }
@@ -183,7 +198,8 @@ public sealed record InterviewResponse(
     string? LocationOrLink,
     InterviewType? InterviewType,
     string? Notes,
-    InterviewStatus Status);
+    InterviewStatus Status,
+    string? InternalNotes = null);
 
 public sealed record NotificationResponse(
     int Id,

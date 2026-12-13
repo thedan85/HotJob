@@ -177,14 +177,17 @@ public sealed class CandidateService(
         if (string.IsNullOrWhiteSpace(userId))
             return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "Not signed in.");
 
-        var candidateId = await dbContext.Candidates
+        var candidate = await dbContext.Candidates
             .Where(candidate => candidate.UserId == userId)
-            .Select(candidate => (int?)candidate.Id)
+            .Select(candidate => new { candidate.Id, candidate.User.IsActive })
             .FirstOrDefaultAsync(cancellationToken);
 
-        return candidateId is null
-            ? ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.")
-            : ServiceResult<int>.Ok(candidateId.Value);
+        if (candidate is null)
+            return ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
+        if (!candidate.IsActive)
+            return ServiceResult<int>.Fail(ServiceErrorType.Unauthorized, "This account is inactive.");
+
+        return ServiceResult<int>.Ok(candidate.Id);
     }
 
     private static MyApplicationDto ToDto(Application application) =>

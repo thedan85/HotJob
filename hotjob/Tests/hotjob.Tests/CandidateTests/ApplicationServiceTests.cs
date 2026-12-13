@@ -739,6 +739,132 @@ public sealed class ApplicationServiceTests
     }
 
     /// <summary>Rejects the application (status only) once, at transaction start.</summary>
+
+    [Fact]
+    public async Task ApplyAsync_DisabledCandidate_IsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var user = await fx.UserManager.FindByIdAsync(userId);
+        user!.IsActive = false;
+        await fx.UserManager.UpdateAsync(user);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Equal(0, await fx.Db.Applications.CountAsync());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_PickedDateExpiry_StillOpenDuringVietnamDay()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        // Midnight ticks from a Vietnam date picker on 27 Oct: at 08:00 UTC
+        // (15:00 ICT) the picked day is still open.
+        var pickedMidnight = DateTime.SpecifyKind(Start.Date, DateTimeKind.Unspecified);
+        var job = await SeedJobAsync(fx, expiry: pickedMidnight);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+    }
+
+    [Fact]
+    public async Task ApplyAsync_JobClosedAfterPrecheck_ReturnsConflict()
+    {
+        var connectionString =
+            $"Data Source=apply-close-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        DetachAll(fx);
+
+        var race = new CloseJobAtTransactionStartInterceptor(connectionString) { JobId = job.JobId };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(0, await racingFx.Db.Applications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task WithdrawAsync_NotifiesActiveEmployersAndCancelsScheduledInterview()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var interviewId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled);
+        DetachAll(fx);
+        var push = new RecordingBroadcaster();
+        var service = new ApplicationService(fx.Db, clock, NullLogger<ApplicationService>.Instance, push);
+
+        var result = await service.WithdrawAsync(userId, applicationId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        Assert.Equal(InterviewStatus.Cancelled,
+            (await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId)).Status);
+        var notifications = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notifications.Count);
+        Assert.All(notifications, notification =>
+        {
+            Assert.Equal(NotificationKinds.ApplicationWithdrawn, notification.Kind);
+            Assert.Contains(notification.UserId, job.ActiveEmployerUserIds);
+        });
+        Assert.Equal(job.ActiveEmployerUserIds.OrderBy(id => id, StringComparer.Ordinal),
+            push.UserIds.OrderBy(id => id, StringComparer.Ordinal));
+    }
+
+    private sealed class CloseJobAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int JobId { get; init; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                await db.JobPostings
+                    .Where(job => job.Id == JobId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(job => job.Status, JobStatus.Draft),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
     private sealed class RejectApplicationInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;

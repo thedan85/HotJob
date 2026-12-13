@@ -9,6 +9,7 @@ public static class NotificationKinds
     public const string JobAlert = "JobAlert";
 
     public const string ApplicationSubmitted = "ApplicationSubmitted";
+    public const string ApplicationWithdrawn = "ApplicationWithdrawn";
     public const string ApplicationStatusChanged = "ApplicationStatusChanged";
     public const string InterviewScheduled = "InterviewScheduled";
     public const string InterviewUpdated = "InterviewUpdated";

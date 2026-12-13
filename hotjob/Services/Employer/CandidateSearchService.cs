@@ -38,7 +38,7 @@ public sealed class CandidateSearchService(
 
         var candidates = dbContext.Candidates
             .AsNoTracking()
-            .Where(candidate => candidate.IsDiscoverable);
+            .Where(candidate => candidate.IsDiscoverable && candidate.User.IsActive);
 
         if (skillIdSet.Count > 0)
         {
@@ -56,19 +56,66 @@ public sealed class CandidateSearchService(
                     .Any(skill => EF.Functions.Like(skill.Skill.Name, pattern, SqlLike.EscapeCharacter))));
         }
 
-        var rows = await candidates
-            .Select(candidate => new CandidateRow(
-                candidate.Id,
-                candidate.FullName,
-                candidate.Position,
-                candidate.Summary,
-                candidate.AvatarUrl,
-                candidate.PremiumUntil,
-                candidate.BoostUntil))
-            .ToListAsync(cancellationToken);
+        var orderedQuery = candidates
+            .OrderByDescending(candidate => candidate.BoostUntil != null && candidate.BoostUntil > now)
+            .ThenByDescending(candidate => candidate.Id);
 
-        // ponytail: per-skill max years and totals across resumes are aggregated in memory because
-        // GroupBy over a join with Max is fragile across SQLite and Pomelo. The two queries stay narrow.
+        List<CandidateRow> rows;
+        int totalCount;
+        if (query.MinYears is { } minYears && minYears > 0)
+        {
+            // Per-skill max is aggregated in the database; only the small
+            // (candidate, skill, maxYears) rows are materialized to apply the
+            // MinYears sum filter, then paging happens before detail fetches.
+            var basics = await orderedQuery
+                .Select(candidate => new { candidate.Id, candidate.BoostUntil })
+                .ToListAsync(cancellationToken);
+            var basicIds = basics.Select(row => row.Id).ToList();
+            var aggregated = basicIds.Count == 0
+                ? new List<SkillRow>()
+                : await dbContext.ResumeSkills
+                    .AsNoTracking()
+                    .Where(skill => basicIds.Contains(skill.Resume.CandidateId)
+                        && (skillIdSet.Count == 0 || skillIdSet.Contains(skill.SkillId)))
+                    .GroupBy(skill => new { skill.Resume.CandidateId, skill.SkillId, skill.Skill.Name })
+                    .Select(group => new SkillRow(
+                        group.Key.CandidateId, group.Key.SkillId, group.Key.Name, group.Max(skill => skill.YearsOfExperience)))
+                    .ToListAsync(cancellationToken);
+            var matchingYearsByCandidate = aggregated
+                .GroupBy(row => row.CandidateId)
+                .ToDictionary(group => group.Key, group => group.Sum(row => row.YearsOfExperience));
+            var filteredIds = basics
+                .Where(row => matchingYearsByCandidate.GetValueOrDefault(row.Id) >= minYears)
+                .Select(row => row.Id)
+                .ToList();
+            totalCount = filteredIds.Count;
+            var pageIds = filteredIds.Skip((page - 1) * pageSize).Take(pageSize).ToList();
+            var pageRows = pageIds.Count == 0
+                ? new List<CandidateRow>()
+                : await orderedQuery
+                    .Where(candidate => pageIds.Contains(candidate.Id))
+                    .Select(candidate => new CandidateRow(
+                        candidate.Id, candidate.FullName, candidate.Position, candidate.Summary,
+                        candidate.AvatarUrl, candidate.PremiumUntil, candidate.BoostUntil))
+                    .ToListAsync(cancellationToken);
+            rows = pageIds
+                .Select(id => pageRows.FirstOrDefault(row => row.Id == id))
+                .Where(row => row is not null)
+                .Select(row => row!)
+                .ToList();
+        }
+        else
+        {
+            totalCount = await orderedQuery.CountAsync(cancellationToken);
+            rows = await orderedQuery
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .Select(candidate => new CandidateRow(
+                    candidate.Id, candidate.FullName, candidate.Position, candidate.Summary,
+                    candidate.AvatarUrl, candidate.PremiumUntil, candidate.BoostUntil))
+                .ToListAsync(cancellationToken);
+        }
+
         var candidateIds = rows.Select(row => row.Id).ToList();
         var skillRows = candidateIds.Count == 0
             ? new List<SkillRow>()
@@ -96,20 +143,10 @@ public sealed class CandidateSearchService(
                     .ThenBy(skill => skill.Name, StringComparer.OrdinalIgnoreCase)
                     .ToList());
 
-        var matching = new List<CandidateSearchItemDto>();
-        foreach (var row in rows)
+        var items = rows.Select(row =>
         {
             var skills = skillsByCandidate.GetValueOrDefault(row.Id) ?? [];
-            var matchingYears = skillIdSet.Count > 0
-                ? skills.Where(skill => skillIdSet.Contains(skill.SkillId)).Sum(skill => skill.YearsOfExperience)
-                : skills.Sum(skill => skill.YearsOfExperience);
-
-            if (query.MinYears is { } minYears && minYears > 0 && matchingYears < minYears)
-            {
-                continue;
-            }
-
-            matching.Add(new CandidateSearchItemDto(
+            return new CandidateSearchItemDto(
                 row.Id,
                 row.FullName,
                 row.Position,
@@ -118,23 +155,16 @@ public sealed class CandidateSearchService(
                 skills,
                 skills.Sum(skill => skill.YearsOfExperience),
                 row.PremiumUntil is { } premiumUntil && premiumUntil > now,
-                row.BoostUntil is { } boostUntil && boostUntil > now));
-        }
-
-        // Contract D12: boosted profiles first, then newest. Candidate has no CreatedAt yet, so the
-        // monotonically increasing identity is the newest-first proxy.
-        var ordered = matching
-            .OrderByDescending(item => item.IsBoosted)
-            .ThenByDescending(item => item.CandidateId)
-            .ToList();
+                row.BoostUntil is { } boostUntil && boostUntil > now);
+        }).ToList();
 
         return ServiceResult<PagedResult<CandidateSearchItemDto>>.Ok(new PagedResult<CandidateSearchItemDto>
         {
-            Items = ordered.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            Items = items,
             Page = page,
             PageSize = pageSize,
-            TotalCount = ordered.Count,
-            TotalPages = (int)Math.Ceiling(ordered.Count / (double)pageSize)
+            TotalCount = totalCount,
+            TotalPages = (int)Math.Ceiling(totalCount / (double)pageSize)
         });
     }
 
@@ -151,7 +181,7 @@ public sealed class CandidateSearchService(
 
         var skills = await dbContext.Skills
             .AsNoTracking()
-            .Where(skill => skill.ResumeSkills.Any(row => row.Resume.Candidate.IsDiscoverable))
+            .Where(skill => skill.ResumeSkills.Any(row => row.Resume.Candidate.IsDiscoverable && row.Resume.Candidate.User.IsActive))
             .OrderBy(skill => skill.Name)
             .Select(skill => new CandidateSearchSkillFilterDto(skill.Id, skill.Name, skill.Category))
             .ToListAsync(cancellationToken);

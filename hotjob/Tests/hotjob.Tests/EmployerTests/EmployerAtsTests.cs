@@ -501,7 +501,71 @@ public sealed class EmployerAtsTests
     }
 
     [Fact]
-    public async Task GetDetail_LegacyNullSnapshot_FallsBackToLiveResume()
+    public async Task GetDetail_CorruptSnapshot_FlaggedAndLiveResumeNotUsed()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(
+            fx, companyId, "cand@example.com", "Cand", ApplicationStatus.Pending, withResumeDetail: true);
+        var application = await fx.Db.Applications.SingleAsync(a => a.Id == appId);
+        application.SnapshotJson = "{broken";
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var result = await Applicants(fx).GetDetailAsync(owner, appId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Data!.SnapshotCorrupt);
+        Assert.False(result.Data.IsSnapshot);
+        Assert.Empty(result.Data.Resume.Skills);
+        Assert.Empty(result.Data.Resume.Educations);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_InternalNotes_KeptFromCandidateNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, candidateUserId, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId, new UpdateStatusRequest
+        {
+            Status = ApplicationStatus.Viewed,
+            Notes = "Please bring portfolio",
+            InternalNotes = "weak fit, salary too high"
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var history = Assert.Single(result.Data!.StatusHistory);
+        Assert.Contains("bring portfolio", history.Notes);
+        Assert.Equal("weak fit, salary too high", history.InternalNotes);
+        var notification = Assert.Single(fx.Db.Notifications.AsNoTracking().Where(n => n.UserId == candidateUserId));
+        Assert.Contains("bring portfolio", notification.Content);
+        Assert.DoesNotContain("weak fit", notification.Content);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_OverlongNotes_IsValidationError()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId, new UpdateStatusRequest
+        {
+            Status = ApplicationStatus.Viewed,
+            Notes = new string('x', 1001)
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Equal(ApplicationStatus.Pending,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == appId)).CurrentStatus);
+    }
+
+    [Fact]    public async Task GetDetail_LegacyNullSnapshot_FallsBackToLiveResume()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
@@ -1077,7 +1141,9 @@ public sealed class EmployerAtsTests
         Assert.Contains("changed from Pending", string.Join(" ", result.Errors));
         Assert.Equal(1, race.ExternalWrites);
         Assert.Empty(racingFx.Db.Interviews.AsNoTracking());
-        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        var notifications = Assert.Single(await racingFx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationWithdrawn, notifications.Kind);
+        Assert.Equal(owner, notifications.UserId);
         Assert.Equal(ApplicationStatus.Withdrawn,
             await racingFx.Db.Applications.AsNoTracking()
                 .Where(application => application.Id == appId)

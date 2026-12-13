@@ -1,3 +1,4 @@
+using hotjob.Tests.Support.ResumeParsing;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.Models;
@@ -9,6 +10,8 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
@@ -39,6 +42,42 @@ public sealed partial class ResumeServiceTests
         return (user.Id, candidate.Id);
     }
 
+
+    [Fact]
+    public async Task CreateAsync_ResumeDeletedBetweenSaveAndReload_ReturnsNotFound()
+    {
+        var connectionString =
+            $"Data Source=resume-reload-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var deleteOnSave = new DeleteResumeOnSaveInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(deleteOnSave)),
+            connectionString);
+        var (userId, _) = await SeedCandidateAsync(fx, "reload-delete@example.test");
+
+        var result = await NewService(fx).CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+        Assert.Null(result.Data);
+    }
+
+    private sealed class DeleteResumeOnSaveInterceptor : SaveChangesInterceptor
+    {
+        public override async ValueTask<int> SavedChangesAsync(
+            SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            var context = eventData.Context!;
+            var resumeId = context.ChangeTracker.Entries<Resume>()
+                .Select(entry => entry.Entity.Id)
+                .FirstOrDefault(id => id != 0);
+            if (resumeId != 0)
+            {
+                await context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM Resumes WHERE Id = {resumeId}", cancellationToken);
+            }
+            return result;
+        }
+    }
     private static async Task<Skill> SeedSkillAsync(TestFixture fx, string name)
     {
         var skill = new Skill { Name = name };
@@ -460,7 +499,7 @@ public sealed partial class ResumeServiceTests
             var (userId, candidateId) = await SeedCandidateAsync(fx, "me@example.com");
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
-            await using var content = new MemoryStream("%PDF-1.4 uploaded"u8.ToArray());
+            await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("uploaded"));
 
             var upload = await service.UploadFileAsync(
                 userId, created.Data!.Id, "My CV.pdf", content.Length, content);
@@ -493,7 +532,7 @@ public sealed partial class ResumeServiceTests
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
 
-            await using var first = new MemoryStream("%PDF-1.4 first"u8.ToArray());
+            await using var first = new MemoryStream(ResumeDocumentFactory.Pdf("first"));
             var firstUpload = await service.UploadFileAsync(userId, created.Data!.Id, "first.pdf", first.Length, first);
             var firstUrl = firstUpload.Data!.FileUrl!;
             var firstPath = Path.Combine(root, firstUrl["/uploads/cv/".Length..]);
@@ -509,7 +548,7 @@ public sealed partial class ResumeServiceTests
             });
             await fx.Db.SaveChangesAsync();
 
-            await using var second = new MemoryStream("%PDF-1.4 second"u8.ToArray());
+            await using var second = new MemoryStream(ResumeDocumentFactory.Pdf("second"));
             var secondUpload = await service.UploadFileAsync(userId, created.Data.Id, "second.pdf", second.Length, second);
             var secondPath = Path.Combine(root, secondUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 
@@ -535,11 +574,11 @@ public sealed partial class ResumeServiceTests
             var service = NewService(fx, root);
             var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
 
-            await using var first = new MemoryStream("%PDF-1.4 first"u8.ToArray());
+            await using var first = new MemoryStream(ResumeDocumentFactory.Pdf("first"));
             var firstUpload = await service.UploadFileAsync(userId, created.Data!.Id, "first.pdf", first.Length, first);
             var firstPath = Path.Combine(root, firstUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 
-            await using var second = new MemoryStream("%PDF-1.4 second"u8.ToArray());
+            await using var second = new MemoryStream(ResumeDocumentFactory.Pdf("second"));
             var secondUpload = await service.UploadFileAsync(userId, created.Data.Id, "second.pdf", second.Length, second);
             var secondPath = Path.Combine(root, secondUpload.Data!.FileUrl!["/uploads/cv/".Length..]);
 

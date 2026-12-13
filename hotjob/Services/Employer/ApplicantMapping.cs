@@ -16,7 +16,7 @@ internal static class ApplicantMapping
 
     public static ApplicantDetailResponse ToDetail(Application a)
     {
-        var snapshot = DeserializeSnapshot(a.SnapshotJson);
+        var (snapshot, corrupt) = DeserializeSnapshot(a.SnapshotJson);
         return new()
         {
             ApplicationId = a.Id,
@@ -32,12 +32,13 @@ internal static class ApplicantMapping
             SnapshotSummary = a.SnapshotSummary,
             AppliedAt = a.AppliedAt,
             IsSnapshot = snapshot is not null,
-            Resume = snapshot is not null ? FromSnapshot(snapshot) : FromResume(a.Resume),
+            SnapshotCorrupt = corrupt,
+            Resume = snapshot is not null ? FromSnapshot(snapshot) : corrupt ? new ResumeDetailDto() : FromResume(a.Resume),
             StatusHistory = a.StatusHistory
                 .OrderByDescending(h => h.ChangedAt)
                 .Select(h => new HistoryDto(
                     h.Id, h.Status, h.ChangedByUserId, h.Notes, h.ChangedAt,
-                    h.ChangedBy?.Email ?? h.ChangedBy?.UserName ?? h.ChangedByUserId))
+                    h.ChangedBy?.Email ?? h.ChangedBy?.UserName ?? h.ChangedByUserId, h.InternalNotes))
                 .ToArray(),
             Interviews = a.Interviews
                 .OrderBy(i => i.InterviewDate)
@@ -80,25 +81,29 @@ internal static class ApplicantMapping
             .ToArray()
     };
 
-    private static ResumeSnapshot? DeserializeSnapshot(string? json)
+    // Whitespace/null is legacy (no snapshot was stored): fall back to the
+    // live resume. Non-empty corrupt JSON is damage, not legacy: flag it so
+    // callers never silently screen against the post-apply edited resume.
+    private static (ResumeSnapshot? Snapshot, bool Corrupt) DeserializeSnapshot(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
-            return null;
+            return (null, false);
         try
         {
-            return JsonSerializer.Deserialize<ResumeSnapshot>(json);
+            var snapshot = JsonSerializer.Deserialize<ResumeSnapshot>(json);
+            return snapshot is null ? (null, true) : (snapshot, false);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, true);
         }
     }
 
     public static InterviewDto ToInterviewDto(Interview i) =>
-        new(i.Id, i.ApplicationId, i.Round, i.InterviewDate, i.LocationOrLink, i.InterviewType, i.Notes, i.Status);
+        new(i.Id, i.ApplicationId, i.Round, i.InterviewDate, i.LocationOrLink, i.InterviewType, i.Notes, i.Status, i.InternalNotes);
 
     public static InterviewResponse ToInterviewResponse(Interview i) =>
-        new(i.Id, i.ApplicationId, i.Round, i.InterviewDate, i.LocationOrLink, i.InterviewType, i.Notes, i.Status);
+        new(i.Id, i.ApplicationId, i.Round, i.InterviewDate, i.LocationOrLink, i.InterviewType, i.Notes, i.Status, i.InternalNotes);
 
     public static NotificationResponse ToNotificationResponse(Notification n) =>
         new(n.Id, n.UserId, n.Title, n.Content, n.IsRead, n.CreatedAt);
