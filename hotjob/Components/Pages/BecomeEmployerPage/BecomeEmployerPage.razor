@@ -196,7 +196,7 @@
                 }
             });
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // The circuit is gone or the auth-state read faulted; there is nothing left to update.
         }
@@ -277,10 +277,18 @@
             isLoading = true;
             isLoadingCompanies = true;
 
-            var retryState = await LoadOnceAsync(state, loadKey, currentUserId);
-
-            isInitializing = false;
-            isLoadingCompanies = false;
+            AuthenticationState? retryState;
+            try
+            {
+                retryState = await LoadOnceAsync(state, loadKey, currentUserId);
+            }
+            finally
+            {
+                // LoadOnceAsync excludes OperationCanceledException; a fault here must not
+                // strand the flags or every later notification becomes a pending no-op.
+                isInitializing = false;
+                isLoadingCompanies = false;
+            }
             if (retryState is null || disposed)
             {
                 break;

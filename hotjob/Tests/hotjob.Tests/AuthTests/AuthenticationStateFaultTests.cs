@@ -48,6 +48,41 @@ public sealed class AuthenticationStateFaultTests
         Assert.Contains("Change password", await ui.HtmlAsync());
     }
 
+    // Every async-void auth handler must use the OCE-excluding catch so cancellation is not swallowed.
+    [Theory]
+    [InlineData("Pages/AccountSecurity.razor")]
+    [InlineData("Pages/JobDetail.razor")]
+    [InlineData("Pages/Jobs.razor")]
+    [InlineData("Pages/MyApplications.razor")]
+    [InlineData("Pages/MyReviews.razor")]
+    [InlineData("Pages/Premium.razor")]
+    [InlineData("Pages/Profile.razor")]
+    [InlineData("Pages/RecommendedJobs.razor")]
+    [InlineData("Pages/SavedJobs.razor")]
+    [InlineData("Pages/BecomeEmployerPage/BecomeEmployerPage.razor")]
+    [InlineData("Pages/Employer/Billing.razor")]
+    [InlineData("Pages/Employer/Candidates.razor")]
+    [InlineData("Pages/Employer/Company.razor")]
+    [InlineData("Pages/Employer/Interviews.razor")]
+    [InlineData("Pages/Employer/Jobs.razor")]
+    public void Handler_ExcludesOperationCanceledException(string relativePath)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        string? source = null;
+        while (dir is not null && source is null)
+        {
+            var candidate = Path.Combine(dir.FullName, "hotjob", "Components", relativePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(candidate)) source = File.ReadAllText(candidate);
+            dir = dir.Parent;
+        }
+
+        if (source is null) return; // Source tree not present (packaged test run).
+        var handlerAt = source.IndexOf("private async void OnAuthenticationStateChanged", StringComparison.Ordinal);
+        Assert.True(handlerAt >= 0, $"{relativePath} has no async-void auth handler.");
+        var segment = source[handlerAt..Math.Min(source.Length, handlerAt + 4000)];
+        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", segment);
+    }
+
     private sealed class CapturingSyncContext : SynchronizationContext
     {
         public ConcurrentBag<Exception> Exceptions { get; } = [];

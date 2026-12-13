@@ -4,6 +4,7 @@ using hotjob.Models.Billing;
 using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Tests.Support;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Tests.DataTests;
@@ -11,6 +12,14 @@ namespace hotjob.Tests.DataTests;
 /// <summary>DB check constraints must reject rows the services would never build (SQLite EnsureCreated).</summary>
 public sealed class CheckConstraintTests
 {
+    private static async Task<string> TableSqlAsync(TestFixture fx, string table)
+    {
+        await using var command = fx.Connection.CreateCommand();
+        command.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = $name";
+        command.Parameters.AddWithValue("$name", table);
+        return (string)(await command.ExecuteScalarAsync() ?? "");
+    }
+
     private static async Task<(CompanyProfile Company, Plan Plan, Candidate Candidate, string PayerId)> SeedAsync(TestFixture fx)
     {
         var user = await fx.SeedUserAsync("payer@example.com", "Str0ng!Pass1", AppRoles.Candidate);
@@ -40,6 +49,56 @@ public sealed class CheckConstraintTests
         });
 
         await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());
+    }
+
+    [Theory]
+    [InlineData(900, 1800)]
+    public async Task JobPosting_SalaryDifferentDigitLengths_Persists(decimal salaryMin, decimal salaryMax)
+    {
+        // SQLite stores decimals as TEXT: '900' <= '1800' is false lexicographically.
+        await using var fx = await TestFixture.CreateAsync();
+        var (company, _, _, _) = await SeedAsync(fx);
+
+        fx.Db.JobPostings.Add(new JobPosting
+        {
+            CompanyProfileId = company.Id,
+            Title = "T",
+            Description = "D",
+            SalaryMin = salaryMin,
+            SalaryMax = salaryMax
+        });
+
+        await fx.Db.SaveChangesAsync();
+        Assert.Equal(1, await fx.Db.JobPostings.CountAsync());
+    }
+
+    [Fact]
+    public async Task JobPosting_SalaryMinAboveMaxDifferentDigitLengths_Throws()
+    {
+        // Lexicographic TEXT comparison would wrongly accept '1800' <= '900'.
+        await using var fx = await TestFixture.CreateAsync();
+        var (company, _, _, _) = await SeedAsync(fx);
+
+        fx.Db.JobPostings.Add(new JobPosting
+        {
+            CompanyProfileId = company.Id,
+            Title = "T",
+            Description = "D",
+            SalaryMin = 1800,
+            SalaryMax = 900
+        });
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task CheckConstraints_HaveUniformPluralNames()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        // EnsureCreated DDL carries the constraint names the consolidated migration will bake in.
+        Assert.Contains("CK_JobPostings_SalaryRange", await TableSqlAsync(fx, "JobPostings"));
+        Assert.Contains("CK_Payments_PurposeShape", await TableSqlAsync(fx, "Payments"));
+        Assert.Contains("CK_Reviews_RatingScore", await TableSqlAsync(fx, "Reviews"));
     }
 
     [Fact]

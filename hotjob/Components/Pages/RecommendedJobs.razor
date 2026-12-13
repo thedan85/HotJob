@@ -189,7 +189,7 @@
                 });
             }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A faulted auth-state task or load must not tear down the circuit.
         }
@@ -244,42 +244,51 @@
         hasLoaded = true;
         isLoading = true;
         loadError = null;
-        var userId = await GetUserIdAsync();
-
-        if (resumes.Count == 0)
+        try
         {
-            var resumeResult = await CircuitDbGate.RunAsync(() => ResumeService.ListAsync(userId));
-            if (resumeResult.Success && resumeResult.Data is not null)
+            var userId = await GetUserIdAsync();
+
+            if (resumes.Count == 0)
             {
-                resumes = resumeResult.Data.ToList();
-                selectedResumeId = resumes.FirstOrDefault(resume => resume.IsPrimary)?.Id
-                    ?? resumes.FirstOrDefault()?.Id
-                    ?? 0;
+                var resumeResult = await CircuitDbGate.RunAsync(() => ResumeService.ListAsync(userId));
+                if (resumeResult.Success && resumeResult.Data is not null)
+                {
+                    resumes = resumeResult.Data.ToList();
+                    selectedResumeId = resumes.FirstOrDefault(resume => resume.IsPrimary)?.Id
+                        ?? resumes.FirstOrDefault()?.Id
+                        ?? 0;
+                }
+                else
+                {
+                    loadError = resumeResult.Errors.FirstOrDefault() ?? "We could not load your resumes.";
+                    return;
+                }
             }
-            else
+
+            if (selectedResumeId > 0)
             {
-                loadError = resumeResult.Errors.FirstOrDefault() ?? "We could not load your resumes.";
-                isLoading = false;
-                return;
+                var result = await CircuitDbGate.RunAsync(
+                    () => JobService.GetJobsMatchingResumeAsync(
+                        userId, selectedResumeId, null, null, 1, page, PageSize));
+                if (result.Success && result.Data is not null)
+                {
+                    paged = result.Data;
+                }
+                else
+                {
+                    loadError = result.Errors.FirstOrDefault() ?? "We could not load your matches.";
+                }
             }
         }
-
-        if (selectedResumeId > 0)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var result = await CircuitDbGate.RunAsync(
-                () => JobService.GetJobsMatchingResumeAsync(
-                    userId, selectedResumeId, null, null, 1, page, PageSize));
-            if (result.Success && result.Data is not null)
-            {
-                paged = result.Data;
-            }
-            else
-            {
-                loadError = result.Errors.FirstOrDefault() ?? "We could not load your matches.";
-            }
+            hasLoaded = false;
+            loadError = ex.Message;
         }
-
-        isLoading = false;
+        finally
+        {
+            isLoading = false;
+        }
     }
 
     private async Task ChangeResumeAsync(ChangeEventArgs eventArgs)

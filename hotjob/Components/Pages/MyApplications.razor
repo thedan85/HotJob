@@ -451,7 +451,7 @@
                 });
             }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A faulted auth-state task or load must not tear down the circuit.
         }

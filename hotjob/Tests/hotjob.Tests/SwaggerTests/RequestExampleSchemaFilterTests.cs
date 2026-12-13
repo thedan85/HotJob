@@ -26,6 +26,18 @@ public sealed class RequestExampleSchemaFilterTests
     }
 
     [Fact]
+    public void Examples_AreNotFrozenInStaticReadonlyFields()
+    {
+        var frozen = typeof(RequestExampleSchemaFilter)
+            .GetFields(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)
+            .Where(field => field.IsInitOnly)
+            .Select(field => field.Name)
+            .ToArray();
+
+        Assert.Empty(frozen);
+    }
+
+    [Fact]
     public void Program_RegistersAuthorizationOnce()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);

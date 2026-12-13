@@ -73,7 +73,7 @@
                 });
             }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // A faulted auth-state task or load must not tear down the circuit.
         }
@@ -111,6 +111,11 @@
                 currentEmail = result.Data!.Email ?? currentEmail;
                 emailConfirmed = result.Data.EmailConfirmed;
             }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Allow a later auth-state notification to retry instead of stranding the page.
+            hasLoaded = false;
         }
         finally
         {
