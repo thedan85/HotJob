@@ -303,6 +303,8 @@
         if (loadedId != CompanyId)
         {
             loadedId = CompanyId;
+            // New target, new key: reusing the prior company's key would dead-end as a mismatch Conflict.
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
             actionMessage = null;
             await LoadAsync();
         }

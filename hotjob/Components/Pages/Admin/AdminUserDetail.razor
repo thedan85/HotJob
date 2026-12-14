@@ -340,6 +340,8 @@
         if (loadedUserId != UserId)
         {
             loadedUserId = UserId;
+            // New target, new key: reusing the prior user's key would dead-end as a mismatch Conflict.
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
             HideTemporaryPassword();
             actionMessage = null;
             await LoadAsync();

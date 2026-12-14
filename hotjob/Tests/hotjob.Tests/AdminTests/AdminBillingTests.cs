@@ -504,6 +504,10 @@ public sealed class AdminBillingTests
         Assert.Equal(NowUtc.AddDays(5), featuredRetry.Data.ExpiresAt);
         Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.EmployerFeatured));
 
+        var featuredOtherDays = await h.Service.GrantFeaturedAsync(job.Id, 7, "Launch", idempotencyKey: "grant-featured-1");
+        Assert.Equal(ServiceErrorType.Conflict, featuredOtherDays.ErrorType);
+        Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.EmployerFeatured));
+
         var payments = await fx.Db.Payments.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
         Assert.Equal(["grant-plan-1", "grant-premium-1", "grant-featured-1"],
             payments.Select(p => p.ManualGrantIdempotencyKey!).ToArray());
@@ -694,6 +698,75 @@ public sealed class AdminBillingTests
             (await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
         Assert.Equal(PaymentStatus.Paid,
             (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
+    }
+
+    [Fact]
+    public async Task ManualGrant_TrueParallelSameKey_BothReturnWinnerOnce()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hj-grant-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath};Default Timeout=30";
+        TestFixture? fx = null;
+        try
+        {
+            fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+            var admin = await fx.SeedUserAsync(AdminEmail, role: AppRoles.Admin);
+            fx.SignInAdminOnCircuit(admin.Id, AdminEmail);
+            var company = await MatchTestData.CreateCompanyAsync(fx);
+            fx.Db.ChangeTracker.Clear();
+
+            var clock = new FakeTimeProvider(Now);
+            var service1 = new AdminBillingService(
+                fx.Db,
+                fx.CreateAuditService(),
+                Options.Create(new BillingOptions { FeaturedDays = 7 }),
+                new VnPayService(Options.Create(new VnPayOptions())),
+                NullLogger<AdminBillingService>.Instance,
+                clock);
+            var options2 = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options;
+            await using var secondContext = new ApplicationDbContext(options2);
+            var service2 = new AdminBillingService(
+                secondContext,
+                new AdminAuditService(secondContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+                Options.Create(new BillingOptions { FeaturedDays = 7 }),
+                new VnPayService(Options.Create(new VnPayOptions())),
+                NullLogger<AdminBillingService>.Instance,
+                clock);
+
+            var results = await Task.WhenAll(
+                service1.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "parallel-key-1"),
+                service2.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "parallel-key-1"));
+
+            Assert.All(results, result => Assert.True(result.Success, string.Join("; ", result.Errors)));
+            Assert.Equal(results[0].Data!.PaymentId, results[1].Data!.PaymentId);
+            Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+            Assert.Equal(NowUtc.AddDays(30),
+                (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        }
+        finally
+        {
+            if (fx is not null)
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearPool(fx.Connection);
+                await fx.DisposeAsync();
+            }
+
+            try
+            {
+                foreach (var suffix in new[] { "", "-wal", "-shm" })
+                {
+                    var file = dbPath + suffix;
+                    if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // Pooled connections can linger briefly; a leftover temp file is harmless.
+            }
+        }
     }
 
     [Fact]

@@ -406,6 +406,7 @@ public sealed class BillingServiceTests
     {
         public VnPayRefundResult RefundResult { get; set; } = new(true, "00", "Success", "14700001", "05");
         public Exception? RefundThrow { get; set; }
+        public Func<Task>? OnRefundAsync { get; set; }
         public List<string?> RefundRequestIds { get; } = [];
         public bool IsConfigured => inner.IsConfigured;
         public string? TmnCode => inner.TmnCode;
@@ -413,13 +414,16 @@ public sealed class BillingServiceTests
             inner.CreatePaymentUrl(payment, clientIp, now);
         public VnPayCallbackResult ValidateCallback(IReadOnlyDictionary<string, string?> query) =>
             inner.ValidateCallback(query);
-        public Task<VnPayRefundResult> RefundAsync(
+        public async Task<VnPayRefundResult> RefundAsync(
             Payment payment, string createdBy, DateTimeOffset now, CancellationToken cancellationToken = default)
         {
             RefundRequestIds.Add(payment.VnpRefundRequestId);
-            return RefundThrow is null
-                ? Task.FromResult(RefundResult)
-                : Task.FromException<VnPayRefundResult>(RefundThrow);
+            if (OnRefundAsync is not null)
+            {
+                await OnRefundAsync();
+            }
+
+            return RefundThrow is null ? RefundResult : throw RefundThrow;
         }
     }
 
@@ -1184,6 +1188,91 @@ public sealed class BillingServiceTests
         Assert.False(result.Granted);
         Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, checkout.Data.TxnRef)).Status);
         Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == job.Id)).FeaturedUntil);
+    }
+
+    [Fact]
+    public async Task SystemRefund_ConcurrentReplayDuringClaimedGatewayCall_DoesNotCallGatewayTwice()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var entered = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            OnRefundAsync = async () =>
+            {
+                entered.TrySetResult();
+                await release.Task;
+            }
+        };
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var winnerTask = billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+        await entered.Task;
+
+        // A replay on a fresh context loads Refunding with the claimer's lease held.
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var loserContext = new ApplicationDbContext(options);
+        var loserFake = new ScriptedVnPay(h.VnPay);
+        var loser = new BillingService(
+            loserContext, loserFake,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var loserResult = await loser.ProcessCallbackAsync(Callback(checkout.Data.TxnRef, 20_000_000));
+
+        Assert.Equal("97", loserResult.RspCode);
+        Assert.False(loserResult.Granted);
+        Assert.Empty(loserFake.RefundRequestIds);
+        Assert.Single(fake.RefundRequestIds);
+
+        release.TrySetResult();
+        var winnerResult = await winnerTask;
+
+        Assert.Equal("00", winnerResult.RspCode);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, checkout.Data.TxnRef)).Status);
+        Assert.Single(fake.RefundRequestIds);
+    }
+
+    [Fact]
+    public async Task CreateCheckout_WhenSupersededRowFlipsMidTransaction_RetriesAndSucceeds()
+    {
+        await using var h = await CreateHarnessAsync();
+        var growthCheckout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.GrowthCode, "127.0.0.1");
+        var growthPaymentId = (await PaymentAsync(h, growthCheckout.Data!.TxnRef)).Id;
+
+        var failed = await h.Billing.ProcessCallbackAsync(
+            Callback(growthCheckout.Data.TxnRef, 150_000_000, responseCode: "24", transactionStatus: "02"));
+        Assert.False(failed.Granted);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.Payments.SingleAsync(p => p.Id == growthPaymentId);
+
+        // Simulate the concurrent flip: the row is Pending again in the database while the second
+        // context's tracked original Status says Failed, so its supersede save hits the Status
+        // token and the checkout transaction must retry with fresh reads instead of aborting.
+        await h.Fixture.Db.Payments
+            .Where(p => p.Id == growthPaymentId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, PaymentStatus.Pending));
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var secondBilling = new BillingService(
+            secondContext, h.VnPay,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var starter = await secondBilling.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        Assert.True(starter.Success, string.Join("; ", starter.Errors));
+        var growth = await PaymentAsync(h, growthCheckout.Data.TxnRef);
+        Assert.Equal(PaymentStatus.Expired, growth.Status);
+        Assert.Equal("Superseded by a newer checkout", growth.Note);
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, starter.Data!.TxnRef)).Status);
     }
 
     [Fact]

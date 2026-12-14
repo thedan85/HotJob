@@ -489,99 +489,113 @@ public sealed class BillingService(
         // Serialize checkout creation per purchaser: the anchor-row lock (same touch-lock
         // pattern as candidate grants) is held until commit, so recheck + supersede + insert
         // below is atomic against a concurrent differing checkout for the same company/candidate.
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        if (companyProfileId is { } lockCompanyId)
+        // The whole transaction retries on a Status-token conflict: a callback or the expiry
+        // sweep can flip a superseded Pending row between select and save, which must recheck
+        // with fresh reads instead of aborting checkout creation.
+        for (var attempt = 0; ; attempt++)
         {
-            await dbContext.CompanyProfiles
-                .Where(row => row.Id == lockCompanyId)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CompanyName, row => row.CompanyName), cancellationToken);
-        }
-        else if (candidateId is { } lockCandidateId)
-        {
-            await dbContext.Candidates
-                .Where(row => row.Id == lockCandidateId)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
-        }
-
-        // Recheck under the lock with a fresh window: a concurrent identical checkout may
-        // have committed since the fast-path check above.
-        var recheckNow = timeProvider.GetUtcNow().UtcDateTime;
-        var recheckWindowStart = recheckNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
-        var racedExisting = await dbContext.Payments.AsNoTracking()
-            .FirstOrDefaultAsync(SamePending(recheckWindowStart, recheckNow), cancellationToken);
-        if (racedExisting is not null)
-        {
-            var racedUrl = vnPay.CreatePaymentUrl(
-                racedExisting, clientIp, new DateTimeOffset(racedExisting.CreatedAt, TimeSpan.Zero));
-            return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
-                racedExisting.Id,
-                racedExisting.VnpTxnRef,
-                racedExisting.Amount,
-                racedExisting.Purpose.ToString(),
-                racedUrl));
-        }
-
-        // A newer checkout supersedes this purchaser's still-open differing checkouts
-        // (different plan, amount or job): the old rows expire marked, so their callbacks
-        // refund instead of overwriting this purchase. The identical in-window checkout
-        // above is reused instead and never reaches here.
-        // Tracked update (not ExecuteUpdate) so this context's instances stay coherent:
-        // a callback processed on the same context must observe Expired + the marker.
-        var supersededRows = await dbContext.Payments
-            .Where(row => row.Status == PaymentStatus.Pending
-                && row.Purpose == purpose
-                && row.CompanyProfileId == companyProfileId
-                && row.CandidateId == candidateId
-                && (row.PlanId != planId || row.Amount != amount || row.JobPostingId != jobId))
-            .ToListAsync(cancellationToken);
-        foreach (var row in supersededRows)
-        {
-            row.Status = PaymentStatus.Expired;
-            row.Note = SupersededCheckoutNote;
-        }
-
-        if (supersededRows.Count > 0)
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-
-        dbContext.Payments.Add(payment);
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            // A concurrent checkout won the insert race; reload with a fresh window (the winner
-            // was inserted after this caller's original now) and reuse its pending row.
-            dbContext.ChangeTracker.Clear();
-            var reloadNow = timeProvider.GetUtcNow().UtcDateTime;
-            var reloadWindowStart = reloadNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
-            var winner = await dbContext.Payments.AsNoTracking()
-                .FirstOrDefaultAsync(SamePending(reloadWindowStart, reloadNow), cancellationToken);
-            if (winner is null)
+            try
             {
-                throw;
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+                if (companyProfileId is { } lockCompanyId)
+                {
+                    await dbContext.CompanyProfiles
+                        .Where(row => row.Id == lockCompanyId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CompanyName, row => row.CompanyName), cancellationToken);
+                }
+                else if (candidateId is { } lockCandidateId)
+                {
+                    await dbContext.Candidates
+                        .Where(row => row.Id == lockCandidateId)
+                        .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+                }
+
+                // Recheck under the lock with a fresh window: a concurrent identical checkout may
+                // have committed since the fast-path check above.
+                var recheckNow = timeProvider.GetUtcNow().UtcDateTime;
+                var recheckWindowStart = recheckNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
+                var racedExisting = await dbContext.Payments.AsNoTracking()
+                    .FirstOrDefaultAsync(SamePending(recheckWindowStart, recheckNow), cancellationToken);
+                if (racedExisting is not null)
+                {
+                    var racedUrl = vnPay.CreatePaymentUrl(
+                        racedExisting, clientIp, new DateTimeOffset(racedExisting.CreatedAt, TimeSpan.Zero));
+                    return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
+                        racedExisting.Id,
+                        racedExisting.VnpTxnRef,
+                        racedExisting.Amount,
+                        racedExisting.Purpose.ToString(),
+                        racedUrl));
+                }
+
+                // A newer checkout supersedes this purchaser's still-open differing checkouts
+                // (different plan, amount or job): the old rows expire marked, so their callbacks
+                // refund instead of overwriting this purchase. The identical in-window checkout
+                // above is reused instead and never reaches here.
+                // Tracked update (not ExecuteUpdate) so this context's instances stay coherent:
+                // a callback processed on the same context must observe Expired + the marker.
+                var supersededRows = await dbContext.Payments
+                    .Where(row => row.Status == PaymentStatus.Pending
+                        && row.Purpose == purpose
+                        && row.CompanyProfileId == companyProfileId
+                        && row.CandidateId == candidateId
+                        && (row.PlanId != planId || row.Amount != amount || row.JobPostingId != jobId))
+                    .ToListAsync(cancellationToken);
+                foreach (var row in supersededRows)
+                {
+                    row.Status = PaymentStatus.Expired;
+                    row.Note = SupersededCheckoutNote;
+                }
+
+                if (supersededRows.Count > 0)
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+
+                dbContext.Payments.Add(payment);
+                try
+                {
+                    await dbContext.SaveChangesAsync(cancellationToken);
+                }
+                catch (DbUpdateException)
+                {
+                    // A concurrent checkout won the insert race; reload with a fresh window (the winner
+                    // was inserted after this caller's original now) and reuse its pending row.
+                    dbContext.ChangeTracker.Clear();
+                    var reloadNow = timeProvider.GetUtcNow().UtcDateTime;
+                    var reloadWindowStart = reloadNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
+                    var winner = await dbContext.Payments.AsNoTracking()
+                        .FirstOrDefaultAsync(SamePending(reloadWindowStart, reloadNow), cancellationToken);
+                    if (winner is null)
+                    {
+                        throw;
+                    }
+
+                    var winnerUrl = vnPay.CreatePaymentUrl(
+                        winner, clientIp, new DateTimeOffset(winner.CreatedAt, TimeSpan.Zero));
+                    return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
+                        winner.Id,
+                        winner.VnpTxnRef,
+                        winner.Amount,
+                        winner.Purpose.ToString(),
+                        winnerUrl));
+                }
+
+                await transaction.CommitAsync(cancellationToken);
+
+                return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
+                    payment.Id,
+                    payment.VnpTxnRef,
+                    payment.Amount,
+                    payment.Purpose.ToString(),
+                    paymentUrl));
             }
-
-            var winnerUrl = vnPay.CreatePaymentUrl(
-                winner, clientIp, new DateTimeOffset(winner.CreatedAt, TimeSpan.Zero));
-            return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
-                winner.Id,
-                winner.VnpTxnRef,
-                winner.Amount,
-                winner.Purpose.ToString(),
-                winnerUrl));
+            catch (DbUpdateConcurrencyException) when (attempt < 2)
+            {
+                dbContext.ChangeTracker.Clear();
+                payment.Id = 0;
+            }
         }
-
-        await transaction.CommitAsync(cancellationToken);
-
-        return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
-            payment.Id,
-            payment.VnpTxnRef,
-            payment.Amount,
-            payment.Purpose.ToString(),
-            paymentUrl));
     }
     // A company (or owner) suspended by an admin cannot use what it would pay for, so it cannot pay.
     private async Task<Models.Users.Employer?> GetOwnerEmployerAsync(string userId, CancellationToken cancellationToken) =>
@@ -661,6 +675,11 @@ public sealed class BillingService(
             }
 
             payment.Status = PaymentStatus.Refunding;
+            // Lease lands in the same conditional claim save: a concurrent replay that loads
+            // Refunding afterwards sees the held lease and backs off instead of racing the
+            // gateway while this claimer is still in flight.
+            refundLeaseExpiry = PaymentRefundLease.LeaseExpiry(now.UtcDateTime);
+            payment.RefundLeaseExpiresAt = refundLeaseExpiry;
             try
             {
                 await dbContext.SaveChangesAsync(cancellationToken);
@@ -888,6 +907,12 @@ public sealed class BillingService(
                 payment.VnpTxnRef, jobId, job.Status);
             return GrantOutcome.NotFound;
         }
+
+        // Company anchor lock first, matching checkout creation's company -> payment order,
+        // so a featured grant cannot deadlock against a concurrent checkout supersede.
+        await dbContext.CompanyProfiles
+            .Where(row => row.Id == job.CompanyProfileId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CompanyName, row => row.CompanyName), cancellationToken);
 
         var durationDays = payment.DurationDaysSnapshot ?? billingOptions.Value.FeaturedDays;
         var originalUntil = job.FeaturedUntil;
