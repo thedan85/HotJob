@@ -262,6 +262,19 @@ h2 {
     color: #fff;
 }
 
+.nav-admin-console {
+    min-height: 44px;
+    border: 1px solid var(--hj-border-strong);
+    background: var(--hj-surface-muted);
+    color: var(--hj-ink);
+}
+
+.nav-admin-console:hover {
+    border-color: var(--hj-ink);
+    background: var(--hj-ink);
+    color: #F7F6F2;
+}
+
 .nav-user { color: var(--hj-ink); }
 .nav-user:hover { color: var(--hj-primary); }
 
