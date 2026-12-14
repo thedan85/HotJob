@@ -299,6 +299,15 @@ internal static class JobClosure
                 break;
             var closedSet = closedIds.ToHashSet();
             var closedRows = lockedRows.Where(row => closedSet.Contains(row.Id)).ToList();
+            // Touch-lock the scheduled interviews in bulk first, so a concurrent completion,
+            // cancellation or new scheduling cannot change the set between this query and the
+            // cancel update below and skew the notification text.
+            await dbContext.Interviews
+                .Where(interview => closedIds.Contains(interview.ApplicationId)
+                    && interview.Status == InterviewStatus.Scheduled)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(interview => interview.Status, interview => interview.Status),
+                    cancellationToken);
             var withInterview = (await dbContext.Interviews
                 .AsNoTracking()
                 .Where(interview => closedIds.Contains(interview.ApplicationId)

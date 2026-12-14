@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
@@ -176,7 +177,14 @@ public sealed class ApplicationService(
         var notificationContent = NotificationText.Content(
             $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".");
 
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        // READ COMMITTED on purpose: LockCandidateAndRecheckAsync's plain account SELECT
+        // below establishes the transaction snapshot before the company FOR SHARE and job
+        // locks are taken. Under the default REPEATABLE READ that snapshot would keep
+        // showing Approved/Published in the recheck even when an admin decision or close
+        // committed while this transaction waited on those locks, letting a surviving
+        // open application in. READ COMMITTED gives each statement a fresh snapshot, so
+        // the post-lock recheck sees every decision committed before the locks released.
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         Application? application = null;
         ApplicationStatusHistory? history = null;
         var addedNotifications = new List<Notification>();

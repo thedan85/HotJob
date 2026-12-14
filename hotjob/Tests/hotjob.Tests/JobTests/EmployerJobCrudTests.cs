@@ -557,7 +557,7 @@ public sealed class EmployerJobCrudTests
     [Theory]
     [InlineData("skills")]
     [InlineData("categories")]
-    public async Task Assign_WhenCloserCommitsWhileWaitingForJobLock_RejectsAndKeepsClosed(string kind)
+    public async Task Assign_WhenRealCloseCommitsWhileWaitingForJobLock_RejectsAndKeepsClosed(string kind)
     {
         var connectionString =
             $"Data Source=assign-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
@@ -572,19 +572,32 @@ public sealed class EmployerJobCrudTests
         var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
         Assert.True(created.Success, string.Join("; ", created.Errors));
         var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Published));
         fx.Db.ChangeTracker.Clear();
 
-        // Closer on its own connection: lock + Closed inside a transaction it holds open.
+        // Real employer close on its own connection, gated right after its status CAS
+        // executes: the CAS lock is held, the close transaction still uncommitted.
+        var closeGate = new GateAfterJobCloseInterceptor();
         var closerOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString).Options;
+            .UseSqlite(connectionString).AddInterceptors(closeGate).Options;
         await using var closerDb = new ApplicationDbContext(closerOptions);
-        await using var closerTx = await closerDb.Database.BeginTransactionAsync();
-        await JobClosure.LockJobRowAsync(closerDb, jobId, default);
-        await closerDb.JobPostings.Where(job => job.Id == jobId)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Closed));
+        var closerSvc = new JobService(
+            closerDb,
+            new JobPostingRepository(closerDb),
+            new EntitlementService(closerDb, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var closeTask = Task.Run(() => closerSvc.DeleteOrCloseAsync(userId, jobId));
+        await closeGate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
+        // Assign on a second connection; the signal fires when its first JobPostings
+        // read is attempted (shared-cache blocks the read itself under the closer's
+        // lock), not on a timer.
+        var attempt = new SignalOnJobReadAttemptInterceptor();
         var assignOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString).Options;
+            .UseSqlite(connectionString).AddInterceptors(attempt).Options;
         await using var assignDb = new ApplicationDbContext(assignOptions);
         var assignSvc = new JobService(
             assignDb,
@@ -598,11 +611,12 @@ public sealed class EmployerJobCrudTests
                 new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] })
             : assignSvc.AssignCategoriesAsync(userId, jobId,
                 new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] }));
+        await attempt.Attempted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        closeGate.Release.TrySetResult();
 
-        await Task.Delay(500);
-        Assert.False(assignTask.IsCompleted, "Assign finished while the closer held the job lock.");
-        await closerTx.CommitAsync();
-
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Success, string.Join("; ", closed.Errors));
+        Assert.True(closed.Data!.Closed);
         var result = await assignTask.WaitAsync(TimeSpan.FromSeconds(30));
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
@@ -618,7 +632,7 @@ public sealed class EmployerJobCrudTests
         Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
     }
 
-    [Fact]
+[Fact]
     public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -780,6 +794,48 @@ public sealed class EmployerJobCrudTests
                 throw new InvalidOperationException("Injected job delete failure.");
             }
 
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class GateAfterJobCloseInterceptor : DbCommandInterceptor
+    {
+        public TaskCompletionSource Locked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int done;
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("Status", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref done, 1) == 0)
+            {
+                Locked.TrySetResult();
+                await Release.Task;
+            }
+            return result;
+        }
+    }
+
+    private sealed class SignalOnJobReadAttemptInterceptor : DbCommandInterceptor
+    {
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase))
+            {
+                Attempted.TrySetResult();
+            }
             return ValueTask.FromResult(result);
         }
     }

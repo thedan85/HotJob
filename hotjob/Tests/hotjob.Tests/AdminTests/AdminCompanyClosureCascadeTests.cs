@@ -6,6 +6,7 @@ using hotjob.Models.Job;
 using hotjob.Models.Users;
 using hotjob.Services.Admin;
 using hotjob.Services.Candidate;
+using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -152,6 +153,77 @@ public sealed class AdminCompanyClosureCascadeTests
         Assert.Equal("Application closed", note.Title);
         Assert.Equal(job.Id, note.RelatedJobPostingId);
         Assert.Contains(await fx.Db.Notifications.AsNoTracking().ToListAsync(), n => n.UserId == owner.UserId);
+    }
+
+    // shortcut: SQLite has no REPEATABLE READ read view to go stale, so this proves the
+    // admin-first ordering and outcome on shared-cache SQLite only; upgrade to a
+    // two-connection MySQL test (real RR snapshot at the READ COMMITTED recheck) when
+    // MySQL test infrastructure exists.
+    [Fact]
+    public async Task DeactivateCompany_CommittedWhileApplyWaits_ApplyFailsAndInsertsNothing()
+    {
+        var connectionString =
+            $"Data Source=company-adminfirst-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Backend dev");
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "adminfirst@example.com", ("C#", 2));
+        fx.Db.ChangeTracker.Clear();
+
+        // Admin first: real DeactivateAsync gated after the cascade touch-locks the job
+        // row — company write and job lock held, decision still uncommitted.
+        var adminGate = new GateAfterJobLockInterceptor();
+        var companyOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).AddInterceptors(adminGate).Options;
+        await using var companyDb = new ApplicationDbContext(companyOptions);
+        var companySvc = new CompanyAdminService(
+            companyDb,
+            new AdminAuditService(companyDb, fx.HttpContextAccessor, fx.AuthStateProvider),
+            NullLogger<CompanyAdminService>.Instance,
+            TimeProvider.System);
+        var companyTask = Task.Run(() => companySvc.DeactivateAsync(company.Id, adminId, "Fraud reports."));
+        await adminGate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // Real ApplyAsync on a second connection, synchronized at its first JobPostings
+        // read attempt (shared-cache blocks the read under the admin locks), not a timer.
+        var attempt = new SignalOnJobReadAttemptInterceptor();
+        var applyOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).AddInterceptors(attempt).Options;
+        await using var applyDb = new ApplicationDbContext(applyOptions);
+        var applySvc = new ApplicationService(applyDb, TimeProvider.System, NullLogger<ApplicationService>.Instance);
+        var applyTask = Task.Run(() => applySvc.ApplyAsync(candidate.UserId, job.Id, resume.Id, null));
+        await attempt.Attempted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        adminGate.Release.TrySetResult();
+
+        var companyResult = await companyTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(companyResult.Success, string.Join("; ", companyResult.Errors));
+        var applyResult = await applyTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(applyResult.Success);
+        Assert.Equal(ServiceErrorType.Conflict, applyResult.ErrorType);
+        Assert.Contains("not accepting applications", string.Join("; ", applyResult.Errors));
+
+        fx.Db.ChangeTracker.Clear();
+        Assert.False(await fx.Db.Applications.AnyAsync(application => application.JobPostingId == job.Id));
+        Assert.False((await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).IsActive);
+    }
+
+    private sealed class SignalOnJobReadAttemptInterceptor : DbCommandInterceptor
+    {
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase))
+            {
+                Attempted.TrySetResult();
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 
     private sealed class GateAfterJobLockInterceptor : DbCommandInterceptor
