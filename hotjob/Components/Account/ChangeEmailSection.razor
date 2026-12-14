@@ -8,7 +8,7 @@
 
 <section id="change-email" class="profile-box" aria-labelledby="change-email-title">
     <div class="profile-box-heading"><div><h2 id="change-email-title">Change email</h2><p>Your email is used for signing in and account recovery.</p></div></div>
-    <p>Current email: <strong>@CurrentEmail</strong> <span class="profile-badge">@(EmailConfirmed ? "Verified" : "Not verified")</span></p>
+    <p class="email-current">Current email: <strong>@CurrentEmail</strong> <span class="profile-badge">@(EmailConfirmed ? "Verified" : "Not verified")</span></p>
     @if (!loaded)
     {
         <p role="status">Checking account...</p>
@@ -25,18 +25,28 @@
     {
         <div class="profile-form-grid" aria-busy="@(busy ? "true" : "false")">
             <label class="profile-field-wide">Current email<input type="email" value="@CurrentEmail" readonly /></label>
-            <label class="profile-field-wide">Current password
+            <div class="profile-field-wide email-password-field">
+                <label for="email-change-password">Current password</label>
                 <span class="email-password">
-                    <input type="@(showPassword ? "text" : "password")" @bind="password" autocomplete="current-password" disabled="@busy" />
-                    <button type="button" @onclick="() => showPassword = !showPassword" aria-label="@(showPassword ? "Hide password" : "Show password")" disabled="@busy">@(showPassword ? "Hide" : "Show")</button>
+                    <input id="email-change-password" type="@(showPassword ? "text" : "password")" @bind="password" autocomplete="current-password" disabled="@busy" />
+                    <button type="button" class="email-password-toggle" @onclick="() => showPassword = !showPassword" aria-label="@(showPassword ? "Hide password" : "Show password")" aria-pressed="@(showPassword ? "true" : "false")" title="@(showPassword ? "Hide password" : "Show password")" disabled="@busy">
+                        @if (showPassword)
+                        {
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18" /><path d="M10.6 6.1A9.8 9.8 0 0 1 12 6c6 0 9.5 6 9.5 6a17 17 0 0 1-2.7 3.2M6.6 8A16.4 16.4 0 0 0 2.5 12S6 18 12 18c1.2 0 2.3-.2 3.3-.7" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></svg>
+                        }
+                        else
+                        {
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z" /><circle cx="12" cy="12" r="3" /></svg>
+                        }
+                    </button>
                 </span>
-            </label>
+            </div>
             <label>New email<input type="email" @bind="newEmail" autocomplete="email" maxlength="254" disabled="@busy" /></label>
             <label>Confirm new email<input type="email" @bind="confirmEmail" maxlength="254" disabled="@busy" /></label>
         </div>
-        <p>Your current email remains active until you confirm the change.</p>
+        <p class="email-hint">Your current email remains active until you confirm the change.</p>
         @ErrorContent
-        <div class="cv-form-actions">
+        <div class="email-actions">
             <button class="profile-btn profile-btn-primary" type="button" @onclick="SendAsync" disabled="@busy">@(busy ? "Sending..." : "Send verification code")</button>
             <button class="profile-btn profile-btn-secondary" type="button" @onclick="CancelAsync" disabled="@busy">Cancel</button>
         </div>
@@ -44,14 +54,14 @@
     else if (challenge is not null)
     {
         <div class="email-otp">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg>
+            <span class="email-otp-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg></span>
             <h3>Check your inbox</h3>
-            <p>Enter the code sent to <strong>@challenge.Email</strong>.</p>
+            <p class="email-otp-copy">Enter the code sent to <strong>@challenge.Email</strong>.</p>
             <label for="email-change-code">Six-digit verification code</label>
             <input id="email-change-code" class="email-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" @bind="code" @bind:event="oninput" disabled="@busy" />
-            <p>Code expires at @FormatUtc(challenge.ExpiresAt). Resend available at @FormatUtc(challenge.ResendAfter).</p>
+            <p class="email-otp-meta">Code expires at @FormatUtc(challenge.ExpiresAt). Resend available at @FormatUtc(challenge.ResendAfter).</p>
             @ErrorContent
-            <div class="cv-form-actions">
+            <div class="email-actions">
                 <button class="profile-btn profile-btn-primary" type="button" @onclick="ConfirmAsync" disabled="@busy">@(busy ? "Please wait..." : "Confirm email change")</button>
                 <button class="profile-btn profile-btn-secondary" type="button" @onclick="SendAsync" disabled="@busy">Resend code</button>
                 <button class="profile-btn profile-btn-secondary" type="button" @onclick="ChangeAddressAsync" disabled="@busy">Change address</button>

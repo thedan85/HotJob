@@ -1468,3 +1468,209 @@
     .cv-review .cv-review-actions .profile-btn { flex: 1 1 auto; }
     .cv-review-footer-actions { width: 100%; margin-left: 0; }
 }
+
+/* ---------- Change email (profile + account security) ---------- */
+
+.email-current {
+    margin: 0 0 16px;
+    color: var(--hj-ink-soft);
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.email-password-field {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.email-password-field > label {
+    color: var(--hj-ink-soft);
+    font-family: var(--hj-font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .08em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+
+.email-password {
+    position: relative;
+    display: block;
+    min-width: 0;
+}
+
+.email-password input {
+    width: 100%;
+    min-width: 0;
+    padding-right: 48px;
+}
+
+.email-password-toggle {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    display: grid;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--hj-muted);
+    transform: translateY(-50%);
+    transition: background var(--hj-transition), color var(--hj-transition), box-shadow var(--hj-transition);
+}
+
+.email-password-toggle svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+}
+
+.email-password-toggle:hover:not(:disabled) {
+    background: var(--hj-surface-muted);
+    color: var(--hj-ink);
+}
+
+.email-password-toggle:disabled {
+    opacity: .55;
+}
+
+.email-password-toggle:focus-visible {
+    outline: none;
+    box-shadow: var(--hj-focus);
+    color: var(--hj-ink);
+}
+
+.email-hint {
+    margin: 12px 0 0;
+    color: var(--hj-muted);
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.email-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    justify-content: flex-end;
+    margin-top: 18px;
+}
+
+.email-otp {
+    display: grid;
+    gap: 14px;
+}
+
+.email-otp-icon {
+    display: grid;
+    width: 60px;
+    height: 60px;
+    place-items: center;
+    border: 1px solid var(--hj-border);
+    border-radius: 16px;
+    background: var(--hj-surface-tint);
+    color: var(--hj-primary);
+}
+
+.email-otp-icon svg {
+    width: 26px;
+    height: 26px;
+    flex: none;
+}
+
+.email-otp h3 {
+    margin: 0;
+    color: var(--hj-ink);
+    font-size: 18px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    line-height: 1.3;
+}
+
+.email-otp p {
+    margin: 0;
+}
+
+.email-otp-copy {
+    color: var(--hj-muted);
+    font-size: 13px;
+    line-height: 1.55;
+}
+
+.email-otp label {
+    display: block;
+    margin: 0;
+    color: var(--hj-ink-soft);
+    font-family: var(--hj-font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: .08em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+
+.email-code {
+    width: 100%;
+    max-width: 230px;
+    min-height: 48px;
+    padding: 10px 12px;
+    border: 1px solid var(--hj-border-strong);
+    border-radius: 10px;
+    background: var(--hj-surface);
+    color: var(--hj-ink);
+    font-family: var(--hj-font-mono);
+    font-size: 20px;
+    font-weight: 500;
+    letter-spacing: .45em;
+    line-height: 1.4;
+    text-align: center;
+    transition: border-color var(--hj-transition), box-shadow var(--hj-transition), background var(--hj-transition);
+}
+
+.email-code::placeholder {
+    color: var(--hj-muted);
+}
+
+.email-code:focus {
+    outline: none;
+    border-color: var(--hj-primary);
+    box-shadow: var(--hj-focus);
+}
+
+.email-code:focus-visible {
+    outline: none;
+    border-color: var(--hj-primary);
+    box-shadow: var(--hj-focus);
+}
+
+.email-code:disabled {
+    opacity: .55;
+}
+
+.email-otp-meta {
+    color: var(--hj-muted);
+    font-size: 12px;
+    line-height: 1.55;
+}
+
+.email-otp .profile-save-message {
+    margin: 0;
+}
+
+@media (max-width: 560px) {
+    .email-actions {
+        flex-direction: column;
+    }
+
+    .email-actions .profile-btn {
+        width: 100%;
+    }
+
+    .email-code {
+        max-width: 100%;
+    }
+}
