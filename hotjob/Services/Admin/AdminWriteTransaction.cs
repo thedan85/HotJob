@@ -1,4 +1,6 @@
+using System.Data;
 using hotjob.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.Admin;
 
@@ -19,10 +21,13 @@ internal static class AdminWriteTransaction
     public static async Task RunAsync(
         ApplicationDbContext dbContext,
         Func<Task> write,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IsolationLevel? isolationLevel = null)
     {
         EnsureNone(dbContext);
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = isolationLevel is { } level
+            ? await dbContext.Database.BeginTransactionAsync(level, cancellationToken)
+            : await dbContext.Database.BeginTransactionAsync(cancellationToken);
         var committed = false;
         try
         {

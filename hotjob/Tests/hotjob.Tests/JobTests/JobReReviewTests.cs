@@ -83,6 +83,7 @@ public sealed class JobReReviewTests
     [InlineData("description")]
     [InlineData("salaryMin")]
     [InlineData("salaryMax")]
+    [InlineData("jobType")]
     public async Task EditingReviewedContent_OfAPublishedJob_SendsItBackForReview(string field)
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -97,6 +98,7 @@ public sealed class JobReReviewTests
             case "description": edit.Description = "Pay a 2,000,000 VND deposit to register."; break;
             case "salaryMin": edit.SalaryMin = 1500; break;
             case "salaryMax": edit.SalaryMax = 9000; break;
+            case "jobType": edit.JobType = JobType.PartTime; break;
         }
 
         var updated = await service.UpdateAsync(userId, jobId, edit);

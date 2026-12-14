@@ -293,6 +293,10 @@ public sealed class AdminNotificationAndRemovalTests
     [Theory]
     [InlineData(ApplicationHistoryNotes.JobClosed, true)]
     [InlineData(ApplicationHistoryNotes.JobRemovedByAdmin, true)]
+    [InlineData(ApplicationHistoryNotes.JobRejectedByAdmin, true)]
+    [InlineData(ApplicationHistoryNotes.JobExpired, true)]
+    [InlineData(ApplicationHistoryNotes.CompanyRejectedByAdmin, true)]
+    [InlineData(ApplicationHistoryNotes.CompanyDeactivatedByAdmin, true)]
     [InlineData("Not a fit", false)]
     [InlineData(null, false)]
     public void IsAutoRejection_MatchesSystemNotesOnly(string? note, bool expected) =>
@@ -336,6 +340,50 @@ public sealed class AdminNotificationAndRemovalTests
         var interviewingUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Interviewing.CandidateId).Select(c => c.UserId).SingleAsync();
         var notice = await fx.Db.Notifications.AsNoTracking().SingleAsync(n => n.UserId == interviewingUserId);
         Assert.Contains("interview was cancelled", notice.Content);
+    }
+
+    [Fact]
+    public async Task RejectJob_WithLiveApplications_ClosesThemAndCancelsInterviews()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var scheduled = await ScheduleInterviewAsync(fx, seed.Interviewing);
+        // Live job edited on reviewed content goes back to PendingApproval; rejecting it here
+        // must not leave its applications/interviews alive.
+        await fx.Db.JobPostings.Where(j => j.Id == seed.Job.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(j => j.Status, JobStatus.PendingApproval));
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await fx.CreateJobAdminService().RejectAsync(seed.Job.Id, seed.AdminId, "Misleading salary.");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        fx.Db.ChangeTracker.Clear();
+        var job = await fx.Db.JobPostings.Include(j => j.Applications).SingleAsync(j => j.Id == seed.Job.Id);
+        Assert.Equal(JobStatus.Rejected, job.Status);
+        Assert.Equal(ApplicationStatus.Rejected, job.Applications.Single(a => a.Id == seed.Pending.Id).CurrentStatus);
+        Assert.Equal(ApplicationStatus.Rejected, job.Applications.Single(a => a.Id == seed.Interviewing.Id).CurrentStatus);
+        Assert.Equal(ApplicationStatus.Offered, job.Applications.Single(a => a.Id == seed.Offered.Id).CurrentStatus);
+
+        var interview = await fx.Db.Interviews.AsNoTracking().SingleAsync(i => i.Id == scheduled.Id);
+        Assert.Equal(InterviewStatus.Cancelled, interview.Status);
+        Assert.Equal(1L, interview.Revision);
+
+        var history = await fx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync();
+        Assert.Equal(2, history.Count);
+        Assert.All(history, row =>
+        {
+            Assert.Equal(ApplicationHistoryNotes.JobRejectedByAdmin, row.Notes);
+            Assert.Equal(seed.AdminId, row.ChangedByUserId);
+        });
+
+        var notifications = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notifications.Count(n => n.Title == "Application closed"));
+        Assert.All(notifications.Where(n => n.Title == "Application closed"),
+            n => Assert.Equal(seed.Job.Id, n.RelatedJobPostingId));
+        var employerNote = Assert.Single(notifications, n => n.UserId == seed.Owner.UserId);
+        Assert.Equal(NotificationKinds.JobReview, employerNote.Kind);
+        Assert.Equal(seed.Job.Id, employerNote.RelatedJobPostingId);
+        Assert.Contains("Misleading salary.", employerNote.Content);
     }
 
     [Fact]
@@ -395,6 +443,7 @@ public sealed class AdminNotificationAndRemovalTests
         {
             Assert.Equal(owner.UserId, n.UserId);
             Assert.Equal(NotificationKinds.JobReview, n.Kind);
+            Assert.Equal(job.Id, n.RelatedJobPostingId);
         });
         Assert.Equal(["Job rejected", "Job approved", "Job approved"], notices.Select(n => n.Title).ToArray());
         Assert.Contains("Salary missing.", notices[0].Content);

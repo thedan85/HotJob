@@ -1,11 +1,14 @@
+using System.Data;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
 using hotjob.Models;
 using hotjob.Models.Admin;
+using hotjob.Models.Application;
 using hotjob.Models.Users;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
+using hotjob.Services.Job;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -289,7 +292,9 @@ public sealed class CompanyAdminService(
             NotificationKinds.CompanyRejected,
             NotificationText.Title($"Company '{name}' rejected"),
             NotificationText.Content($"Company '{name}' was rejected. Reason: {trimmed}"),
-            cancellationToken);
+            cancellationToken,
+            closureHistoryNote: ApplicationHistoryNotes.CompanyRejectedByAdmin,
+            closureActorUserId: adminUserId);
 
         // The reason is private: it stays in the audit entry and the recipient message.
         if (result.Success)
@@ -338,7 +343,9 @@ public sealed class CompanyAdminService(
             NotificationText.Content(trimmed is null
                 ? $"Company '{name}' was suspended."
                 : $"Company '{name}' was suspended. Reason: {trimmed}"),
-            cancellationToken);
+            cancellationToken,
+            closureHistoryNote: ApplicationHistoryNotes.CompanyDeactivatedByAdmin,
+            closureActorUserId: adminUserId);
 
         if (result.Success)
             logger.LogInformation("Admin {AdminId} deactivated company {CompanyId}.", adminUserId, companyId);
@@ -392,7 +399,9 @@ public sealed class CompanyAdminService(
         string kind,
         string title,
         string content,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? closureHistoryNote = null,
+        string? closureActorUserId = null)
     {
         // Resolve the audience before the write: suspension and rejection must not
         // filter out the very members the decision affects. Shared company-audience
@@ -401,6 +410,7 @@ public sealed class CompanyAdminService(
         var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
             dbContext, original.Id, cancellationToken, includeLimboOwners: true);
 
+        var candidateIds = new List<string>();
         var lostRace = false;
         try
         {
@@ -422,6 +432,16 @@ public sealed class CompanyAdminService(
                 if (trackedCompany is not null)
                     await trackedCompany.ReloadAsync(cancellationToken);
 
+                if (closureHistoryNote is not null)
+                {
+                    // Rejecting/suspending the company takes its jobs off the market: close
+                    // their open applications (and scheduled interviews) in this transaction.
+                    // The helper locks all company job rows first, so an application landing
+                    // concurrently cannot survive the company decision.
+                    candidateIds = await JobClosure.RejectOpenApplicationsForCompanyAsync(
+                        dbContext, original.Id, closureActorUserId, closureHistoryNote, now, cancellationToken);
+                }
+
                 foreach (var userId in recipients)
                 {
                     CompanyMemberNotifier.StageForUser(dbContext, userId, kind, title, content, relatedJobId: null, now);
@@ -433,7 +453,10 @@ public sealed class CompanyAdminService(
                     AuditTargetTypes.Company,
                     original.Id.ToString(),
                     auditDetail);
-            }, cancellationToken);
+            }, cancellationToken,
+            // READ COMMITTED so the cascade's post-lock application projection sees rows an
+            // ApplyAsync committed while waiting for a job lock, not a stale REPEATABLE READ view.
+            closureHistoryNote is null ? null : IsolationLevel.ReadCommitted);
         }
         catch (DbUpdateConcurrencyException) when (lostRace)
         {
@@ -445,6 +468,8 @@ public sealed class CompanyAdminService(
         {
             foreach (var userId in recipients)
                 await broadcaster.NotifyAsync(userId, title, cancellationToken);
+            foreach (var userId in candidateIds)
+                await broadcaster.NotifyAsync(userId, "Application closed", cancellationToken);
         }
 
         return ServiceResult.Ok();

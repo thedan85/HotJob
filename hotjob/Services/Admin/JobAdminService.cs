@@ -192,7 +192,7 @@ public sealed class JobAdminService(
                 NotificationKinds.JobReview,
                 "Job approved",
                 $"\"{job.Title}\" was approved. Publish it from My jobs to show it to candidates.",
-                relatedJobId: job.Id,
+                job.Id,
                 now,
                 cancellationToken)).Recipients;
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -234,6 +234,7 @@ public sealed class JobAdminService(
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only jobs pending approval can be rejected (current status: {job.Status}).");
 
         var recipients = new List<string>();
+        var candidateIds = new List<string>();
         var lostRace = false;
         try
         {
@@ -254,13 +255,17 @@ public sealed class JobAdminService(
                 throw new DbUpdateConcurrencyException("Job changed concurrently.");
             }
             await ReloadTrackedJobAsync(jobId, cancellationToken);
+            // A job sent back for review after going live can be rejected with live applications:
+            // close them (and their scheduled interviews) exactly as on removal, keeping Rejected.
+            candidateIds = (await JobClosure.RejectOpenApplicationsForJobAsync(
+                dbContext, job, adminUserId, ApplicationHistoryNotes.JobRejectedByAdmin, now, cancellationToken)).CandidateUserIds;
             recipients = (await CompanyMemberNotifier.StageForActiveMembersWithRecipientsAsync(
                 dbContext,
                 job.CompanyProfileId,
                 NotificationKinds.JobReview,
                 "Job rejected",
                 $"\"{job.Title}\" was rejected by an administrator. Reason: {trimmed}",
-                relatedJobId: job.Id,
+                job.Id,
                 now,
                 cancellationToken)).Recipients;
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -277,6 +282,7 @@ public sealed class JobAdminService(
             return ServiceResult.Fail(ServiceErrorType.Conflict, "This job was already decided by someone else.");
         }
         await NotifyRecipientsAsync(recipients, "Job rejected", cancellationToken);
+        await NotifyRecipientsAsync(candidateIds, "Application closed", cancellationToken);
 
         logger.LogInformation("Admin {AdminId} rejected job posting {JobId}. Reason: {Reason}", adminUserId, jobId, trimmed);
         return ServiceResult.Ok();

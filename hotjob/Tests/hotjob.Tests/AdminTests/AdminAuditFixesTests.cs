@@ -438,6 +438,35 @@ public sealed class AdminAuditFixesTests
         Assert.False(await fx.Db.Notifications.AnyAsync(notification => notification.UserId == candidate.UserId && notification.Title == "Application closed"));
     }
 
+    [Fact]
+    public async Task JobClosureAdmin_AdvancedToAnotherOpenStatusSinceReload_IsStillClosed()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "closureadv@example.com");
+        var app = await MatchTestData.CreateApplicationAsync(fx, job, resume, candidate, ApplicationStatus.Pending);
+
+        var trackedJob = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.Id);
+        var trackedApp = await fx.Db.Applications.Include(row => row.Candidate).SingleAsync(row => row.Id == app.Id);
+        // DB row advanced Pending -> Interviewing behind the tracked entity's back.
+        await fx.Db.Applications.Where(row => row.Id == app.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Interviewing));
+        Assert.Equal(ApplicationStatus.Pending, trackedApp.CurrentStatus);
+
+        var result = await JobClosure.RejectOpenApplicationsForAdminAsync(
+            fx.Db, trackedJob, [trackedApp], adminId, ApplicationHistoryNotes.JobRemovedByAdmin, DateTime.UtcNow, CancellationToken.None);
+        await fx.Db.SaveChangesAsync();
+
+        Assert.Equal(1, result.Rejected);
+        Assert.Equal([candidate.UserId], result.CandidateUserIds);
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(ApplicationStatus.Rejected,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == app.Id)).CurrentStatus);
+        Assert.True(await fx.Db.ApplicationStatusHistories.AnyAsync(history => history.ApplicationId == app.Id && history.Status == ApplicationStatus.Rejected));
+    }
+
     private sealed class RivalCategoryInterceptor : DbCommandInterceptor
     {
         private int done;

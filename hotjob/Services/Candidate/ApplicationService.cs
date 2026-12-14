@@ -1,3 +1,4 @@
+using System.Data;
 using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.Candidate;
@@ -176,7 +177,14 @@ public sealed class ApplicationService(
         var notificationContent = NotificationText.Content(
             $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".");
 
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        // READ COMMITTED on purpose: LockCandidateAndRecheckAsync's plain account SELECT
+        // below establishes the transaction snapshot before the company FOR SHARE and job
+        // locks are taken. Under the default REPEATABLE READ that snapshot would keep
+        // showing Approved/Published in the recheck even when an admin decision or close
+        // committed while this transaction waited on those locks, letting a surviving
+        // open application in. READ COMMITTED gives each statement a fresh snapshot, so
+        // the post-lock recheck sees every decision committed before the locks released.
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         Application? application = null;
         ApplicationStatusHistory? history = null;
         var revivalCancelledInterviews = new List<Interview>();
@@ -207,7 +215,11 @@ public sealed class ApplicationService(
                     ServiceErrorType.Conflict, "This account can no longer make changes.");
             }
 
-            await LockJobRowAsync(job.Id, job.ExpiryDate, cancellationToken);
+            // Company share lock before the job lock (same company -> job order as the
+            // company-rejection cascade): a company decision cannot commit between this
+            // recheck and the application insert without being seen on the recheck below.
+            await LockCompanyRowAsync(job.CompanyProfileId, cancellationToken);
+            await LockJobRowAsync(job.Id, cancellationToken);
             await LockResumeRowAsync(resume.Id, candidate.Data.Id, cancellationToken);
 
             var currentJob = await dbContext.JobPostings
@@ -734,7 +746,24 @@ public sealed class ApplicationService(
         return account is { IsActive: true }
             && !AdminPrivacyService.IsAnonymizedEmail(account.Email);
     }
-    private async Task LockJobRowAsync(int jobId, DateTime? expiry, CancellationToken cancellationToken)
+    private async Task LockCompanyRowAsync(int companyId, CancellationToken cancellationToken)
+    {
+        if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            await dbContext.Database.SqlQueryRaw<int>(
+                "SELECT Id FROM CompanyProfiles WHERE Id = @p0 FOR SHARE", companyId)
+                .ToListAsync(cancellationToken);
+            return;
+        }
+
+        await dbContext.CompanyProfiles
+            .Where(row => row.Id == companyId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(row => row.Status, row => row.Status),
+                cancellationToken);
+    }
+
+    private async Task LockJobRowAsync(int jobId, CancellationToken cancellationToken)
     {
         if ((dbContext.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
         {
@@ -747,7 +776,7 @@ public sealed class ApplicationService(
         await dbContext.JobPostings
             .Where(row => row.Id == jobId)
             .ExecuteUpdateAsync(
-                setters => setters.SetProperty(row => row.ExpiryDate, expiry),
+                setters => setters.SetProperty(row => row.ExpiryDate, row => row.ExpiryDate),
                 cancellationToken);
     }
 

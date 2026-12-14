@@ -432,7 +432,218 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(candidate.UserId, Assert.Single(broadcaster.UserIds));
     }
 
+    [Theory]
+    [InlineData(JobStatus.Closed)]
+    [InlineData(JobStatus.Rejected)]
+    [InlineData(JobStatus.Expired)]
+    public async Task AssignSkillsAndCategories_OnTerminalJob_AreValidationErrors(JobStatus status)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, status));
+        fx.Db.ChangeTracker.Clear();
+
+        var skills = await svc.AssignSkillsAsync(userId, jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+        var categories = await svc.AssignCategoriesAsync(userId, jobId,
+            new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] });
+
+        foreach (var result in new[] { skills, categories })
+        {
+            Assert.False(result.Success);
+            Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+            Assert.Contains(status.ToString(), string.Join("; ", result.Errors));
+        }
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills).Include(job => job.CategoryMappings)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+        Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
+    }
+
     [Fact]
+    public async Task AssignSkillsAndCategories_OnPublishedJob_RemainEditable()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Published));
+        fx.Db.ChangeTracker.Clear();
+
+        var skills = await svc.AssignSkillsAsync(userId, jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+        var categories = await svc.AssignCategoriesAsync(userId, jobId,
+            new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] });
+
+        Assert.True(skills.Success, string.Join("; ", skills.Errors));
+        Assert.True(categories.Success, string.Join("; ", categories.Errors));
+        Assert.Equal(JobStatus.Published, skills.Data!.Status);
+        Assert.Contains(otherSkill.Id, skills.Data.Skills.Select(skill => skill.SkillId));
+        Assert.Contains(otherCategory.Id, categories.Data!.Categories.Select(category => category.Id));
+    }
+
+    [Fact]
+    public async Task AssignSkills_WhenJobClosesAfterThePreCheck_RejectsInsideTheTransaction()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        fx.Db.ChangeTracker.Clear();
+
+        // Flip the job to Closed inside the assign transaction (on the job-row lock write),
+        // after the service's pre-transaction check has already seen it as Draft.
+        var flip = new FlipJobToClosedOnLockInterceptor(jobId);
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(flip)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var racingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+
+        var result = await racingSvc.AssignSkillsAsync(
+            userId,
+            jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+
+        Assert.True(flip.Flipped);
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains(JobStatus.Closed.ToString(), string.Join("; ", result.Errors));
+
+        // The whole assign transaction rolled back, including the interceptor's flip.
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal(JobStatus.Draft, stored.Status);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+    }
+
+    // shortcut: file-backed SQLite serializes writers at database level rather than row
+    // level (readers pass under RESERVED, the lock touch busy-waits), so this proves
+    // committed-closer visibility but not MySQL row-lock waits; upgrade to a
+    // two-connection MySQL race test when MySQL test infrastructure exists.
+    [Theory]
+    [InlineData("skills")]
+    [InlineData("categories")]
+    public async Task Assign_WhenRealCloseCommitsWhileWaitingForJobLock_RejectsAndKeepsClosed(string kind)
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hotjob-assign-race-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+        var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        // WAL lets Assign's pre-transaction reads pass under the closer's write lock
+        // (snapshot reads, one busy-waiting writer) so the lock-touch signal below is
+        // reached; rollback-journal SQLite would block the reads themselves.
+        await fx.Db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Published));
+        fx.Db.ChangeTracker.Clear();
+
+        // Real employer close on its own connection, gated right after its status CAS
+        // executes: the CAS lock is held, the close transaction still uncommitted.
+        var closeGate = new GateAfterJobCloseInterceptor();
+        var closerOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).AddInterceptors(closeGate).Options;
+        await using var closerDb = new ApplicationDbContext(closerOptions);
+        var closerSvc = new JobService(
+            closerDb,
+            new JobPostingRepository(closerDb),
+            new EntitlementService(closerDb, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var closeTask = Task.Run(() => closerSvc.DeleteOrCloseAsync(userId, jobId));
+        await closeGate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+        // Assign on a second connection; the signal fires at its transaction start:
+        // EF SQLite begins IMMEDIATE, so BEGIN is the first lock acquisition attempt
+        // and blocks there on the closer's lock before the LockJobRow touch UPDATE
+        // executes. Not a timer and not its pre-transaction reads (already passed).
+        var attempt = new SignalOnAssignTransactionStartingInterceptor();
+        var touchExecuted = new JobLockTouchExecutedRecorder();
+        var assignOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).AddInterceptors(attempt, touchExecuted).Options;
+        await using var assignDb = new ApplicationDbContext(assignOptions);
+        var assignSvc = new JobService(
+            assignDb,
+            new JobPostingRepository(assignDb),
+            new EntitlementService(assignDb, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var assignTask = Task.Run(() => kind == "skills"
+            ? assignSvc.AssignSkillsAsync(userId, jobId,
+                new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] })
+            : assignSvc.AssignCategoriesAsync(userId, jobId,
+                new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] }));
+        await attempt.Attempted.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        closeGate.Release.TrySetResult();
+
+        var closed = await closeTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(closed.Success, string.Join("; ", closed.Errors));
+        Assert.True(closed.Data!.Closed);
+        var result = await assignTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains(JobStatus.Closed.ToString(), string.Join("; ", result.Errors));
+        Assert.True(touchExecuted.Executed, "Assign never reached its LockJobRow touch; the Validation came from the pre-check, not the in-transaction recheck.");
+
+        // The closer committed independently: the assign rollback must not undo it.
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills).Include(job => job.CategoryMappings)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal(JobStatus.Closed, stored.Status);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+        Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
+
+        await fx.DisposeAsync();
+        try { File.Delete(dbPath); } catch (IOException) { }
+    }
+
+[Fact]
     public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -595,6 +806,94 @@ public sealed class EmployerJobCrudTests
             }
 
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class GateAfterJobCloseInterceptor : DbCommandInterceptor
+    {
+        public TaskCompletionSource Locked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int done;
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("UPDATE", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("Status", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref done, 1) == 0)
+            {
+                Locked.TrySetResult();
+                await Release.Task;
+            }
+            return result;
+        }
+    }
+
+    private sealed class SignalOnAssignTransactionStartingInterceptor : DbTransactionInterceptor
+    {
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ValueTask<InterceptionResult<System.Data.Common.DbTransaction>> TransactionStartingAsync(
+            System.Data.Common.DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<System.Data.Common.DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            Attempted.TrySetResult();
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class JobLockTouchExecutedRecorder : DbCommandInterceptor
+    {
+        public bool Executed { get; private set; }
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("ExpiryDate", StringComparison.OrdinalIgnoreCase))
+            {
+                Executed = true;
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class FlipJobToClosedOnLockInterceptor(int jobId) : DbCommandInterceptor
+    {
+        public bool Flipped { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Flipped
+                && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("ExpiryDate", StringComparison.OrdinalIgnoreCase))
+            {
+                Flipped = true;
+                await using var flip = command.Connection!.CreateCommand();
+                flip.CommandText = "UPDATE JobPostings SET Status = 2 WHERE Id = @p0";
+                flip.Connection = command.Connection;
+                flip.Transaction = command.Transaction;
+                var parameter = flip.CreateParameter();
+                parameter.ParameterName = "@p0";
+                parameter.Value = jobId;
+                flip.Parameters.Add(parameter);
+                await flip.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return result;
         }
     }
 
