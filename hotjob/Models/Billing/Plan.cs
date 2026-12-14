@@ -32,7 +32,7 @@ public class Plan
     [Range(0, double.MaxValue)]
     public decimal Price { get; set; }
 
-    /// <summary>Concurrent active (Draft/Published) job slots. Only meaningful for Employer plans.</summary>
+    /// <summary>Concurrent active (Draft/PendingApproval/Approved/Published) job slots. Only meaningful for Employer plans.</summary>
     [Range(0, int.MaxValue)]
     public int JobQuota { get; set; }
 

@@ -30,11 +30,15 @@ public interface IAdminBillingService
 
     /// <summary>Gives the company one period of an employer plan, stacking exactly like a VNPay purchase.</summary>
     Task<ServiceResult<AdminGrantResultDto>> GrantCompanyPlanAsync(
-        int companyId, string planCode, string reason, CancellationToken cancellationToken = default);
+        int companyId, string planCode, string reason, CancellationToken cancellationToken = default, string? idempotencyKey = null);
+
+    /// <summary>Takes back one manual plan period (stored duration), marking its payment Revoked.</summary>
+    Task<ServiceResult<AdminGrantResultDto>> RevokeCompanyPlanAsync(
+        int companyId, string reason, CancellationToken cancellationToken = default);
 
     /// <summary>Features an active job for <paramref name="days"/> days, extending a running window.</summary>
     Task<ServiceResult<AdminGrantResultDto>> GrantFeaturedAsync(
-        int jobId, int days, string reason, CancellationToken cancellationToken = default);
+        int jobId, int days, string reason, CancellationToken cancellationToken = default, string? idempotencyKey = null);
 
     /// <summary>Ends a running feature window now.</summary>
     Task<ServiceResult<AdminGrantResultDto>> RevokeFeaturedAsync(
@@ -42,7 +46,11 @@ public interface IAdminBillingService
 
     /// <summary>Gives the candidate one period of a Premium plan, stacking exactly like a VNPay purchase.</summary>
     Task<ServiceResult<AdminGrantResultDto>> GrantCandidatePremiumAsync(
-        string userId, string planCode, string reason, CancellationToken cancellationToken = default);
+        string userId, string planCode, string reason, CancellationToken cancellationToken = default, string? idempotencyKey = null);
+
+    /// <summary>Takes back one manual Premium period (stored duration), marking its payment Revoked.</summary>
+    Task<ServiceResult<AdminGrantResultDto>> RevokeCandidatePremiumAsync(
+        string userId, string reason, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Refunds a paid VNPay payment in full and takes back the time it bought. The payment only becomes
@@ -65,6 +73,7 @@ public sealed class AdminBillingService(
     private const string ManualTxnRefPrefix = "MANUAL-";
     private const int MaxReasonLength = 300;
     private const int MaxFeaturedDays = 365;
+    private const int MaxIdempotencyKeyLength = 128;
 
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
 
@@ -215,12 +224,18 @@ public sealed class AdminBillingService(
         int companyId,
         string planCode,
         string reason,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? idempotencyKey = null)
     {
         AdminWriteTransaction.EnsureNone(dbContext);
         if (ValidateReason(reason) is { } reasonError)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
         var adminId = await auditService.GetRequiredAdminIdAsync();
+        var trimmedKey = TrimIdempotencyKey(idempotencyKey);
+        if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
+        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
+            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
 
         var company = await dbContext.CompanyProfiles.FirstOrDefaultAsync(row => row.Id == companyId, cancellationToken);
         if (company is null)
@@ -265,7 +280,7 @@ public sealed class AdminBillingService(
 
                 grantedExpiry = grant.ExpiresAt;
                 dbContext.Entry(company).State = EntityState.Detached;
-                payment = AddManualPayment(adminId, PaymentPurpose.EmployerPlan, trimmed, now, companyId: company.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
+                payment = AddManualPayment(adminId, PaymentPurpose.EmployerPlan, trimmed, now, companyId: company.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays, jobQuotaSnapshot: plan.JobQuota, idempotencyKey: trimmedKey);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
                 await auditService.LogAsync(
@@ -279,6 +294,13 @@ public sealed class AdminBillingService(
         {
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company was just changed. Please try again.");
         }
+        catch (DbUpdateException) when (trimmedKey is not null)
+        {
+            // The unique key lost a concurrent double-submit: the winner's grant is the result.
+            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
+                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            throw;
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedExpiry));
     }
@@ -287,7 +309,8 @@ public sealed class AdminBillingService(
         int jobId,
         int days,
         string reason,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? idempotencyKey = null)
     {
         AdminWriteTransaction.EnsureNone(dbContext);
         if (ValidateReason(reason) is { } reasonError)
@@ -295,6 +318,11 @@ public sealed class AdminBillingService(
         if (days is < 1 or > MaxFeaturedDays)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"Days must be between 1 and {MaxFeaturedDays}.");
         var adminId = await auditService.GetRequiredAdminIdAsync();
+        var trimmedKey = TrimIdempotencyKey(idempotencyKey);
+        if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
+        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
+            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
 
         var job = await dbContext.JobPostings.Include(row => row.Company).FirstOrDefaultAsync(row => row.Id == jobId, cancellationToken);
         if (job is null)
@@ -329,7 +357,7 @@ public sealed class AdminBillingService(
                 }
 
                 dbContext.Entry(job).State = EntityState.Detached;
-                payment = AddManualPayment(adminId, PaymentPurpose.EmployerFeatured, trimmed, now, companyId: job.CompanyProfileId, jobId: job.Id, durationDaysSnapshot: days);
+                payment = AddManualPayment(adminId, PaymentPurpose.EmployerFeatured, trimmed, now, companyId: job.CompanyProfileId, jobId: job.Id, durationDaysSnapshot: days, idempotencyKey: trimmedKey);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
                 await auditService.LogAsync(
@@ -342,6 +370,13 @@ public sealed class AdminBillingService(
         catch (DbUpdateConcurrencyException)
         {
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job was just changed. Please try again.");
+        }
+        catch (DbUpdateException) when (trimmedKey is not null)
+        {
+            // The unique key lost a concurrent double-submit: the winner's grant is the result.
+            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
+                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            throw;
         }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedUntil));
@@ -398,12 +433,18 @@ public sealed class AdminBillingService(
         string userId,
         string planCode,
         string reason,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? idempotencyKey = null)
     {
         AdminWriteTransaction.EnsureNone(dbContext);
         if (ValidateReason(reason) is { } reasonError)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
         var adminId = await auditService.GetRequiredAdminIdAsync();
+        var trimmedKey = TrimIdempotencyKey(idempotencyKey);
+        if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
+        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
+            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
 
         var candidate = await dbContext.Candidates.Include(row => row.User)
             .FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
@@ -473,7 +514,7 @@ public sealed class AdminBillingService(
 
                 grantedUntil = grant.PremiumUntil;
                 dbContext.Entry(candidate).State = EntityState.Detached;
-                payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays);
+                payment = AddManualPayment(adminId, PaymentPurpose.CandidatePremium, trimmed, now, candidateId: candidate.Id, planId: plan.Id, durationDaysSnapshot: plan.DurationDays, idempotencyKey: trimmedKey);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
                 await auditService.LogAsync(
@@ -491,8 +532,154 @@ public sealed class AdminBillingService(
         {
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate was just changed. Please try again.");
         }
+        catch (DbUpdateException) when (trimmedKey is not null)
+        {
+            // The unique key lost a concurrent double-submit: the winner's grant is the result.
+            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
+                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            throw;
+        }
 
         return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(payment!.Id, grantedUntil));
+    }
+
+    public async Task<ServiceResult<AdminGrantResultDto>> RevokeCompanyPlanAsync(
+        int companyId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        AdminWriteTransaction.EnsureNone(dbContext);
+        if (ValidateReason(reason) is { } reasonError)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
+        await auditService.GetRequiredAdminIdAsync();
+
+        var company = await dbContext.CompanyProfiles.FirstOrDefaultAsync(row => row.Id == companyId, cancellationToken);
+        if (company is null)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.NotFound, "Company not found.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (company.PlanExpiresAt is not { } expiry || expiry <= now)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company has no active plan period to revoke.");
+
+        var manual = await LatestManualGrantAsync(PaymentPurpose.EmployerPlan, companyId, null, cancellationToken);
+        if (manual is null)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "No manual plan grant to revoke for this company.");
+        if (company.PlanId != manual.PlanId)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company is no longer on the manually granted plan.");
+
+        var plan = manual.PlanId is { } planId
+            ? await dbContext.Plans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == planId, cancellationToken)
+            : null;
+        var durationDays = manual.DurationDaysSnapshot ?? plan?.DurationDays ?? 0;
+        if (durationDays <= 0)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This manual grant has no recorded duration to take back.");
+
+        var trimmed = reason.Trim();
+        var originalPlanId = company.PlanId;
+        var originalExpiry = company.PlanExpiresAt;
+        var newExpiry = EntitlementGrants.RevokedExpiry(originalExpiry, durationDays, now);
+        var paymentId = manual.Id;
+        try
+        {
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var updated = await dbContext.CompanyProfiles
+                    .Where(row => row.Id == companyId && row.PlanId == originalPlanId && row.PlanExpiresAt == originalExpiry)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.PlanExpiresAt, newExpiry), cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Company changed concurrently.");
+                }
+
+                dbContext.Entry(company).State = EntityState.Detached;
+                manual.Status = PaymentStatus.Revoked;
+                await dbContext.SaveChangesAsync(cancellationToken);
+
+                await auditService.LogAsync(
+                    AuditActions.BillingRevokePlan,
+                    AuditTargetTypes.Company,
+                    companyId.ToString(CultureInfo.InvariantCulture),
+                    $"Revoked manual plan grant {plan?.Code ?? "?"} from '{company.CompanyName}' (payment #{paymentId}): until {Format(originalExpiry)} -> {Format(newExpiry)}: {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company was just changed. Please try again.");
+        }
+
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(paymentId, newExpiry));
+    }
+
+    public async Task<ServiceResult<AdminGrantResultDto>> RevokeCandidatePremiumAsync(
+        string userId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        AdminWriteTransaction.EnsureNone(dbContext);
+        if (ValidateReason(reason) is { } reasonError)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, reasonError);
+        await auditService.GetRequiredAdminIdAsync();
+
+        var candidate = await dbContext.Candidates.FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
+        if (candidate is null)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.NotFound, "This account has no candidate profile.");
+
+        var now = clock.GetUtcNow().UtcDateTime;
+        if (candidate.PremiumUntil is not { } until || until <= now)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate has no active Premium period to revoke.");
+
+        var manual = await LatestManualGrantAsync(PaymentPurpose.CandidatePremium, null, candidate.Id, cancellationToken);
+        if (manual is null)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "No manual Premium grant to revoke for this candidate.");
+        if (candidate.PremiumPlanId != manual.PlanId)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate is no longer on the manually granted Premium plan.");
+
+        var plan = manual.PlanId is { } planId
+            ? await dbContext.Plans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == planId, cancellationToken)
+            : null;
+        var durationDays = manual.DurationDaysSnapshot ?? plan?.DurationDays ?? 0;
+        if (durationDays <= 0)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This manual grant has no recorded duration to take back.");
+
+        var trimmed = reason.Trim();
+        var originalPlanId = candidate.PremiumPlanId;
+        var originalUntil = candidate.PremiumUntil;
+        var newUntil = EntitlementGrants.RevokedExpiry(originalUntil, durationDays, now);
+        var paymentId = manual.Id;
+        try
+        {
+            await AdminWriteTransaction.RunAsync(dbContext, async () =>
+            {
+                var updated = await dbContext.Candidates
+                    .Where(row => row.Id == candidate.Id
+                        && row.PremiumPlanId == originalPlanId
+                        && row.PremiumUntil == originalUntil)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(row => row.PremiumUntil, newUntil)
+                        .SetProperty(row => row.BoostUntil, newUntil),
+                        cancellationToken);
+                if (updated == 0)
+                {
+                    throw new DbUpdateConcurrencyException("Candidate changed concurrently.");
+                }
+
+                dbContext.Entry(candidate).State = EntityState.Detached;
+                manual.Status = PaymentStatus.Revoked;
+                await dbContext.SaveChangesAsync(cancellationToken);
+
+                await auditService.LogAsync(
+                    AuditActions.BillingRevokePremium,
+                    AuditTargetTypes.User,
+                    candidate.UserId,
+                    $"Revoked manual Premium grant {plan?.Code ?? "?"} from '{candidate.FullName}' (payment #{paymentId}): until {Format(originalUntil)} -> {Format(newUntil)}: {trimmed}");
+            }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate was just changed. Please try again.");
+        }
+
+        return ServiceResult<AdminGrantResultDto>.Ok(new AdminGrantResultDto(paymentId, newUntil));
     }
 
     // ------------------------------------------------------------------ refunds
@@ -814,6 +1001,53 @@ public sealed class AdminBillingService(
 
     // ------------------------------------------------------------------ helpers
 
+    private static string? TrimIdempotencyKey(string? idempotencyKey) =>
+        string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
+
+    private Task<Payment?> FindManualGrantByKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
+        dbContext.Payments.AsNoTracking()
+            .FirstOrDefaultAsync(payment => payment.ManualGrantIdempotencyKey == idempotencyKey, cancellationToken);
+
+    /// <summary>Result replayed for an idempotent retry: the winner payment and the entitlement's current expiry.</summary>
+    private async Task<AdminGrantResultDto> ExistingGrantResultAsync(Payment existing, CancellationToken cancellationToken)
+    {
+        DateTime? expiresAt = null;
+        if (existing.Purpose == PaymentPurpose.EmployerPlan && existing.CompanyProfileId is { } companyId)
+        {
+            expiresAt = await dbContext.CompanyProfiles.AsNoTracking()
+                .Where(row => row.Id == companyId).Select(row => row.PlanExpiresAt)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+        else if (existing.Purpose == PaymentPurpose.CandidatePremium && existing.CandidateId is { } candidateId)
+        {
+            expiresAt = await dbContext.Candidates.AsNoTracking()
+                .Where(row => row.Id == candidateId).Select(row => row.PremiumUntil)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+        else if (existing.Purpose == PaymentPurpose.EmployerFeatured && existing.JobPostingId is { } jobId)
+        {
+            expiresAt = await dbContext.JobPostings.AsNoTracking()
+                .Where(row => row.Id == jobId).Select(row => row.FeaturedUntil)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        return new AdminGrantResultDto(existing.Id, expiresAt);
+    }
+
+    /// <summary>Latest still-Paid manual grant payment for a company or candidate (tracked, for revoking).</summary>
+    private Task<Payment?> LatestManualGrantAsync(
+        PaymentPurpose purpose, int? companyId, int? candidateId, CancellationToken cancellationToken) =>
+        dbContext.Payments
+            .Where(payment => payment.Purpose == purpose
+                && payment.CompanyProfileId == companyId
+                && payment.CandidateId == candidateId
+                && payment.Status == PaymentStatus.Paid
+                && payment.Amount == 0
+                && payment.VnpTxnRef.StartsWith(ManualTxnRefPrefix))
+            .OrderByDescending(payment => payment.PaidAt ?? payment.CreatedAt)
+            .ThenByDescending(payment => payment.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
     /// <summary>
     /// Zero-amount Paid payment so the grant shows in payment history next to purchases, while
     /// revenue (sum of Amount) is unaffected.
@@ -827,7 +1061,9 @@ public sealed class AdminBillingService(
         int? candidateId = null,
         int? planId = null,
         int? jobId = null,
-        int? durationDaysSnapshot = null)
+        int? durationDaysSnapshot = null,
+        int? jobQuotaSnapshot = null,
+        string? idempotencyKey = null)
     {
         var payment = new Payment
         {
@@ -839,6 +1075,8 @@ public sealed class AdminBillingService(
             Purpose = purpose,
             Amount = 0,
             DurationDaysSnapshot = durationDaysSnapshot,
+            JobQuotaSnapshot = jobQuotaSnapshot,
+            ManualGrantIdempotencyKey = idempotencyKey,
             Status = PaymentStatus.Paid,
             CreatedAt = now,
             PaidAt = now,

@@ -792,6 +792,188 @@ public sealed class BillingServiceTests
     }
 
     [Fact]
+    public async Task PlanCallback_CompanyGoneAfterCheckout_RefundsWithNoteThenReplayRefunds()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        h.Clock.Advance(TimeSpan.FromMinutes(16));
+
+        // FK Restrict blocks normal deletion; the raw delete simulates the dangling row
+        // the grant NotFound guard exists for.
+        await h.Fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF");
+        try
+        {
+            await h.Fixture.Db.Database.ExecuteSqlRawAsync(
+                "DELETE FROM CompanyProfiles WHERE Id = {0}", h.Company.Id);
+        }
+        finally
+        {
+            await h.Fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON");
+        }
+
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            RefundResult = new VnPayRefundResult(true, "94", "duplicate", null, null)
+        };
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var first = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
+
+        Assert.False(first.Granted);
+        var refused = await PaymentAsync(h, checkout.Data.TxnRef);
+        Assert.Equal(PaymentStatus.Paid, refused.Status);
+        Assert.Equal("Refund required: plan could not be granted", refused.Note);
+        Assert.False(string.IsNullOrWhiteSpace(refused.VnpRefundRequestId));
+
+        fake.RefundResult = new VnPayRefundResult(true, "00", "Success", "14700001", "05");
+        var replay = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
+
+        Assert.False(replay.Granted);
+        var payment = await PaymentAsync(h, checkout.Data.TxnRef);
+        Assert.Equal(PaymentStatus.Refunded, payment.Status);
+        Assert.Null(payment.Note);
+        Assert.Equal("14700001", payment.VnpRefundTransactionNo);
+        Assert.Equal(2, fake.RefundRequestIds.Count);
+        Assert.Equal(fake.RefundRequestIds[0], fake.RefundRequestIds[1]);
+    }
+
+    [Fact]
+    public async Task PremiumCallback_CandidateGoneAfterCheckout_Refunds()
+    {
+        await using var h = await CreateHarnessAsync();
+        var user = await h.Fixture.SeedUserAsync("candidate@example.com", "Str0ng!Pass1", AppRoles.Candidate);
+        var candidate = new Candidate { UserId = user.Id, FullName = "Candidate" };
+        h.Fixture.Db.Candidates.Add(candidate);
+        await h.Fixture.Db.SaveChangesAsync();
+
+        var checkout = await h.Billing.CreateCandidatePremiumCheckoutAsync(
+            user.Id, Plan.PremiumMonthlyCode, "127.0.0.1");
+
+        await h.Fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = OFF");
+        try
+        {
+            await h.Fixture.Db.Database.ExecuteSqlRawAsync(
+                "DELETE FROM Candidates WHERE Id = {0}", candidate.Id);
+        }
+        finally
+        {
+            await h.Fixture.Db.Database.ExecuteSqlRawAsync("PRAGMA foreign_keys = ON");
+        }
+
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var result = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 9_900_000));
+
+        Assert.False(result.Granted);
+        var payment = await PaymentAsync(h, checkout.Data.TxnRef);
+        Assert.Equal(PaymentStatus.Refunded, payment.Status);
+        Assert.Equal("14700001", payment.VnpRefundTransactionNo);
+        Assert.Single(fake.RefundRequestIds);
+    }
+
+    [Fact]
+    public async Task EmployerCheckout_SnapshotsQuota_SurvivesPlanQuotaEditAfterGrant()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        Assert.Equal(5, (await PaymentAsync(h, checkout.Data!.TxnRef)).JobQuotaSnapshot);
+
+        var result = await h.Billing.ProcessCallbackAsync(Callback(checkout.Data.TxnRef, 50_000_000));
+        Assert.True(result.Granted);
+
+        var plan = await h.Fixture.Db.Plans.SingleAsync(p => p.Code == Plan.StarterCode);
+        plan.JobQuota = 1;
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var entitlement = await new EntitlementService(h.Fixture.Db, h.Clock).GetForUserAsync(h.UserId);
+        Assert.NotNull(entitlement);
+        Assert.Equal(Plan.StarterCode, entitlement!.PlanCode);
+        Assert.Equal(5, entitlement.JobQuota);
+    }
+
+    [Fact]
+    public async Task NewCheckout_SupersedesDifferingPending_OldCallbackRefundsInsteadOfGranting()
+    {
+        await using var h = await CreateHarnessAsync();
+        var first = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+        var second = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.GrowthCode, "127.0.0.1");
+
+        var superseded = await PaymentAsync(h, first.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Expired, superseded.Status);
+        Assert.Equal("Superseded by a newer checkout", superseded.Note);
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, second.Data!.TxnRef)).Status);
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var oldCallback = await billing.ProcessCallbackAsync(Callback(first.Data.TxnRef, 50_000_000));
+
+        Assert.False(oldCallback.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, first.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id)).PlanId);
+
+        var newCallback = await billing.ProcessCallbackAsync(Callback(second.Data.TxnRef, 150_000_000));
+
+        Assert.True(newCallback.Granted);
+        var growth = await h.Fixture.Db.Plans.AsNoTracking().SingleAsync(p => p.Code == Plan.GrowthCode);
+        Assert.Equal(growth.Id, (await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id)).PlanId);
+    }
+
+    [Fact]
+    public async Task FeaturedCheckout_DraftJob_IsRejectedWithoutPayment()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        job.Status = JobStatus.Draft;
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var result = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+
+        Assert.False(result.Success);
+        Assert.Equal(hotjob.Services.Common.ServiceErrorType.Validation, result.ErrorType);
+        Assert.Empty(await h.Fixture.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task FeaturedCallback_JobUnpublishedOrCompanySuspendedAfterCheckout_Refunds()
+    {
+        await using var h = await CreateHarnessAsync();
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+
+        var draftJob = await SeedJobAsync(h);
+        var firstCheckout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, draftJob.Id, "127.0.0.1");
+        draftJob.Status = JobStatus.Draft;
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var first = await billing.ProcessCallbackAsync(Callback(firstCheckout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(first.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, firstCheckout.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == draftJob.Id)).FeaturedUntil);
+
+        var suspendedJob = await SeedJobAsync(h);
+        var secondCheckout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, suspendedJob.Id, "127.0.0.1");
+        var company = await h.Fixture.Db.CompanyProfiles.SingleAsync(c => c.Id == h.Company.Id);
+        company.IsActive = false;
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var second = await billing.ProcessCallbackAsync(Callback(secondCheckout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(second.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, secondCheckout.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == suspendedJob.Id)).FeaturedUntil);
+    }
+
+    [Fact]
     public async Task ContinuingPeriodGrant_DoesNotOverwriteConcurrentStartEdit()
     {
         await using var h = await CreateHarnessAsync();

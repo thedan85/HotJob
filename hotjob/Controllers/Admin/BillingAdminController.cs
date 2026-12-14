@@ -77,7 +77,18 @@ public sealed class BillingAdminController(IAdminBillingService billingService) 
     public async Task<IActionResult> GrantPlan(int id, [FromBody] AdminGrantPlanRequest request, CancellationToken cancellationToken) =>
         CurrentAdminUserId is null
             ? MissingAdminIdentity()
-            : OkOrFailure(await billingService.GrantCompanyPlanAsync(id, request.PlanCode, request.Reason, cancellationToken));
+            : OkOrFailure(await billingService.GrantCompanyPlanAsync(id, request.PlanCode, request.Reason, cancellationToken, request.IdempotencyKey));
+
+    /// <summary>Takes back the latest manual plan period for a company.</summary>
+    [HttpPost("companies/{id:int}/revoke-plan")]
+    [ProducesResponseType(typeof(AdminGrantResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RevokePlan(int id, [FromBody] AdminRevokeRequest request, CancellationToken cancellationToken) =>
+        CurrentAdminUserId is null
+            ? MissingAdminIdentity()
+            : OkOrFailure(await billingService.RevokeCompanyPlanAsync(id, request.Reason, cancellationToken));
 
     [HttpPost("jobs/{id:int}/feature")]
     [ProducesResponseType(typeof(AdminGrantResultDto), StatusCodes.Status200OK)]
@@ -87,7 +98,7 @@ public sealed class BillingAdminController(IAdminBillingService billingService) 
     public async Task<IActionResult> Feature(int id, [FromBody] AdminGrantFeaturedRequest request, CancellationToken cancellationToken) =>
         CurrentAdminUserId is null
             ? MissingAdminIdentity()
-            : OkOrFailure(await billingService.GrantFeaturedAsync(id, request.Days, request.Reason, cancellationToken));
+            : OkOrFailure(await billingService.GrantFeaturedAsync(id, request.Days, request.Reason, cancellationToken, request.IdempotencyKey));
 
     [HttpPost("jobs/{id:int}/unfeature")]
     [ProducesResponseType(typeof(AdminGrantResultDto), StatusCodes.Status200OK)]
@@ -105,5 +116,16 @@ public sealed class BillingAdminController(IAdminBillingService billingService) 
     public async Task<IActionResult> GrantPremium(string userId, [FromBody] AdminGrantPlanRequest request, CancellationToken cancellationToken) =>
         CurrentAdminUserId is null
             ? MissingAdminIdentity()
-            : OkOrFailure(await billingService.GrantCandidatePremiumAsync(userId, request.PlanCode, request.Reason, cancellationToken));
+            : OkOrFailure(await billingService.GrantCandidatePremiumAsync(userId, request.PlanCode, request.Reason, cancellationToken, request.IdempotencyKey));
+
+    /// <summary>Takes back the latest manual Premium period for a candidate.</summary>
+    [HttpPost("users/{userId}/revoke-premium")]
+    [ProducesResponseType(typeof(AdminGrantResultDto), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<IActionResult> RevokePremium(string userId, [FromBody] AdminRevokeRequest request, CancellationToken cancellationToken) =>
+        CurrentAdminUserId is null
+            ? MissingAdminIdentity()
+            : OkOrFailure(await billingService.RevokeCandidatePremiumAsync(userId, request.Reason, cancellationToken));
 }

@@ -161,6 +161,7 @@
                             </label>
                             <div class="workspace-toolbar-actions">
                                 <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="GrantPlanAsync">Grant plan</button>
+                                <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="RevokePlanAsync">Revoke manual grant</button>
                             </div>
                         </div>
                     }
@@ -295,6 +296,7 @@
     private IReadOnlyList<AdminPlanDto> grantablePlans = [];
     private string? grantPlanCode;
     private string? grantReason;
+    private string grantIdempotencyKey = Guid.NewGuid().ToString("N");
 
     protected override async Task OnParametersSetAsync()
     {
@@ -359,7 +361,7 @@
         DateTime? expires = null;
         await RunAsync(async _ =>
         {
-            var result = await BillingService.GrantCompanyPlanAsync(CompanyId, grantPlanCode, reasonText);
+            var result = await BillingService.GrantCompanyPlanAsync(CompanyId, grantPlanCode, reasonText, idempotencyKey: grantIdempotencyKey);
             expires = result.Data?.ExpiresAt;
             return result;
         }, "Plan granted.");
@@ -368,6 +370,33 @@
         {
             actionMessage = expires is { } until ? $"Plan granted until {until:dd MMM yyyy}." : "Plan granted.";
             grantReason = null;
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
+        }
+    }
+
+    private async Task RevokePlanAsync()
+    {
+        var reasonText = grantReason?.Trim();
+        if (string.IsNullOrWhiteSpace(reasonText))
+        {
+            actionSucceeded = false;
+            actionMessage = "Enter a reason to revoke the manual grant.";
+            return;
+        }
+
+        DateTime? expires = null;
+        await RunAsync(async _ =>
+        {
+            var result = await BillingService.RevokeCompanyPlanAsync(CompanyId, reasonText);
+            expires = result.Data?.ExpiresAt;
+            return result;
+        }, "Manual plan grant revoked.");
+
+        if (actionSucceeded)
+        {
+            actionMessage = expires is { } until ? $"Manual plan grant revoked; plan now until {until:dd MMM yyyy}." : "Manual plan grant revoked.";
+            grantReason = null;
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
         }
     }
 

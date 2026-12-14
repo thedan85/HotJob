@@ -117,6 +117,7 @@
                                 <p class="workspace-sub">Adds one period for free, extending any active Premium. Recorded as a zero-amount payment and in the audit log.</p>
                                 <div class="workspace-toolbar-actions">
                                     <button class="workspace-btn workspace-btn-primary workspace-btn-small" type="button" disabled="@busy" @onclick="GrantPremiumAsync">Grant Premium</button>
+                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@busy" @onclick="RevokePremiumAsync">Revoke manual grant</button>
                                 </div>
                             </div>
                         }
@@ -323,6 +324,7 @@
     private IReadOnlyList<AdminPlanDto> premiumPlans = [];
     private string? grantPlanCode;
     private string? grantReason;
+    private string grantIdempotencyKey = Guid.NewGuid().ToString("N");
 
     private bool IsProtected => detail is not null
         && (detail.UserId == currentUserId || detail.Roles.Contains(AppRoles.Admin));
@@ -421,7 +423,7 @@
         DateTime? expires = null;
         await RunAsync(async () =>
         {
-            var result = await BillingService.GrantCandidatePremiumAsync(UserId, grantPlanCode, reasonText);
+            var result = await BillingService.GrantCandidatePremiumAsync(UserId, grantPlanCode, reasonText, idempotencyKey: grantIdempotencyKey);
             expires = result.Data?.ExpiresAt;
             return result;
         }, "Premium granted.");
@@ -430,6 +432,34 @@
         {
             actionMessage = expires is { } until ? $"Premium granted until {until:dd MMM yyyy}." : "Premium granted.";
             grantReason = null;
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
+        }
+    }
+
+    private async Task RevokePremiumAsync()
+    {
+        confirmReset = false;
+        var reasonText = grantReason?.Trim();
+        if (string.IsNullOrWhiteSpace(reasonText))
+        {
+            actionSucceeded = false;
+            actionMessage = "Enter a reason to revoke the manual grant.";
+            return;
+        }
+
+        DateTime? expires = null;
+        await RunAsync(async () =>
+        {
+            var result = await BillingService.RevokeCandidatePremiumAsync(UserId, reasonText);
+            expires = result.Data?.ExpiresAt;
+            return result;
+        }, "Manual Premium grant revoked.");
+
+        if (actionSucceeded)
+        {
+            actionMessage = expires is { } until ? $"Manual Premium grant revoked; Premium now until {until:dd MMM yyyy}." : "Manual Premium grant revoked.";
+            grantReason = null;
+            grantIdempotencyKey = Guid.NewGuid().ToString("N");
         }
     }
 

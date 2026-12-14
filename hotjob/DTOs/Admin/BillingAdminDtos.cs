@@ -94,13 +94,19 @@ public sealed class UpdatePlanRequest
 
 public sealed record AdminGrantPlanRequest(
     [Required, MaxLength(30)] string PlanCode,
-    [Required, MinLength(1), MaxLength(300)] string Reason);
+    [Required, MinLength(1), MaxLength(300)] string Reason,
+    [MaxLength(128)] string? IdempotencyKey = null);
 
 public sealed record AdminGrantFeaturedRequest(
     [Range(1, 365)] int Days,
-    [Required, MinLength(1), MaxLength(300)] string Reason);
+    [Required, MinLength(1), MaxLength(300)] string Reason,
+    [MaxLength(128)] string? IdempotencyKey = null);
 
 public sealed record AdminRevokeFeaturedRequest(
+    [Required, MinLength(1), MaxLength(300)] string Reason);
+
+/// <summary>Reason for revoking a manual plan or Premium grant.</summary>
+public sealed record AdminRevokeRequest(
     [Required, MinLength(1), MaxLength(300)] string Reason);
 
 /// <summary>Result of a manual grant: the zero-amount Paid payment recorded and the new expiry.</summary>

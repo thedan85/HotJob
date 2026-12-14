@@ -26,6 +26,20 @@ public sealed class BillingService(
     ILogger<BillingService> logger) : IBillingService
 {
     private const string FeaturedRefundRequiredNote = "Refund required: job deleted";
+    private const string PlanRefundRequiredNote = "Refund required: plan could not be granted";
+    private const string PremiumRefundRequiredNote = "Refund required: premium could not be granted";
+    private const string SupersededCheckoutNote = "Superseded by a newer checkout";
+
+    private static string RefundRequiredNoteFor(PaymentPurpose purpose) => purpose switch
+    {
+        PaymentPurpose.EmployerPlan => PlanRefundRequiredNote,
+        PaymentPurpose.CandidatePremium => PremiumRefundRequiredNote,
+        _ => FeaturedRefundRequiredNote
+    };
+
+    private static bool IsRefundRequired(Payment payment) =>
+        payment.Note is not null
+        && payment.Note.StartsWith("Refund required:", StringComparison.Ordinal);
 
     private enum GrantOutcome { Granted, NotFound, Conflict }
 
@@ -105,10 +119,10 @@ public sealed class BillingService(
             return ServiceResult<CheckoutResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
 
-        if (job.Status is not (JobStatus.Draft or JobStatus.Published))
+        if (job.Status != JobStatus.Published)
         {
             return ServiceResult<CheckoutResponse>.Fail(
-                ServiceErrorType.Validation, "Only active jobs can be featured.");
+                ServiceErrorType.Validation, "Only published jobs can be featured.");
         }
 
         var price = billingOptions.Value.FeaturedPrice;
@@ -296,10 +310,9 @@ public sealed class BillingService(
         // Recovery replay: the Paid commit carries the refund-required note in the same save,
         // so a crash before the system refund can be resumed by a redelivered callback.
         if (payment.Status is PaymentStatus.Paid or PaymentStatus.Refunding
-            && payment.Purpose == PaymentPurpose.EmployerFeatured
-            && payment.Note == FeaturedRefundRequiredNote)
+            && IsRefundRequired(payment))
         {
-            var refundSettled = await TryRefundFeaturedAsync(payment, now, cancellationToken);
+            var refundSettled = await TryRefundUngrantedAsync(payment, now, cancellationToken);
             return new VnPayProcessResult(
                 refundSettled ? "00" : "97",
                 !refundSettled
@@ -314,6 +327,11 @@ public sealed class BillingService(
                 "02", "Transaction already confirmed", Granted: false, purpose, amount, payment.VnpTxnRef);
         }
 
+        // A checkout superseded by a newer one must never grant over it, even if the buyer
+        // paid the old URL: claim Paid with the refund-required note and refund below.
+        var superseded = payment.Status == PaymentStatus.Expired
+            && payment.Note == SupersededCheckoutNote;
+
         for (var attempt = 0; ; attempt++)
         {
             GrantOutcome outcome;
@@ -323,7 +341,9 @@ public sealed class BillingService(
                 // Entitlement update and the Pending/Failed/Expired -> Paid claim commit together:
                 // a conditional ExecuteUpdate that loses rolls the whole transaction back.
                 transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-                outcome = await GrantAsync(payment, now.UtcDateTime, cancellationToken);
+                outcome = superseded
+                    ? GrantOutcome.NotFound
+                    : await GrantAsync(payment, now.UtcDateTime, cancellationToken);
                 if (outcome == GrantOutcome.Conflict)
                 {
                     throw new GrantConflictException();
@@ -331,11 +351,12 @@ public sealed class BillingService(
 
                 payment.Status = PaymentStatus.Paid;
                 payment.PaidAt = now.UtcDateTime;
-                if (outcome != GrantOutcome.Granted && payment.Purpose == PaymentPurpose.EmployerFeatured)
+                if (outcome != GrantOutcome.Granted)
                 {
                     // Recovery flag lands in the same save as Paid, so a crash before the
-                    // system refund is resumable from the note alone.
-                    payment.Note = FeaturedRefundRequiredNote;
+                    // system refund is resumable from the note alone. The gateway is never
+                    // told success while nothing was granted without a refund attempt.
+                    payment.Note = RefundRequiredNoteFor(payment.Purpose);
                 }
 
                 await dbContext.SaveChangesAsync(cancellationToken);
@@ -384,17 +405,7 @@ public sealed class BillingService(
 
             if (outcome != GrantOutcome.Granted)
             {
-                var refundSettled = true;
-                if (payment.Purpose == PaymentPurpose.EmployerFeatured)
-                {
-                    refundSettled = await TryRefundFeaturedAsync(payment, now, cancellationToken);
-                }
-                else
-                {
-                    logger.LogError(
-                        "VNPay payment {TxnRef} confirmed but its entitlement could not be granted.",
-                        payment.VnpTxnRef);
-                }
+                var refundSettled = await TryRefundUngrantedAsync(payment, now, cancellationToken);
 
                 return new VnPayProcessResult(
                     refundSettled ? "00" : "97",
@@ -453,6 +464,30 @@ public sealed class BillingService(
                 existingUrl));
         }
 
+        // A newer checkout supersedes this purchaser's still-open differing checkouts
+        // (different plan, amount or job): the old rows expire marked, so their callbacks
+        // refund instead of overwriting this purchase. The identical in-window checkout
+        // above is reused instead and never reaches here.
+        // Tracked update (not ExecuteUpdate) so this context's instances stay coherent:
+        // a callback processed on the same context must observe Expired + the marker.
+        var supersededRows = await dbContext.Payments
+            .Where(row => row.Status == PaymentStatus.Pending
+                && row.Purpose == purpose
+                && row.CompanyProfileId == companyProfileId
+                && row.CandidateId == candidateId
+                && (row.PlanId != planId || row.Amount != amount || row.JobPostingId != jobId))
+            .ToListAsync(cancellationToken);
+        foreach (var row in supersededRows)
+        {
+            row.Status = PaymentStatus.Expired;
+            row.Note = SupersededCheckoutNote;
+        }
+
+        if (supersededRows.Count > 0)
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
         var payment = new Payment
         {
             PayerUserId = userId,
@@ -463,6 +498,7 @@ public sealed class BillingService(
             JobPostingId = jobId,
             Amount = amount,
             DurationDaysSnapshot = durationDaysSnapshot,
+            JobQuotaSnapshot = purpose == PaymentPurpose.EmployerPlan ? plan?.JobQuota : null,
             Status = PaymentStatus.Pending,
             CreatedAt = now.UtcDateTime,
             VnpTxnRef = NewTxnRef(now)
@@ -577,14 +613,15 @@ public sealed class BillingService(
         }
     }
 
-    // The featured job can disappear between checkout and callback (its FK is SetNull): the
-    // buyer paid for nothing, so refund it here. Claim Paid -> Refunding and persist the
+    // A paid payment whose entitlement cannot be granted (job deleted, company/candidate or
+    // plan gone, checkout superseded): the buyer paid for nothing, so refund it here.
+    // Claim Paid -> Refunding and persist the
     // RequestId BEFORE calling the gateway, mirroring the admin refund path; an existing
     // Refunding row (recovery replay) resumes under a short-lived lease with the same RequestId.
     // Returns false only when this caller lost the claim/lease (or the resume RequestId save):
     // the winner owns the refund and may yet crash, so the caller must reply 97, not 00, and
     // let the gateway redeliver. Every other exit was handled by this caller and replies 00.
-    private async Task<bool> TryRefundFeaturedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
+    private async Task<bool> TryRefundUngrantedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
     {
         DateTime? refundLeaseExpiry = null;
         if (payment.Status == PaymentStatus.Paid)
@@ -602,7 +639,7 @@ public sealed class BillingService(
             catch (DbUpdateConcurrencyException)
             {
                 logger.LogInformation(
-                    "System featured refund for {TxnRef} lost the refund claim; leaving it to the winner.",
+                    "System refund for {TxnRef} lost the refund claim; leaving it to the winner.",
                     payment.VnpTxnRef);
                 dbContext.ChangeTracker.Clear();
                 return false;
@@ -613,7 +650,7 @@ public sealed class BillingService(
             if (string.IsNullOrWhiteSpace(payment.VnpRefundRequestId))
             {
                 payment.VnpRefundRequestId = Guid.NewGuid().ToString("N");
-                if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
+                if (!await SaveRefundAsync(payment, cancellationToken))
                 {
                     return false;
                 }
@@ -624,7 +661,7 @@ public sealed class BillingService(
             if (refundLeaseExpiry is null)
             {
                 logger.LogInformation(
-                    "System featured refund for {TxnRef} lost the resume lease; leaving it to the holder.",
+                    "System refund for {TxnRef} lost the resume lease; leaving it to the holder.",
                     payment.VnpTxnRef);
                 return false;
             }
@@ -644,7 +681,7 @@ public sealed class BillingService(
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
                 // Ambiguous: stay Refunding with the recovery note; a replayed callback resumes it.
-                logger.LogError(ex, "Automatic refund for featured payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
+                logger.LogError(ex, "Automatic refund for payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
                 return true;
             }
 
@@ -653,10 +690,10 @@ public sealed class BillingService(
                 if (gateway.IsValidSignature)
                 {
                     logger.LogError(
-                        "Automatic refund refused for featured payment {TxnRef}: {ResponseCode} {Message}.",
+                        "Automatic refund refused for payment {TxnRef}: {ResponseCode} {Message}.",
                         payment.VnpTxnRef, gateway.ResponseCode, gateway.Message);
                     payment.Status = PaymentStatus.Paid;
-                    if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
+                    if (!await SaveRefundAsync(payment, cancellationToken))
                     {
                         logger.LogError(
                             "Could not release the system refund claim for {TxnRef}; a replay will reconcile it.",
@@ -666,7 +703,7 @@ public sealed class BillingService(
                 else
                 {
                     logger.LogError(
-                        "Automatic refund for featured payment {TxnRef} returned an unverifiable answer; stays Refunding.",
+                        "Automatic refund for payment {TxnRef} returned an unverifiable answer; stays Refunding.",
                         payment.VnpTxnRef);
                 }
 
@@ -677,7 +714,7 @@ public sealed class BillingService(
             payment.RefundedAt = now.UtcDateTime;
             payment.VnpRefundTransactionNo = gateway.TransactionNo is { Length: > 50 } no ? no[..50] : gateway.TransactionNo;
             payment.Note = null;
-            if (!await SaveFeaturedRefundAsync(payment, cancellationToken))
+            if (!await SaveRefundAsync(payment, cancellationToken))
             {
                 logger.LogError(
                     "Could not record the system refund for {TxnRef}; a replay will reconcile it.",
@@ -686,8 +723,8 @@ public sealed class BillingService(
             }
 
             logger.LogInformation(
-                "System-refunded featured payment {TxnRef} (job deleted), VNPay refund #{RefundNo}.",
-                payment.VnpTxnRef, payment.VnpRefundTransactionNo);
+                "System-refunded ungranted payment {TxnRef} ({Purpose}), VNPay refund #{RefundNo}.",
+                payment.VnpTxnRef, payment.Purpose, payment.VnpRefundTransactionNo);
         }
         finally
         {
@@ -700,10 +737,10 @@ public sealed class BillingService(
         return true;
     }
 
-    // Saves a featured-refund mutation with one reload retry on a Status-token conflict,
+    // Saves a system-refund mutation with one reload retry on a Status-token conflict,
     // copying the intended fields onto the fresh row (admin path pattern). Returns false
     // when the row moved on without us (winner owns the outcome) or the retry also loses.
-    private async Task<bool> SaveFeaturedRefundAsync(Payment payment, CancellationToken cancellationToken)
+    private async Task<bool> SaveRefundAsync(Payment payment, CancellationToken cancellationToken)
     {
         try
         {
@@ -799,10 +836,26 @@ public sealed class BillingService(
         }
 
         var job = await dbContext.JobPostings
+            .Include(posting => posting.Company)
             .FirstOrDefaultAsync(posting => posting.Id == jobId, cancellationToken);
         if (job is null)
         {
             logger.LogWarning("Payment {TxnRef} cannot feature job {JobId}: it no longer exists.", payment.VnpTxnRef, jobId);
+            return GrantOutcome.NotFound;
+        }
+
+        // Re-verify at grant time, not just checkout: a job/company that stopped being
+        // visible after checkout was paid for nothing, so refund instead of burning the window.
+        // shortcut: if a granted job later leaves Published (e.g. PendingApproval), FeaturedUntil
+        // keeps ticking and is not paused or extended; upgrade only if paid featured time must
+        // be paused while the job is invisible.
+        if (job.Status != JobStatus.Published
+            || job.Company.Status != CompanyStatus.Approved
+            || !job.Company.IsActive)
+        {
+            logger.LogWarning(
+                "Payment {TxnRef} cannot feature job {JobId}: job is {JobStatus} or its company is not approved and active.",
+                payment.VnpTxnRef, jobId, job.Status);
             return GrantOutcome.NotFound;
         }
 

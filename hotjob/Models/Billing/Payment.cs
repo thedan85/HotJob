@@ -36,6 +36,17 @@ public class Payment
     public int? DurationDaysSnapshot { get; set; }
 
     /// <summary>
+    /// Employer-plan job quota bought, snapshotted at checkout/manual grant so a later admin
+    /// catalogue edit cannot shrink an already-paid period. Null on legacy rows (live plan quota applies).
+    /// </summary>
+    [Range(0, int.MaxValue)]
+    public int? JobQuotaSnapshot { get; set; }
+
+    /// <summary>Optional client idempotency key for manual admin grants; unique when present.</summary>
+    [MaxLength(128)]
+    public string? ManualGrantIdempotencyKey { get; set; }
+
+    /// <summary>
     /// Doubles as the optimistic-concurrency token (see ApplicationDbContext): a Pending to Paid claim
     /// issued through SaveChanges only succeeds for the first writer.
     /// </summary>
