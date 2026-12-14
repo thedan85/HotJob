@@ -107,17 +107,13 @@ namespace hotjob.Migrations
             // key is maintained by triggers instead where the column is not generated.
             // (FK SET NULL actions do not fire triggers; a stale key for a deleted job
             // is harmless because job ids are never reused.)
-            migrationBuilder.Sql("SET @ef_obj_exists = (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'TRG_Notifications_JobAlertJobKey_Insert' ) + (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Notifications' AND COLUMN_NAME = 'JobAlertJobKey' AND EXTRA LIKE '%GENERATED%');");
-            migrationBuilder.Sql("SET @ef_stmt_sql = IF(@ef_obj_exists = 0, 'CREATE TRIGGER `TRG_Notifications_JobAlertJobKey_Insert` BEFORE INSERT ON `Notifications` FOR EACH ROW SET NEW.`JobAlertJobKey` = CASE WHEN NEW.`Kind` = ''JobAlert'' THEN NEW.`RelatedJobPostingId` ELSE NULL END', 'SELECT 1');");
-            migrationBuilder.Sql("PREPARE ef_stmt FROM @ef_stmt_sql;");
-            migrationBuilder.Sql("EXECUTE ef_stmt;");
-            migrationBuilder.Sql("DEALLOCATE PREPARE ef_stmt;");
+            // CREATE TRIGGER cannot go through PREPARE: MySQL rejects it with
+            // ER_UNSUPPORTED_PS, so use direct SQL with DROP IF EXISTS for re-runs.
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS `TRG_Notifications_JobAlertJobKey_Insert`;");
+            migrationBuilder.Sql("CREATE TRIGGER `TRG_Notifications_JobAlertJobKey_Insert` BEFORE INSERT ON `Notifications` FOR EACH ROW SET NEW.`JobAlertJobKey` = CASE WHEN NEW.`Kind` = 'JobAlert' THEN NEW.`RelatedJobPostingId` ELSE NULL END");
 
-            migrationBuilder.Sql("SET @ef_obj_exists = (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'TRG_Notifications_JobAlertJobKey_Update' ) + (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'Notifications' AND COLUMN_NAME = 'JobAlertJobKey' AND EXTRA LIKE '%GENERATED%');");
-            migrationBuilder.Sql("SET @ef_stmt_sql = IF(@ef_obj_exists = 0, 'CREATE TRIGGER `TRG_Notifications_JobAlertJobKey_Update` BEFORE UPDATE ON `Notifications` FOR EACH ROW SET NEW.`JobAlertJobKey` = CASE WHEN NEW.`Kind` = ''JobAlert'' THEN NEW.`RelatedJobPostingId` ELSE NULL END', 'SELECT 1');");
-            migrationBuilder.Sql("PREPARE ef_stmt FROM @ef_stmt_sql;");
-            migrationBuilder.Sql("EXECUTE ef_stmt;");
-            migrationBuilder.Sql("DEALLOCATE PREPARE ef_stmt;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS `TRG_Notifications_JobAlertJobKey_Update`;");
+            migrationBuilder.Sql("CREATE TRIGGER `TRG_Notifications_JobAlertJobKey_Update` BEFORE UPDATE ON `Notifications` FOR EACH ROW SET NEW.`JobAlertJobKey` = CASE WHEN NEW.`Kind` = 'JobAlert' THEN NEW.`RelatedJobPostingId` ELSE NULL END");
 
                         migrationBuilder.Sql("SET @ef_obj_exists = (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = 'Reviews' AND CONSTRAINT_NAME = 'CK_Reviews_RatingScore');");
             migrationBuilder.Sql("SET @ef_stmt_sql = IF(@ef_obj_exists = 0, 'ALTER TABLE `Reviews` ADD CONSTRAINT `CK_Reviews_RatingScore` CHECK (RatingScore >= 1 AND RatingScore <= 5)', 'SELECT 1');");
@@ -205,17 +201,8 @@ WHERE ranked.rn > 1;");
                 name: "PrimaryCandidateId",
                 table: "Resumes");
 
-            migrationBuilder.Sql("SET @ef_obj_exists = (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'TRG_Notifications_JobAlertJobKey_Insert');");
-            migrationBuilder.Sql("SET @ef_stmt_sql = IF(@ef_obj_exists > 0, 'DROP TRIGGER `TRG_Notifications_JobAlertJobKey_Insert`', 'SELECT 1');");
-            migrationBuilder.Sql("PREPARE ef_stmt FROM @ef_stmt_sql;");
-            migrationBuilder.Sql("EXECUTE ef_stmt;");
-            migrationBuilder.Sql("DEALLOCATE PREPARE ef_stmt;");
-
-            migrationBuilder.Sql("SET @ef_obj_exists = (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = 'TRG_Notifications_JobAlertJobKey_Update');");
-            migrationBuilder.Sql("SET @ef_stmt_sql = IF(@ef_obj_exists > 0, 'DROP TRIGGER `TRG_Notifications_JobAlertJobKey_Update`', 'SELECT 1');");
-            migrationBuilder.Sql("PREPARE ef_stmt FROM @ef_stmt_sql;");
-            migrationBuilder.Sql("EXECUTE ef_stmt;");
-            migrationBuilder.Sql("DEALLOCATE PREPARE ef_stmt;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS `TRG_Notifications_JobAlertJobKey_Insert`;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS `TRG_Notifications_JobAlertJobKey_Update`;");
 
             migrationBuilder.DropColumn(
                 name: "JobAlertJobKey",
