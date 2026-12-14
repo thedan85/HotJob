@@ -553,6 +553,179 @@ public sealed class CandidateReviewTests
         Assert.Single(await fx.Db.ReviewReports.AsNoTracking().ToListAsync());
     }
 
+    /// <summary>Mutates state from a second context just before the service's Reviews UPDATE runs;
+    /// SuppressNoOp instead simulates MySQL reporting 0 changed rows for a matched no-op update.</summary>
+    private sealed class MutateBeforeReviewUpdateInterceptor(
+        string connectionString, string mode, int reviewId, int targetId, string userId)
+        : DbCommandInterceptor
+    {
+        private int done;
+        public int Mutations;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken)
+        {
+            if (!command.CommandText.Contains("UPDATE", StringComparison.Ordinal)
+                || !command.CommandText.Contains("\"Reviews\"", StringComparison.Ordinal)
+                || Interlocked.Exchange(ref done, 1) != 0)
+            {
+                return result;
+            }
+
+            if (mode == "SuppressNoOp")
+            {
+                Mutations++;
+                return InterceptionResult<int>.SuppressWithResult(0);
+            }
+
+            await using var db2 = new ApplicationDbContext(
+                new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options);
+            switch (mode)
+            {
+                case "Hide":
+                {
+                    var row = await db2.Reviews.SingleAsync(x => x.Id == reviewId, cancellationToken);
+                    row.IsDeleted = true;
+                    row.DeletedAt = DateTime.UtcNow;
+                    row.DeletionReason = "Late hide";
+                    break;
+                }
+                case "WithdrawApplication":
+                {
+                    var application = await db2.Applications.SingleAsync(x => x.Id == targetId, cancellationToken);
+                    application.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Withdrawn;
+                    break;
+                }
+                case "InsertEmployer":
+                    db2.Employers.Add(new Employer
+                    {
+                        UserId = userId,
+                        CompanyProfileId = targetId,
+                        FullName = "Late insider",
+                        MembershipStatus = MembershipStatus.Active
+                    });
+                    break;
+                case "ReassignCandidate":
+                {
+                    var row = await db2.Reviews.SingleAsync(x => x.Id == reviewId, cancellationToken);
+                    row.CandidateId = targetId;
+                    break;
+                }
+            }
+            await db2.SaveChangesAsync(cancellationToken);
+            Mutations++;
+            return result;
+        }
+    }
+
+    private static async Task<(ServiceResult<CompanyReviewDto> Result, int Mutations)> UpdateWithInterceptorAsync(
+        string cs, MutateBeforeReviewUpdateInterceptor interceptor, string ownerId, int reviewId, CreateReviewRequest request)
+    {
+        await using var db2 = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(cs).AddInterceptors(interceptor).Options);
+        var service = new global::hotjob.Services.Company.CompanyService(
+            new CompanyRepository(db2), db2, TimeProvider.System,
+            NullLogger<global::hotjob.Services.Company.CompanyService>.Instance);
+        var result = await service.UpdateMyReviewAsync(ownerId, reviewId, request);
+        return (result, interceptor.Mutations);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_ModeratorHideLandingAfterSnapshot_DoesNotUnhide()
+    {
+        var cs = $"Data Source=review-hide-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        var (result, mutations) = await UpdateWithInterceptorAsync(
+            cs, new MutateBeforeReviewUpdateInterceptor(cs, "Hide", review.Id, 0, ownerId),
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "Hijacked edit" });
+
+        Assert.Equal(1, mutations);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.True(stored.IsDeleted);
+        Assert.Equal(3, stored.RatingScore);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_ApplicationWithdrawnAfterGate_DoesNotUnhideHiddenReview()
+    {
+        var cs = $"Data Source=review-withdraw-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+        var applicationId = await fx.Db.Applications.AsNoTracking().Select(a => a.Id).SingleAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var (result, mutations) = await UpdateWithInterceptorAsync(
+            cs, new MutateBeforeReviewUpdateInterceptor(cs, "WithdrawApplication", review.Id, applicationId, ownerId),
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.Equal(1, mutations);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains("applying", Assert.Single(result.Errors));
+        Assert.True((await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id)).IsDeleted);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_EmployerRowInsertedAfterGate_DoesNotUnhideHiddenReview()
+    {
+        var cs = $"Data Source=review-insider-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+        fx.Db.ChangeTracker.Clear();
+
+        var (result, mutations) = await UpdateWithInterceptorAsync(
+            cs, new MutateBeforeReviewUpdateInterceptor(cs, "InsertEmployer", review.Id, review.CompanyProfileId, ownerId),
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.Equal(1, mutations);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains("own company", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.True((await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id)).IsDeleted);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_VisibleNoOpEdit_ZeroChangedRowsStillSucceeds()
+    {
+        var cs = $"Data Source=review-noop-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        // Same rating/text as stored: MySQL reports 0 changed rows, SQLite would report 1 matched.
+        var (result, mutations) = await UpdateWithInterceptorAsync(
+            cs, new MutateBeforeReviewUpdateInterceptor(cs, "SuppressNoOp", review.Id, 0, ownerId),
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 3, ReviewText = "Okay" });
+
+        Assert.Equal(1, mutations);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal((3, "Okay"), (result.Data!.RatingScore, result.Data.ReviewText));
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal((3, "Okay", false), (stored.RatingScore, stored.ReviewText, stored.IsDeleted));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_CandidateReassignedBeforeWrite_OwnershipScopeBlocksUpdate()
+    {
+        var cs = $"Data Source=review-owner-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx);
+        var otherCandidateId = await fx.Db.Candidates.AsNoTracking().Where(c => c.UserId == otherId).Select(c => c.Id).SingleAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var (result, mutations) = await UpdateWithInterceptorAsync(
+            cs, new MutateBeforeReviewUpdateInterceptor(cs, "ReassignCandidate", review.Id, otherCandidateId, ownerId),
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.Equal(1, mutations);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal(otherCandidateId, stored.CandidateId);
+        Assert.Equal(3, stored.RatingScore);
+    }
+
     [Fact]
     public async Task UpdateAndDeleteMyReview_Anonymous_Unauthorized()
     {
