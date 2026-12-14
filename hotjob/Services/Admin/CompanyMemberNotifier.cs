@@ -10,19 +10,25 @@ namespace hotjob.Services.Admin;
 internal static class CompanyMemberNotifier
 {
     /// <summary>
-    /// The one company-audience definition, shared by company decisions, job/application
-    /// notices and company broadcasts: employer rows that are still active, whose user
-    /// account is active, and whose membership is Active. Owner exception: an owner row
-    /// (<see cref="Employer.IsOwner"/>) also receives company decisions while its
-    /// membership is still limbo (Pending/Rejected), because the owner is accountable
-    /// for the company even before membership settles. Pending/Rejected non-owners and
-    /// deactivated rows or accounts never receive company-audience notices.
+    /// The one company-audience definition: employer rows that are still active, whose
+    /// user account is active, and whose membership is Active. Pending/Rejected members
+    /// and deactivated rows or accounts never receive company-audience notices.
+    /// Owner exception, deliberately narrow: when <paramref name="includeLimboOwners"/>
+    /// is set — company decisions only (CompanyAdminService approve/reject/suspend/
+    /// reactivate) — an owner row (IsOwner) also receives the notice while its membership
+    /// is still limbo (Pending/Rejected), because the owner is accountable for the
+    /// company decision itself. Every other audience (application notices carrying
+    /// candidate name/resume title, job notices, broadcasts, erasure notices) passes
+    /// <c>false</c>: a Pending owner is barred from employer actions and must not
+    /// receive candidate PII or general announcements.
     /// </summary>
-    public static IQueryable<string> CompanyRecipientQuery(ApplicationDbContext dbContext, int companyId) =>
+    public static IQueryable<string> CompanyRecipientQuery(
+        ApplicationDbContext dbContext, int companyId, bool includeLimboOwners = false) =>
         dbContext.Employers
             .Where(employer => employer.CompanyProfileId == companyId
                 && employer.IsActive
-                && (employer.IsOwner || employer.MembershipStatus == MembershipStatus.Active)
+                && (employer.MembershipStatus == MembershipStatus.Active
+                    || (includeLimboOwners && employer.IsOwner))
                 && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
             .Select(employer => employer.UserId);
 
@@ -30,8 +36,9 @@ internal static class CompanyMemberNotifier
     public static async Task<List<string>> ResolveCompanyRecipientIdsAsync(
         ApplicationDbContext dbContext,
         int companyId,
-        CancellationToken cancellationToken) =>
-        (await CompanyRecipientQuery(dbContext, companyId)
+        CancellationToken cancellationToken,
+        bool includeLimboOwners = false) =>
+        (await CompanyRecipientQuery(dbContext, companyId, includeLimboOwners)
             .ToListAsync(cancellationToken))
         .Distinct(StringComparer.Ordinal)
         .ToList();

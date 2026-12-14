@@ -396,9 +396,10 @@ public sealed class CompanyAdminService(
     {
         // Resolve the audience before the write: suspension and rejection must not
         // filter out the very members the decision affects. Shared company-audience
-        // definition (with the owner-limbo exception) lives in CompanyMemberNotifier.
+        // definition lives in CompanyMemberNotifier; company decisions are the one
+        // audience entitled to the owner-limbo exception.
         var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
-            dbContext, original.Id, cancellationToken);
+            dbContext, original.Id, cancellationToken, includeLimboOwners: true);
 
         var lostRace = false;
         try

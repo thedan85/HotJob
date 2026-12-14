@@ -483,7 +483,7 @@ public sealed class AdminNotificationAndRemovalTests
     }
 
     [Fact]
-    public async Task CompanyRecipientResolver_OwnerInLimboReceivesCompanyNotices_PendingNonOwnerDoesNot()
+    public async Task CompanyRecipientResolver_OwnerLimboExceptionAppliesOnlyToCompanyDecisions()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (company, owner, pending, _) = await SeedPendingCompanyAsync(fx);
@@ -493,11 +493,16 @@ public sealed class AdminNotificationAndRemovalTests
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
 
-        var recipients = await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
-            fx.Db, company.Id, default);
+        var decisionRecipients = await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+            fx.Db, company.Id, default, includeLimboOwners: true);
+        Assert.Equal(new[] { owner.UserId }, decisionRecipients);
+        Assert.DoesNotContain(pending.UserId, decisionRecipients);
 
-        Assert.Equal(new[] { owner.UserId }, recipients);
-        Assert.DoesNotContain(pending.UserId, recipients);
+        // Strict audience (application notices with candidate PII, broadcasts, erasure):
+        // a Pending owner gets nothing.
+        var strictRecipients = await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+            fx.Db, company.Id, default);
+        Assert.Empty(strictRecipients);
     }
 
     private sealed class RecordingBroadcaster : hotjob.Services.Notifications.INotificationBroadcaster

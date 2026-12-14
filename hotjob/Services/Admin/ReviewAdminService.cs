@@ -122,6 +122,8 @@ public sealed class ReviewAdminService(
         var trimmed = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
         if (trimmed?.Length > MaxReasonLength)
             return ServiceResult.Fail(ServiceErrorType.Validation, $"The reason must be at most {MaxReasonLength} characters.");
+        if (trimmed is null)
+            return ServiceResult.Fail(ServiceErrorType.Validation, "A reason is required to hide a review.");
 
         var review = await dbContext.Reviews
             .Include(r => r.Company)
@@ -132,8 +134,6 @@ public sealed class ReviewAdminService(
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Review not found.");
         if (review.IsDeleted)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Review is already hidden.");
-        if (trimmed is null)
-            return ServiceResult.Fail(ServiceErrorType.Validation, "A reason is required to hide a review.");
 
         // Soft delete: the row stays for the audit trail and stops counting towards public ratings.
         var lostRace = false;

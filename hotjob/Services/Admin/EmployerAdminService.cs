@@ -339,10 +339,9 @@ public sealed class EmployerAdminService(
                 if (trackedEmployer is not null)
                     await trackedEmployer.ReloadAsync(cancellationToken);
 
-                if (recipientActive)
-                {
-                    CompanyMemberNotifier.StageForUser(dbContext, original.UserId, kind, title, content, relatedJobId: null, now);
-                }
+                // Staged unconditionally like deactivate/reactivate, so the decision
+                // notice is waiting when a locked account is unlocked again.
+                CompanyMemberNotifier.StageForUser(dbContext, original.UserId, kind, title, content, relatedJobId: null, now);
                 await dbContext.SaveChangesAsync(cancellationToken);
 
                 await auditService.LogAsync(

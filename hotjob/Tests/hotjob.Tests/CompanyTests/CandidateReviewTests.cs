@@ -237,7 +237,10 @@ public sealed class CandidateReviewTests
         await using var fx = await TestFixture.CreateAsync();
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        var application = await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        application.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Viewed;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
         var hidden = new Review
         {
             CompanyProfileId = company.Id,
@@ -265,9 +268,14 @@ public sealed class CandidateReviewTests
 
     private static async Task<(string OwnerUserId, string OtherUserId, Review Review)> SeedReviewAsync(TestFixture fx, bool hidden = false)
     {
-        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
         var (other, _) = await MatchTestData.CreateCandidateAsync(fx, "minh@example.com");
         var company = await MatchTestData.CreateCompanyAsync(fx);
+        // Qualifying application: UpdateMyReview rechecks the create-time gates.
+        var application = await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        application.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Viewed;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
         var review = new Review
         {
             CompanyProfileId = company.Id,
@@ -384,7 +392,7 @@ public sealed class CandidateReviewTests
     }
 
     [Fact]
-    public async Task UpdateMyReview_HiddenReviewWithPendingReport_CanStillResubmit()
+    public async Task UpdateAndCreate_HiddenReviewWithPendingReport_AreFrozenToo()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, otherId, review) = await SeedReviewAsync(fx, hidden: true);
@@ -397,12 +405,73 @@ public sealed class CandidateReviewTests
         });
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
+        var service = CreateService(fx);
 
-        var result = await CreateService(fx).UpdateMyReviewAsync(
+        var update = await service.UpdateMyReviewAsync(
             ownerId, review.Id, new CreateReviewRequest { RatingScore = 4, ReviewText = "Cleaned up" });
+        var create = await service.CreateReviewAsync(
+            ownerId, review.CompanyProfileId, new CreateReviewRequest { RatingScore = 4, ReviewText = "Cleaned up" });
 
-        Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.False((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
+        Assert.Equal(ServiceErrorType.Conflict, update.ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, create.ErrorType);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync();
+        Assert.True(stored.IsDeleted);
+        Assert.Equal(3, stored.RatingScore);
+    }
+
+    [Fact]
+    public async Task HiddenReviewResubmit_WithoutQualifyingApplication_IsValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        // Bare Pending application: never reached the company, does not qualify.
+        await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        var hidden = new Review { CompanyProfileId = company.Id, CandidateId = candidate.Id, RatingScore = 1, IsDeleted = true, DeletionReason = "Spam" };
+        fx.Db.Reviews.Add(hidden);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var service = CreateService(fx);
+
+        var create = await service.CreateReviewAsync(
+            candidate.UserId, company.Id, new CreateReviewRequest { RatingScore = 5 });
+        var update = await service.UpdateMyReviewAsync(
+            candidate.UserId, hidden.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.Equal(ServiceErrorType.Validation, create.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, update.ErrorType);
+        var eligibility = await service.GetReviewEligibilityAsync(candidate.UserId, company.Id);
+        Assert.False(eligibility.Data!.CanReview);
+        Assert.True((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
+    }
+
+    [Fact]
+    public async Task HiddenReviewResubmit_ByInsiderEmployer_IsValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = ownerId,
+            CompanyProfileId = review.CompanyProfileId,
+            FullName = "Insider",
+            MembershipStatus = MembershipStatus.Active
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var service = CreateService(fx);
+
+        var update = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+        var create = await service.CreateReviewAsync(
+            ownerId, review.CompanyProfileId, new CreateReviewRequest { RatingScore = 5 });
+        var eligibility = await service.GetReviewEligibilityAsync(ownerId, review.CompanyProfileId);
+
+        Assert.Equal(ServiceErrorType.Validation, update.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, create.ErrorType);
+        Assert.False(eligibility.Data!.CanReview);
+        Assert.Contains("own company", eligibility.Data.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.True((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
     }
 
     [Fact]

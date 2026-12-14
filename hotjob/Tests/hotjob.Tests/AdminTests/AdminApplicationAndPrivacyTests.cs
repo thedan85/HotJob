@@ -318,6 +318,34 @@ public sealed class AdminApplicationAndPrivacyTests
     }
 
     [Fact]
+    public async Task Anonymize_OfferedApplication_KeepsOutcomeButNotifiesEmployerOfErasure()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await SignInAdminAsync(fx);
+        var seed = await SeedAsync(fx);
+        var application = await fx.Db.Applications.SingleAsync(a => a.Id == seed.Application.Id);
+        application.CurrentStatus = ApplicationStatus.Offered;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var storage = new RecordingCvStorage();
+
+        var result = await PrivacyService(fx, storage).AnonymizeCandidateAsync(seed.Candidate.UserId, "Ticket #43", seed.CandidateEmail);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(0, result.Data!.ApplicationsWithdrawn);
+        fx.Db.ChangeTracker.Clear();
+        // Offered outcome is kept; the employer is still told the data behind it is erased.
+        Assert.Equal(ApplicationStatus.Offered,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync()).CurrentStatus);
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == seed.Owner.UserId).ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationErased, note.Kind);
+        Assert.Equal(seed.Job.Id, note.RelatedJobPostingId);
+        Assert.Contains("Backend dev", note.Content);
+        Assert.DoesNotContain("Alice", note.Content, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task Anonymize_RefusesUnsafeOrUnconfirmedRequests()
     {
         await using var fx = await TestFixture.CreateAsync();

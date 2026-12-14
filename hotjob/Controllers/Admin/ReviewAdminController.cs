@@ -57,10 +57,12 @@ public sealed class ReviewAdminController(IReviewAdminService reviewAdminService
     }
 
     /// <summary>
-    /// Hides (soft-deletes) a review and closes its pending reports as Upheld. The body with a reason is optional.
+    /// Hides (soft-deletes) a review and closes its pending reports as Upheld.
+    /// A non-empty reason (at most 500 characters) is required and is shown to the author.
     /// </summary>
     [HttpDelete("{id:int}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<IActionResult> Delete(

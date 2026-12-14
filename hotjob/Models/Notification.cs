@@ -10,6 +10,8 @@ public static class NotificationKinds
 
     public const string ApplicationSubmitted = "ApplicationSubmitted";
     public const string ApplicationWithdrawn = "ApplicationWithdrawn";
+    /// <summary>A candidate's personal data was erased; their (kept) application has no personal data.</summary>
+    public const string ApplicationErased = "ApplicationErased";
     public const string ApplicationStatusChanged = "ApplicationStatusChanged";
     public const string InterviewScheduled = "InterviewScheduled";
     public const string InterviewUpdated = "InterviewUpdated";

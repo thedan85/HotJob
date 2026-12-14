@@ -265,6 +265,32 @@ public sealed class AdminPrivacyService(
                 }
             }
 
+            // Offered applications keep their outcome (not withdrawn), but their employer
+            // still needs a notice: the personal data behind the offer is gone.
+            var offeredJobs = await dbContext.Applications
+                .AsNoTracking()
+                .Where(application => application.CandidateId == candidateId && application.CurrentStatus == ApplicationStatus.Offered)
+                .Select(application => new { application.JobPostingId, application.JobPosting.Title, application.JobPosting.CompanyProfileId })
+                .Distinct()
+                .ToListAsync(cancellationToken);
+            foreach (var offeredJob in offeredJobs.DistinctBy(job => job.JobPostingId))
+            {
+                var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+                    dbContext, offeredJob.CompanyProfileId, cancellationToken);
+                foreach (var recipientId in recipients)
+                {
+                    CompanyMemberNotifier.StageForUser(
+                        dbContext,
+                        recipientId,
+                        NotificationKinds.ApplicationErased,
+                        "Application data erased",
+                        $"A candidate offered \"{offeredJob.Title}\" has had their personal data erased. Their application stays on file without personal data.",
+                        offeredJob.JobPostingId,
+                        now);
+                    erasurePushes.Add((recipientId, "Application data erased"));
+                }
+            }
+
             // Re-read every employer row for this user in-tx: rows created or approved in the
             // gap must not survive erasure, and an approved one rolls the whole erasure back.
             var employerRows = await dbContext.Employers

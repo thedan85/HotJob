@@ -318,15 +318,16 @@ public sealed class AccountLockSafetyTests
     }
 
     [Fact]
-    public async Task Circuit_SignsOutWhenCompanyDeactivated()
+    public async Task Circuit_KeepsUserWhenCompanyDeactivatedSignedInAsCandidate()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await SeedEmployerUserAsync(fx, "inactive-co-boss@example.com", MembershipStatus.Active, companyActive: false);
         var (handler, session, provider) = CreateCircuit(fx);
         Assert.True(provider.SignIn(Tokens(fx, user)));
 
-        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
-        Assert.False(session.IsAuthenticated);
+        // A deactivated company keeps candidate access too (employer pages stay guarded).
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
     }
 
     private static async Task<ApplicationUser> SeedEmployerUserAsync(
