@@ -43,8 +43,10 @@
                 </Authorized>
             </AuthorizeView>
 
-            <AuthorizeView Roles="Candidate">
+            <AuthorizeView Roles="Candidate" Context="candidateAuth">
                 <Authorized>
+                    @if (!candidateAuth.User.IsInRole("Employer"))
+                    {
                     <details class="nav-dropdown" data-nav-dropdown @onclick:stopPropagation="true">
                         <summary class="nav-link nav-dropdown-toggle">
                             Job search
@@ -63,6 +65,7 @@
                             <NavLink class="nav-link" href="account/security">Account security</NavLink>
                         </div>
                     </details>
+                    }
                 </Authorized>
             </AuthorizeView>
 
