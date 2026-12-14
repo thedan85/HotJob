@@ -396,7 +396,8 @@ public sealed class EmployerJobsTaxonomyPageTests
         public Task<ServiceResult<ResumeDetailDto>> CreateAsync(
             string? userId, ResumeInput input, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> UpdateAsync(
-            string? userId, int resumeId, ResumeInput input, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            string? userId, int resumeId, ResumeInput input, CancellationToken cancellationToken = default,
+            bool preserveZeroSkillYears = false) => throw new NotSupportedException();
         public Task<ServiceResult> DeleteAsync(
             string? userId, int resumeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> SetPrimaryAsync(

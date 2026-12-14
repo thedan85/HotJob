@@ -23,12 +23,13 @@ public interface IResumeService
         ResumeInput input,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Replaces the caller's resume content (children are replaced atomically).</summary>
+    /// <summary>Replaces the caller's resume content (children are replaced atomically). With preserveZeroSkillYears, a 0-year retained skill keeps its saved years (parse-review flows); by default an explicit 0 is respected.</summary>
     Task<ServiceResult<ResumeDetailDto>> UpdateAsync(
         string? userId,
         int resumeId,
         ResumeInput input,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool preserveZeroSkillYears = false);
 
     /// <summary>Deletes one of the caller's resumes that was never used to apply.</summary>
     Task<ServiceResult> DeleteAsync(

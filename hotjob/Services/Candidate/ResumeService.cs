@@ -150,7 +150,8 @@ public sealed class ResumeService(
         string? userId,
         int resumeId,
         ResumeInput input,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool preserveZeroSkillYears = false)
     {
         var candidate = await ResolveCandidateAsync(userId, cancellationToken);
         if (!candidate.Success)
@@ -184,15 +185,18 @@ public sealed class ResumeService(
                 return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
             }
 
-            // Merge under the locks: review flows parse skill years as 0,
-            // so retained skills keep their saved years instead of being
-            // reset by a concurrent-blind client snapshot.
-            var retainedYears = resume.ResumeSkills
-                .ToDictionary(skill => skill.SkillId, skill => skill.YearsOfExperience);
-            foreach (var skill in input.Skills.Where(skill => skill.YearsOfExperience == 0))
+            // Opt-in for parse-review flows, whose parsers emit 0 years:
+            // retained skills keep saved years. Default callers (manual
+            // edits) set years explicitly, so an explicit 0 is respected.
+            if (preserveZeroSkillYears)
             {
-                if (retainedYears.TryGetValue(skill.SkillId, out var retainedYear))
-                    skill.YearsOfExperience = retainedYear;
+                var retainedYears = resume.ResumeSkills
+                    .ToDictionary(skill => skill.SkillId, skill => skill.YearsOfExperience);
+                foreach (var skill in input.Skills.Where(skill => skill.YearsOfExperience == 0))
+                {
+                    if (retainedYears.TryGetValue(skill.SkillId, out var retainedYear))
+                        skill.YearsOfExperience = retainedYear;
+                }
             }
 
             // ponytail: clear children first so re-adding a skill with the same composite key stays trackable.
@@ -515,6 +519,23 @@ public sealed class ResumeService(
                     logger.LogWarning("CV cleanup for resume {ResumeId} could not be completed.", resumeId);
                 }
             }
+            else
+            {
+                // Ambiguous commit: exactly one of stored/previous is
+                // referenced by the row. Record both for recheck;
+                // DrainPendingRechecksAsync deletes only the
+                // unreferenced one on a later operation.
+                try
+                {
+                    await fileStorage.RecordPendingDeleteAsync(storedUrl, CancellationToken.None);
+                    if (!string.IsNullOrWhiteSpace(previousUrl))
+                        await fileStorage.RecordPendingDeleteAsync(previousUrl, CancellationToken.None);
+                }
+                catch (Exception)
+                {
+                    logger.LogWarning("CV cleanup for resume {ResumeId} could not be completed.", resumeId);
+                }
+            }
         }
 
         try
@@ -657,7 +678,7 @@ public sealed class ResumeService(
             await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, candidate.Data, cancellationToken);
 
         if (loadFailure is not null)
-            throw loadFailure;
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(loadFailure).Throw();
 
         return DetailResult(detail);
     }

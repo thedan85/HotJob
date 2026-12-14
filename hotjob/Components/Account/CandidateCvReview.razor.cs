@@ -293,7 +293,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
             // place, so the resume cap is never a dead end for a fresh CV.
             var updating = updateId > 0;
             var saved = updating
-                ? await Gate.RunAsync(() => ResumeService.UpdateAsync(userId, updateId, snapshot, CancellationToken.None))
+                ? await Gate.RunAsync(() => ResumeService.UpdateAsync(userId, updateId, snapshot, CancellationToken.None, preserveZeroSkillYears: true))
                 : await Gate.RunAsync(() => ResumeService.CreateAsync(userId, snapshot, CancellationToken.None));
             if (disposed) return;
             if (!saved.Success || saved.Data is null)

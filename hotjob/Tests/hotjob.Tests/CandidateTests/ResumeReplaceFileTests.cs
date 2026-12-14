@@ -330,7 +330,8 @@ public sealed partial class ResumeServiceTests
 
     private static int StoredFileCount(TestCvDirectory files) =>
         Directory.Exists(files.Root)
-            ? Directory.GetFiles(files.Root, "*", SearchOption.AllDirectories).Length
+            ? Directory.GetFiles(files.Root, "*", SearchOption.AllDirectories)
+                .Count(path => !string.Equals(Path.GetFileName(path), ".pending-delete.txt", StringComparison.Ordinal))
             : 0;
 
     private async Task SeedMatchScoreAsync(TestFixture fx, int resumeId)
@@ -533,5 +534,41 @@ public sealed partial class ResumeServiceTests
         var detail = await attachOnly.GetAsync(userId, created.Data.Id);
         Assert.NotEqual(oldUrl, detail.Data!.FileUrl);
         Assert.True(File.Exists(files.PathFor(detail.Data!.FileUrl!)));
+
+        // Both files are recorded for recheck; a later operation drains
+        // only the now-unreferenced previous file.
+        var storage = new CvFileStorage(files.Root, NullLogger<CvFileStorage>.Instance);
+        var pending = await storage.ReadPendingRecheckUrlsAsync();
+        Assert.Contains(oldUrl, pending);
+        Assert.Contains(detail.Data!.FileUrl, pending);
+        Assert.Equal(2, StoredFileCount(files));
+
+        var second = await attachOnly.CreateAsync(userId, await SimpleInputAsync(fx, "Second"));
+        Assert.True((await attachOnly.DeleteAsync(userId, second.Data!.Id)).Success);
+
+        Assert.False(File.Exists(files.PathFor(oldUrl)));
+        Assert.True(File.Exists(files.PathFor(detail.Data!.FileUrl!)));
+        Assert.Empty(await storage.ReadPendingRecheckUrlsAsync());
+        Assert.Equal(1, StoredFileCount(files));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UpdateAsync_ZeroSkillYears_RespectedUnlessPreserveFlagSet(bool preserve)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, _) = await SeedCandidateAsync(fx, preserve ? "update-preserve@example.test" : "update-explicit@example.test");
+        var skill = await SeedSkillAsync(fx, preserve ? "PreserveSkill" : "ExplicitSkill");
+        var service = NewService(fx);
+        var created = await service.CreateAsync(userId, FullInput(skill.Id));
+        var input = FullInput(skill.Id);
+        input.Skills[0].YearsOfExperience = 0;
+
+        var result = await service.UpdateAsync(userId, created.Data!.Id, input,
+            preserveZeroSkillYears: preserve);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(preserve ? 3 : 0, Assert.Single(result.Data!.Skills).YearsOfExperience);
     }
 }
