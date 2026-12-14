@@ -184,6 +184,17 @@ public sealed class ResumeService(
                 return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
             }
 
+            // Merge under the locks: review flows parse skill years as 0,
+            // so retained skills keep their saved years instead of being
+            // reset by a concurrent-blind client snapshot.
+            var retainedYears = resume.ResumeSkills
+                .ToDictionary(skill => skill.SkillId, skill => skill.YearsOfExperience);
+            foreach (var skill in input.Skills.Where(skill => skill.YearsOfExperience == 0))
+            {
+                if (retainedYears.TryGetValue(skill.SkillId, out var retainedYear))
+                    skill.YearsOfExperience = retainedYear;
+            }
+
             // ponytail: clear children first so re-adding a skill with the same composite key stays trackable.
             var skillsChanged = SkillsChanged(resume.ResumeSkills, input.Skills);
             dbContext.Educations.RemoveRange(resume.Educations);
@@ -485,14 +496,15 @@ public sealed class ResumeService(
 
         string? previousUrl = null;
         var committed = false;
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
 
         // Rollback must never mask the cleanup: clear tracked changes so a
         // later SaveChanges cannot flush partially applied children, and
-        // delete the newly stored file unless the swap committed.
+        // delete the newly stored file unless the swap committed. Begun
+        // inside the try below so a begin failure also cleans up.
         async Task AbortAsync()
         {
-            try { await transaction.RollbackAsync(CancellationToken.None); }
+            try { if (transaction is not null) await transaction.RollbackAsync(CancellationToken.None); }
             catch (Exception) { /* already rolled back */ }
             dbContext.ChangeTracker.Clear();
             if (!committed)
@@ -507,6 +519,7 @@ public sealed class ResumeService(
 
         try
         {
+            transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
             if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
             {
                 await AbortAsync();
@@ -574,13 +587,19 @@ public sealed class ResumeService(
                         EndDate = entry.EndDate,
                         Description = entry.Description
                     }).ToList(),
-                Skills = parsed.Skills.Select(skill => new ResumeSkillInput
-                {
-                    SkillId = skill.Value.SkillId,
-                    YearsOfExperience = skill.Value.YearsOfExperience > 0
-                        ? skill.Value.YearsOfExperience
-                        : existingYears.GetValueOrDefault(skill.Value.SkillId)
-                }).ToList()
+                Skills = parsed.Skills.Count > 0
+                    ? parsed.Skills.Select(skill => new ResumeSkillInput
+                    {
+                        SkillId = skill.Value.SkillId,
+                        YearsOfExperience = skill.Value.YearsOfExperience > 0
+                            ? skill.Value.YearsOfExperience
+                            : existingYears.GetValueOrDefault(skill.Value.SkillId)
+                    }).ToList()
+                    : resume.ResumeSkills.Select(skill => new ResumeSkillInput
+                    {
+                        SkillId = skill.SkillId,
+                        YearsOfExperience = skill.YearsOfExperience
+                    }).ToList()
             };
 
             var errors = await ValidateInputAsync(input, cancellationToken);
@@ -610,18 +629,35 @@ public sealed class ResumeService(
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            // Mark committed before the call: if CommitAsync throws after
+            // the server committed, cleanup must leak an orphan file
+            // rather than delete the file the committed row references.
             committed = true;
+            await transaction!.CommitAsync(cancellationToken);
         }
         catch
         {
             await AbortAsync();
             throw;
         }
+        finally
+        {
+            if (transaction is not null)
+                await transaction.DisposeAsync();
+        }
 
-        var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
+        // The swap already committed: clean up the previous file even if
+        // reloading the detail fails, then surface that failure.
+        ResumeDetailDto? detail = null;
+        Exception? loadFailure = null;
+        try { detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken); }
+        catch (Exception exception) { loadFailure = exception; }
+
         if (!string.Equals(previousUrl, storedUrl, StringComparison.Ordinal))
             await DeleteFileIfUnreferencedAsync(previousUrl, resumeId, candidate.Data, cancellationToken);
+
+        if (loadFailure is not null)
+            throw loadFailure;
 
         return DetailResult(detail);
     }

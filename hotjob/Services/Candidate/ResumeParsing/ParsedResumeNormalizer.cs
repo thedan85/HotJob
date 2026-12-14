@@ -61,13 +61,16 @@ internal sealed class ParsedResumeNormalizer
                 continue;
             }
             var years = Math.Clamp(row.Value.YearsOfExperience, 0, 50);
+            var confidence = Confidence(row.Confidence);
             if (skills.TryGetValue(resolved.Skill.Id, out var existingSkill))
             {
-                if (years > existingSkill.Value.YearsOfExperience)
-                    skills[resolved.Skill.Id] = existingSkill with
-                    {
-                        Value = new ResumeSkillInput { SkillId = resolved.Skill.Id, YearsOfExperience = years }
-                    };
+                // Winning duplicate (more years, then higher confidence)
+                // supplies both years and confidence.
+                if (years > existingSkill.Value.YearsOfExperience
+                    || (years == existingSkill.Value.YearsOfExperience && confidence < existingSkill.Confidence))
+                    skills[resolved.Skill.Id] = new(
+                        new ResumeSkillInput { SkillId = resolved.Skill.Id, YearsOfExperience = years },
+                        resolved.Skill.Name, confidence);
             }
             else if (skills.Count < 100)
             {

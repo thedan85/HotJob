@@ -76,5 +76,18 @@ public sealed class ParsedResumeNormalizerTests
         };
         Assert.Equal(5, Assert.Single(new ParsedResumeNormalizer().Normalize(Draft(2, 5, 3), Catalog).Skills).Value.YearsOfExperience);
         Assert.Equal(5, Assert.Single(new ParsedResumeNormalizer().Normalize(Draft(5, 2), Catalog).Skills).Value.YearsOfExperience);
+        ParsedResumeDto DraftWithConfidence(params (int Years, ResumeParseConfidence Confidence)[] rows) => new()
+        {
+            Skills = rows.Select(row => new ParsedSkillDto(
+                new ResumeSkillInput { SkillId = 1, YearsOfExperience = row.Years }, "C#", row.Confidence)).ToArray()
+        };
+        var tied = Assert.Single(new ParsedResumeNormalizer().Normalize(
+            DraftWithConfidence((5, ResumeParseConfidence.Low), (5, ResumeParseConfidence.High)), Catalog).Skills);
+        Assert.Equal(5, tied.Value.YearsOfExperience);
+        Assert.Equal(ResumeParseConfidence.High, tied.Confidence);
+        var biggerLater = Assert.Single(new ParsedResumeNormalizer().Normalize(
+            DraftWithConfidence((5, ResumeParseConfidence.High), (7, ResumeParseConfidence.Low)), Catalog).Skills);
+        Assert.Equal(7, biggerLater.Value.YearsOfExperience);
+        Assert.Equal(ResumeParseConfidence.Low, biggerLater.Confidence);
     }
 }

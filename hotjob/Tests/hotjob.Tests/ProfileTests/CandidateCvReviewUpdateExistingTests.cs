@@ -70,7 +70,9 @@ public sealed class CandidateCvReviewUpdateExistingTests
         Assert.Contains("Create new resume", await page.HtmlAsync());
 
         page.Draft!.Title = "Rewritten CV";
-        page.Child!.ExistingResumes = [page.Child.ExistingResumes[0] with { FileUrl = "/uploads/cv/1/old.pdf" }];
+        var target = await page.Fixture.Db.Resumes.FindAsync(targetId);
+        target!.FileUrl = "/uploads/cv/1/old.pdf";
+        await page.Fixture.Db.SaveChangesAsync();
         page.SetField("attachOriginal", false);
         page.SetField("updateResumeId", targetId);
         await page.EventAsync("SaveAsync");
@@ -79,5 +81,41 @@ public sealed class CandidateCvReviewUpdateExistingTests
         var stored = await page.StoredAsync(targetId);
         Assert.Equal("Rewritten CV", stored!.Title);
         Assert.Contains("previously attached file was kept", Assert.Single(page.SavedMessages));
+        Assert.Equal("/uploads/cv/1/old.pdf", stored.FileUrl);
+    }
+
+    [Fact]
+    public async Task Save_UpdateTargetDeletedConcurrently_ClearsSelectionAndNotifiesParent()
+    {
+        await using var page = await ReviewPage.CreateAsync(new ReviewOptions { ExistingResumeCount = 1 });
+        var targetId = await page.Fixture.Db.Resumes.AsNoTracking().Select(row => row.Id).FirstAsync();
+
+        var resume = await page.Fixture.Db.Resumes.FindAsync(targetId);
+        page.Fixture.Db.Resumes.Remove(resume!);
+        await page.Fixture.Db.SaveChangesAsync();
+        page.Fixture.Db.ChangeTracker.Clear();
+
+        await page.SelectFileAsync("cv.pdf", PdfBytes);
+        await page.EventAsync("ParseAsync", ResumeParseMode.Rules);
+        page.Draft!.Title = "Orphaned CV";
+        page.SetField("updateResumeId", targetId);
+        await page.EventAsync("SaveAsync");
+
+        Assert.Equal(0, page.GetField<int>("updateResumeId"));
+        Assert.Equal(1, page.ExistingChangedCount);
+        Assert.Contains("no longer exists", await page.HtmlAsync());
+        Assert.Empty(page.SavedMessages);
+        Assert.Equal(0, page.ResumeCount);
+    }
+
+    [Fact]
+    public async Task ParametersSet_ClearsSelectionAbsentFromExistingResumes()
+    {
+        await using var page = await ReviewPage.CreateAsync(new ReviewOptions { ExistingResumeCount = 1 });
+        page.SetField("updateResumeId", 999999);
+
+        await page.EventAsync("OnParametersSet");
+
+        Assert.Equal(0, page.GetField<int>("updateResumeId"));
     }
 }

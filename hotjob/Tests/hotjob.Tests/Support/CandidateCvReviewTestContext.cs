@@ -42,6 +42,13 @@ public sealed record ParsedCall(string? UserId, string FileName, ResumeParseMode
 internal sealed class CallbackSink(bool throwOnSaved)
 {
     public List<CvReviewSaveResult> SavedResults { get; } = [];
+    public int ExistingChangedCount { get; private set; }
+
+    public Task ExistingResumesChanged()
+    {
+        ExistingChangedCount++;
+        return Task.CompletedTask;
+    }
     public List<bool> BusyStates { get; } = [];
     public int CancelCount { get; private set; }
 
@@ -106,6 +113,7 @@ internal sealed class ReviewPage : IAsyncDisposable
     public List<CvReviewSaveResult> SavedResults => Sink.SavedResults;
     public List<bool> BusyStates => Sink.BusyStates;
     public int CancelCount => Sink.CancelCount;
+    public int ExistingChangedCount => Sink.ExistingChangedCount;
 
     public ResumeReviewDraft? Draft => GetField<ResumeReviewDraft?>("draft");
     public EditContext? ReviewEditContext => GetField<EditContext?>("editContext");
@@ -286,6 +294,7 @@ internal sealed class ReviewPage : IAsyncDisposable
                 ["SkillOptions"] = catalog,
                 ["ExistingResumes"] = (IReadOnlyList<ResumeListItemDto>)existingResumes,
                 ["OnSaved"] = EventCallback.Factory.Create<CvReviewSaveResult>(sink, sink.Saved),
+                ["OnExistingResumesChanged"] = EventCallback.Factory.Create(sink, sink.ExistingResumesChanged),
                 ["OnBusyChanged"] = EventCallback.Factory.Create<bool>(sink, sink.BusyChanged),
                 ["OnCancel"] = EventCallback.Factory.Create(sink, sink.Cancelled)
             });

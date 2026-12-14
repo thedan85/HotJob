@@ -27,6 +27,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
     [Parameter] public IReadOnlyList<SkillOptionDto> SkillOptions { get; set; } = [];
     [Parameter] public IReadOnlyList<ResumeListItemDto> ExistingResumes { get; set; } = [];
     [Parameter] public EventCallback<CvReviewSaveResult> OnSaved { get; set; }
+    [Parameter] public EventCallback OnExistingResumesChanged { get; set; }
     [Parameter] public EventCallback<bool> OnBusyChanged { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
 
@@ -57,6 +58,22 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
 
     private bool AtResumeCap =>
         ExistingResumes.Count >= global::hotjob.Services.Candidate.ResumeService.MaxResumes;
+
+    protected override void OnParametersSet()
+    {
+        // The parent may have refreshed its list (e.g. the chosen target
+        // was deleted elsewhere): never keep updating a resume that is
+        // no longer offered.
+        if (updateResumeId != 0 && ExistingResumes.All(resume => resume.Id != updateResumeId))
+            updateResumeId = 0;
+    }
+
+    private async Task NotifyExistingResumesChangedAsync()
+    {
+        if (disposed) return;
+        try { await OnExistingResumesChanged.InvokeAsync(); }
+        catch (Exception) { /* parent coordination must not break the child flow */ }
+    }
 
     private async Task NotifyBusyAsync()
     {
@@ -275,22 +292,6 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
             // Default is create; choosing an existing resume updates it in
             // place, so the resume cap is never a dead end for a fresh CV.
             var updating = updateId > 0;
-            if (updating)
-            {
-                // Parsers emit 0 years; keep the target resume's saved years
-                // for skills the reviewed draft still lists with no years.
-                var existing = await Gate.RunAsync(() => ResumeService.GetAsync(userId, updateId, CancellationToken.None));
-                if (existing.Success && existing.Data is not null)
-                {
-                    var savedYears = existing.Data.Skills.ToDictionary(
-                        skill => skill.SkillId, skill => skill.YearsOfExperience);
-                    foreach (var skill in snapshot.Skills.Where(skill => skill.YearsOfExperience == 0))
-                    {
-                        if (savedYears.TryGetValue(skill.SkillId, out var years))
-                            skill.YearsOfExperience = years;
-                    }
-                }
-            }
             var saved = updating
                 ? await Gate.RunAsync(() => ResumeService.UpdateAsync(userId, updateId, snapshot, CancellationToken.None))
                 : await Gate.RunAsync(() => ResumeService.CreateAsync(userId, snapshot, CancellationToken.None));
@@ -302,6 +303,14 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
                     : saved.Errors.Where(error => !string.IsNullOrWhiteSpace(error)));
                 if (!updating && ExistingResumes.Count > 0)
                     clientErrors.Add("Tip: choose \u201cUpdate existing resume\u201d below to save this CV into an existing resume instead of adding a new one.");
+                if (updating && saved.ErrorType == ServiceErrorType.NotFound)
+                {
+                    // Target was deleted elsewhere: clear the stale choice
+                    // and let the parent refresh its resume list/cap.
+                    updateResumeId = 0;
+                    clientErrors.Add("That resume no longer exists. Choose another resume to update, or create a new one.");
+                    await NotifyExistingResumesChangedAsync();
+                }
                 return;
             }
 
@@ -309,9 +318,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
             createdResumeId = saved.Data.Id;
             if (!attach)
             {
-                var targetFileUrl = updating
-                    ? ExistingResumes.FirstOrDefault(resume => resume.Id == updateId)?.FileUrl
-                    : null;
+                var targetFileUrl = updating ? saved.Data!.FileUrl : null;
                 statusMessage = !string.IsNullOrWhiteSpace(targetFileUrl)
                     ? "Resume updated. The previously attached file was kept — replace or remove it from the resume card if it no longer matches."
                     : updating ? "Resume updated." : "Resume saved.";

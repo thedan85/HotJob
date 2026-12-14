@@ -1,3 +1,5 @@
+using System.Data.Common;
+using hotjob.Data;
 using hotjob.DTOs.Candidate;
 using hotjob.Models.Application;
 using hotjob.Models.ML;
@@ -6,6 +8,8 @@ using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using hotjob.Tests.Support.ResumeParsing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
@@ -131,6 +135,7 @@ public sealed partial class ResumeServiceTests
         Assert.False(result.Success);
         Assert.Contains("not changed", result.Errors[0]);
         Assert.Contains("Unreadable CV.", result.Errors);
+        Assert.Equal(1, StoredFileCount(files));
         var detail = await attachOnly.GetAsync(userId, created.Data.Id);
         Assert.Equal(oldUrl, detail.Data!.FileUrl);
         Assert.Equal("Five years building APIs.", detail.Data.Summary);
@@ -141,7 +146,7 @@ public sealed partial class ResumeServiceTests
     }
 
     [Fact]
-    public async Task ReplaceFileAsync_ParsedWithoutSkillsPreservesExistingData()
+    public async Task ReplaceFileAsync_ParsedWithoutSkillsFallsBackToExistingSkills()
     {
         await using var fx = await TestFixture.CreateAsync();
         using var files = new TestCvDirectory();
@@ -150,6 +155,7 @@ public sealed partial class ResumeServiceTests
         var attachOnly = NewService(fx, files.Root);
         var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
         var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+        Assert.Equal(1, StoredFileCount(files));
 
         var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
         {
@@ -160,13 +166,42 @@ public sealed partial class ResumeServiceTests
 
         var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
 
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal("Summary without skills", result.Data!.Summary);
+        Assert.Equal(3, Assert.Single(result.Data.Skills).YearsOfExperience);
+        Assert.NotEqual(oldUrl, result.Data.FileUrl);
+        Assert.Equal(1, StoredFileCount(files));
+        Assert.True(File.Exists(files.PathFor(result.Data.FileUrl!)));
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_ValidationFailureDeletesStoredNewFile()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-invalid-skill@example.test");
+        var skill = await SeedSkillAsync(fx, "KeptSkill4");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+        Assert.Equal(1, StoredFileCount(files));
+
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = 999999, YearsOfExperience = 1 }, "Nope", ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
+
         Assert.False(result.Success);
         Assert.Contains("not changed", result.Errors[0]);
-        Assert.Contains("At least one skill is required.", result.Errors);
+        Assert.Contains("no longer exist", string.Join(" ", result.Errors));
+        Assert.Equal(1, StoredFileCount(files));
         var detail = await attachOnly.GetAsync(userId, created.Data.Id);
         Assert.Equal(oldUrl, detail.Data!.FileUrl);
-        Assert.Equal("Five years building APIs.", detail.Data.Summary);
-        Assert.Equal(skill.Id, Assert.Single(detail.Data.Skills).SkillId);
+        Assert.Equal(3, Assert.Single(detail.Data.Skills).YearsOfExperience);
         Assert.True(File.Exists(files.PathFor(oldUrl)));
     }
 
@@ -286,11 +321,17 @@ public sealed partial class ResumeServiceTests
         Assert.Contains("not changed", result.Errors[0]);
         Assert.Contains("5 MB", string.Join(" ", result.Errors));
         Assert.Equal(0, parser.Calls);
+        Assert.Equal(1, StoredFileCount(files));
         var detail = await attachOnly.GetAsync(userId, created.Data.Id);
         Assert.Equal(oldUrl, detail.Data!.FileUrl);
         Assert.Equal(3, Assert.Single(detail.Data.Skills).YearsOfExperience);
         Assert.True(File.Exists(files.PathFor(oldUrl)));
     }
+
+    private static int StoredFileCount(TestCvDirectory files) =>
+        Directory.Exists(files.Root)
+            ? Directory.GetFiles(files.Root, "*", SearchOption.AllDirectories).Length
+            : 0;
 
     private async Task SeedMatchScoreAsync(TestFixture fx, int resumeId)
     {
@@ -396,5 +437,101 @@ public sealed partial class ResumeServiceTests
         Assert.Single(detail.Data.Educations);
         Assert.Single(detail.Data.WorkExperiences);
         Assert.True(File.Exists(files.PathFor(oldUrl)));
+        Assert.Equal(1, StoredFileCount(files));
+    }
+
+    private sealed class ThrowOnceOnTransactionStartInterceptor : DbTransactionInterceptor
+    {
+        private int armed;
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+        public override ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection, TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+                throw new IOException("begin failed");
+            return new ValueTask<InterceptionResult<DbTransaction>>(result);
+        }
+    }
+
+    private sealed class ThrowOnceOnCommitInterceptor : DbTransactionInterceptor
+    {
+        private int armed;
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction, TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+                throw new IOException("commit ambiguous");
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_BeginTransactionFailureDeletesStoredFile()
+    {
+        var connectionString = $"Data Source=replace-begin-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var interceptor = new ThrowOnceOnTransactionStartInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(interceptor)),
+            connectionString);
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-begin@example.test");
+        var skill = await SeedSkillAsync(fx, "BeginSkill");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+        Assert.Equal(1, StoredFileCount(files));
+
+        interceptor.Arm();
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 8 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
+            service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content));
+
+        Assert.Contains("begin failed", error.Message);
+        Assert.Equal(1, StoredFileCount(files));
+        var detail = await attachOnly.GetAsync(userId, created.Data.Id);
+        Assert.Equal(oldUrl, detail.Data!.FileUrl);
+        Assert.Equal(3, Assert.Single(detail.Data.Skills).YearsOfExperience);
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_CommitThrowsAfterCommitKeepsReferencedFile()
+    {
+        var connectionString = $"Data Source=replace-commit-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        var interceptor = new ThrowOnceOnCommitInterceptor();
+        await using var fx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(interceptor)),
+            connectionString);
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-commit@example.test");
+        var skill = await SeedSkillAsync(fx, "CommitSkill");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+
+        interceptor.Arm();
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 8 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
+            service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content));
+
+        Assert.Contains("commit ambiguous", error.Message);
+        var detail = await attachOnly.GetAsync(userId, created.Data.Id);
+        Assert.NotEqual(oldUrl, detail.Data!.FileUrl);
+        Assert.True(File.Exists(files.PathFor(detail.Data!.FileUrl!)));
     }
 }
