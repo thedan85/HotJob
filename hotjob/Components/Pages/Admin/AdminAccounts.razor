@@ -94,7 +94,7 @@
                                             <td><a href="/admin/accounts/@Uri.EscapeDataString(user.UserId)">@user.Email</a></td>
                                             <td>@(string.IsNullOrWhiteSpace(user.FullName) ? "-" : user.FullName)</td>
                                             <td>@user.AccountType</td>
-                                            <td>@string.Join(", ", user.Roles)</td>
+                                            <td>@string.Join(", ", DisplayRoles(user.Roles))</td>
                                             <td>@user.CreatedAt.ToString("dd MMM yyyy")</td>
                                             <td>
                                                 <span class="workspace-badge @(user.IsActive ? "is-success" : "is-danger")">
@@ -158,6 +158,13 @@
 
 @code {
     private const int PageSize = 20;
+
+    // Dual-role accounts (Candidate + Employer) read as "Employer" in this
+    // list; Candidate is dropped whenever Employer is present.
+    private static IEnumerable<string> DisplayRoles(IReadOnlyList<string> roles) =>
+        roles.Contains(AppRoles.Employer)
+            ? roles.Where(role => role != AppRoles.Candidate)
+            : roles;
 
     private static readonly (string? Value, string Label)[] RoleTabs =
     [
