@@ -118,6 +118,8 @@
                         <div class="form-message @(isSuccess ? "success" : "error")" role="alert">@message</div>
                     }
 
+                    <p class="be-hint">Your open job applications will be withdrawn and scheduled interviews cancelled.</p>
+
                     <button class="submit-button" type="submit" disabled="@(isSubmitting || isLoading || !hasLoaded)">
                         @(isSubmitting ? "Upgrading…" : "Become an employer")
                         <span aria-hidden="true">→</span>

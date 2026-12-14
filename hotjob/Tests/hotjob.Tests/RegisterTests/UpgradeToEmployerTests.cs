@@ -1,5 +1,9 @@
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
+using hotjob.Models;
+using hotjob.Models.Application;
+using hotjob.Models.Job;
+using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
@@ -50,6 +54,78 @@ public sealed class UpgradeToEmployerTests
         Assert.Equal("CTO", employer.Position);
         Assert.Equal("New Startup", employer.Company.CompanyName);
         Assert.Equal(CompanyStatus.Pending, employer.Company.Status);
+    }
+
+    [Fact]
+    public async Task Upgrade_WithdrawsOpenApplications_CancelsInterviews_KeepsOffered()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await SeedCandidateAsync(fx);
+        var candidate = await fx.Db.Candidates.SingleAsync(c => c.UserId == user.Id);
+
+        var company = new CompanyProfile { CompanyName = "Target Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        var owner = new ApplicationUser { UserName = "owner@example.com", Email = "owner@example.com", EmailConfirmed = true };
+        Assert.True((await fx.UserManager.CreateAsync(owner, "Str0ng!Pass1")).Succeeded);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = owner.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Owner",
+            IsOwner = true,
+            MembershipStatus = MembershipStatus.Active,
+            IsActive = true
+        });
+        var job = new JobPosting { CompanyProfileId = company.Id, Title = "Dev", Description = "Build", Status = JobStatus.Published };
+        var job2 = new JobPosting { CompanyProfileId = company.Id, Title = "Ops", Description = "Run", Status = JobStatus.Published };
+        var job3 = new JobPosting { CompanyProfileId = company.Id, Title = "QA", Description = "Verify", Status = JobStatus.Published };
+        fx.Db.JobPostings.AddRange(job, job2, job3);
+        var resume = new Resume { CandidateId = candidate.Id, Title = "CV", FileUrl = "/uploads/cv/1/cv.pdf" };
+        fx.Db.Resumes.Add(resume);
+        await fx.Db.SaveChangesAsync();
+
+        var pending = new Application { JobPostingId = job.Id, ResumeId = resume.Id, CandidateId = candidate.Id, CurrentStatus = ApplicationStatus.Pending };
+        var interviewing = new Application { JobPostingId = job2.Id, ResumeId = resume.Id, CandidateId = candidate.Id, CurrentStatus = ApplicationStatus.Interviewing };
+        var offered = new Application { JobPostingId = job3.Id, ResumeId = resume.Id, CandidateId = candidate.Id, CurrentStatus = ApplicationStatus.Offered };
+        fx.Db.Applications.AddRange(pending, interviewing, offered);
+        await fx.Db.SaveChangesAsync();
+        var interview = new Interview { ApplicationId = interviewing.Id, InterviewDate = DateTime.UtcNow.AddDays(1) };
+        fx.Db.Interviews.Add(interview);
+        await fx.Db.SaveChangesAsync();
+        var pendingId = pending.Id;
+        var interviewingId = interviewing.Id;
+        var offeredId = offered.Id;
+        var interviewId = interview.Id;
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await fx.Service.UpgradeToEmployerAsync(user.Id, new UpgradeToEmployerRequest
+        {
+            FullName = "Candidate Person",
+            CompanyProfileId = company.Id
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Withdrawn, (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == pendingId)).CurrentStatus);
+        Assert.Equal(ApplicationStatus.Withdrawn, (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == interviewingId)).CurrentStatus);
+        Assert.Equal(ApplicationStatus.Offered, (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == offeredId)).CurrentStatus);
+
+        var histories = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .Where(h => h.ApplicationId == pendingId || h.ApplicationId == interviewingId)
+            .ToListAsync();
+        Assert.Equal(2, histories.Count);
+        Assert.All(histories, h =>
+        {
+            Assert.Equal(ApplicationStatus.Withdrawn, h.Status);
+            Assert.Equal(ApplicationHistoryNotes.CandidateBecameEmployer, h.Notes);
+            Assert.Equal(user.Id, h.ChangedByUserId);
+        });
+
+        var reloadedInterview = await fx.Db.Interviews.AsNoTracking().SingleAsync(i => i.Id == interviewId);
+        Assert.Equal(InterviewStatus.Cancelled, reloadedInterview.Status);
+        Assert.Equal(1, reloadedInterview.Revision);
+
+        Assert.Contains(await fx.Db.Notifications.AsNoTracking().ToListAsync(),
+            n => n.UserId == owner.Id && n.Kind == NotificationKinds.ApplicationWithdrawn);
     }
 
     [Fact]
