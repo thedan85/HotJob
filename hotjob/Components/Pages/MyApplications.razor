@@ -356,12 +356,14 @@
 </AuthorizeView>
 
 @code {
+    // Offered stays withdrawable: withdrawing it declines the offer.
     private static readonly HashSet<ApplicationStatus> InProgressStatuses =
     [
         ApplicationStatus.Pending,
         ApplicationStatus.Viewed,
         ApplicationStatus.Shortlisted,
-        ApplicationStatus.Interviewing
+        ApplicationStatus.Interviewing,
+        ApplicationStatus.Offered
     ];
 
     private bool isLoading = true;

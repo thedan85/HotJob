@@ -630,7 +630,7 @@ public sealed class EmployerAtsTests
     [InlineData(ApplicationStatus.Interviewing, ApplicationStatus.Offered, true, null)]
     [InlineData(ApplicationStatus.Viewed, ApplicationStatus.Rejected, true, null)]
     [InlineData(ApplicationStatus.Viewed, ApplicationStatus.Pending, false, ServiceErrorType.Conflict)]
-    [InlineData(ApplicationStatus.Offered, ApplicationStatus.Rejected, false, ServiceErrorType.Conflict)]
+    [InlineData(ApplicationStatus.Offered, ApplicationStatus.Rejected, true, null)]
     [InlineData(ApplicationStatus.Pending, ApplicationStatus.Withdrawn, false, ServiceErrorType.Validation)]
     public async Task UpdateStatus_EnforcesForwardOnlyTransitions(
         ApplicationStatus from, ApplicationStatus to, bool expectedSuccess, ServiceErrorType? expectedError)
@@ -647,6 +647,121 @@ public sealed class EmployerAtsTests
             Assert.Equal(to, result.Data!.CurrentStatus);
         else
             Assert.Equal(expectedError, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_RetractOffer_CancelsScheduledInterviewHistoryAndNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, candidateUserId, jobId) = await SeedApplicationAsync(fx, companyId, status: ApplicationStatus.Offered);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 4);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId, new UpdateStatusRequest
+        {
+            Status = ApplicationStatus.Rejected,
+            Notes = "offer withdrawn"
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, result.Data!.CurrentStatus);
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledId].Status);
+        Assert.Equal(1L, interviews[scheduledId].Revision);
+        Assert.Equal(InterviewStatus.Completed, interviews[completedId].Status);
+        Assert.Equal(4L, interviews[completedId].Revision);
+        var history = Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Rejected, history.Status);
+        Assert.Equal("offer withdrawn", history.Notes);
+        var notification = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, notification.UserId);
+        Assert.Equal(NotificationKinds.ApplicationStatusChanged, notification.Kind);
+        Assert.Equal(jobId, notification.RelatedJobPostingId);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_OfferWithOnlyScheduledInterview_IsConflictAndWritesNothing()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId, status: ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(ApplicationStatus.Interviewing,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == appId)).CurrentStatus);
+        var interview = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == scheduledId);
+        Assert.Equal(InterviewStatus.Scheduled, interview.Status);
+        Assert.Equal(0L, interview.Revision);
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task UpdateStatus_OfferWithCompletedInterview_CancelsRemainingScheduled()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, candidateUserId, jobId) = await SeedApplicationAsync(fx, companyId, status: ApplicationStatus.Interviewing);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 2);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled,
+            interviewDate: DateTime.UtcNow.AddDays(5));
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Offered, result.Data!.CurrentStatus);
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Completed, interviews[completedId].Status);
+        Assert.Equal(2L, interviews[completedId].Revision);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledId].Status);
+        Assert.Equal(1L, interviews[scheduledId].Revision);
+        var notification = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, notification.UserId);
+        Assert.Equal(jobId, notification.RelatedJobPostingId);
+        Assert.Contains("Offered", notification.Title);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_ForgedResubmittedNote_DoesNotResetCycle()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId, status: ApplicationStatus.Interviewing);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 2);
+        // A forged history note using the revival text must not move the
+        // cycle: the current-cycle Completed interview still counts.
+        fx.Db.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Viewed,
+            ChangedByUserId = owner,
+            Notes = "Application resubmitted",
+            ChangedAt = DateTime.UtcNow
+        });
+        await fx.Db.SaveChangesAsync();
+        Assert.Equal(1, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == appId)).Cycle);
+        Assert.Equal(1, (await fx.Db.Interviews.AsNoTracking()
+            .SingleAsync(row => row.Id == completedId)).Cycle);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Offered, result.Data!.CurrentStatus);
+        Assert.Equal(1, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == appId)).Cycle);
     }
 
     [Fact]
@@ -1074,7 +1189,7 @@ public sealed class EmployerAtsTests
     }
 
     [Theory]
-    [InlineData(ApplicationStatus.Pending, ApplicationStatus.Pending)]
+    [InlineData(ApplicationStatus.Pending, ApplicationStatus.Interviewing)]
     [InlineData(ApplicationStatus.Shortlisted, ApplicationStatus.Interviewing)]
     public async Task CreateInterview_WithPendingModifiedTrackedApplication_PreservesPendingEdit(
         ApplicationStatus seededStatus, ApplicationStatus expectedFinalStatus)

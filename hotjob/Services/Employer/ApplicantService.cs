@@ -186,7 +186,27 @@ public sealed class ApplicantService(
         if (app.CurrentStatus == target)
             return await GetDetailAsync(userId, applicationId, cancellationToken);
 
+        // Locked candidates cannot be advanced (same wording as manual
+        // messaging). Rejecting is interview-cancellation cleanup, so it
+        // stays available for a locked account.
+        if (target != ApplicationStatus.Rejected
+            && app.Candidate?.UserId is { } lockedCandidateId
+            && !await repo.IsUserActiveAsync(lockedCandidateId, cancellationToken))
+            return ServiceResult<ApplicantDetailResponse>.Fail(
+                ServiceErrorType.Conflict, "Candidate account is unavailable.");
+
+        // An offer needs a completed interview when interviews exist at all
+        // (cancelled rows and prior-cycle rows do not count); with none, the
+        // offer is allowed. Re-run under the CAS lock below as well.
+        if (target == ApplicationStatus.Offered
+            && OfferInterviewGateBlocked(
+                await repo.ListInterviewsAsync(applicationId, cancellationToken), app))
+            return ServiceResult<ApplicantDetailResponse>.Fail(
+                ServiceErrorType.Conflict,
+                "Complete at least one interview before making an offer.");
+
         var expectedStatus = app.CurrentStatus;
+        var expectedAppliedAt = app.AppliedAt;
         var candidateUserId = app.Candidate.UserId;
         var title = NotificationText.Title($"Application {target}");
         var content = NotificationText.Content(string.IsNullOrWhiteSpace(notes)
@@ -204,7 +224,8 @@ public sealed class ApplicantService(
         try
         {
             var casResult = await repo.TryUpdateApplicationStatusAsync(
-                employerResult.Data!.CompanyProfileId, applicationId, expectedStatus, target, cancellationToken);
+                employerResult.Data!.CompanyProfileId, applicationId, expectedStatus, target, cancellationToken,
+                expectedAppliedAt: expectedAppliedAt);
             if (casResult.Affected == 0)
             {
                 await tx.RollbackAsync(cancellationToken);
@@ -219,13 +240,35 @@ public sealed class ApplicantService(
             // rollback here must not undo, so it is never restored).
             statusSync = casResult.Sync;
 
+            // Recheck under the CAS lock: a deactivation landing after the
+            // pre-transaction check must still lose (Rejected cleanup exempt).
+            if (target != ApplicationStatus.Rejected
+                && !await repo.IsUserActiveLockedAsync(candidateUserId, cancellationToken))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplicantDetailResponse>.Fail(
+                    ServiceErrorType.Conflict, "Candidate account is unavailable.");
+            }
+
+            // Re-run the offer gate under the lock so an interview completed
+            // or scheduled after the pre-transaction read is the one judged.
+            if (target == ApplicationStatus.Offered
+                && OfferInterviewGateBlocked(
+                    await repo.ListInterviewsAsync(applicationId, cancellationToken), app))
+            {
+                await tx.RollbackAsync(cancellationToken);
+                return ServiceResult<ApplicantDetailResponse>.Fail(
+                    ServiceErrorType.Conflict,
+                    "Complete at least one interview before making an offer.");
+            }
+
             // Individual rejection cancels this application's Scheduled interviews
             // (Revision++ each, Completed/Cancelled untouched) in this same
             // transaction, so status, history, notification and cancellations
             // commit — or roll back — together. The revision bump makes an
             // employer edit started from the pre-rejection revision lose its
             // guarded interview update.
-            if (target == ApplicationStatus.Rejected)
+            if (target is ApplicationStatus.Rejected or ApplicationStatus.Offered)
                 interviewSyncs = await repo.CancelScheduledInterviewsAsync(applicationId, cancellationToken);
 
             addedHistory = new ApplicationStatusHistory
@@ -248,7 +291,7 @@ public sealed class ApplicantService(
                     Title = title,
                     Content = content,
                     Kind = NotificationKinds.ApplicationStatusChanged,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = app.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -295,16 +338,35 @@ public sealed class ApplicantService(
         return await GetDetailAsync(userId, applicationId, cancellationToken);
     }
 
-    /// <summary>Forward-only: Pending→Viewed→Shortlisted→Interviewing→Offered; Rejected reachable from Pending/Viewed/Shortlisted/Interviewing. Offered/Rejected/Withdrawn are terminal.</summary>
+    /// <summary>
+    /// Current-cycle scope for interviews: an interview belongs to the
+    /// application's current cycle only when its stamped Cycle matches.
+    /// Prior-cycle interviews never count, whatever their scheduled dates
+    /// or identity values (a future-dated interview completed early in a
+    /// prior cycle must not satisfy the new cycle's offer gate or block
+    /// its rounds).
+    /// </summary>
+    internal static bool IsInCurrentCycle(Application app, Interview interview) =>
+        interview.Cycle == app.Cycle;
+
+    private static bool OfferInterviewGateBlocked(IReadOnlyList<Interview> interviews, Application app)
+    {
+        var currentCycle = interviews.Where(interview => IsInCurrentCycle(app, interview)).ToList();
+        return currentCycle.Any(interview => interview.Status != InterviewStatus.Cancelled)
+            && !currentCycle.Any(interview => interview.Status == InterviewStatus.Completed);
+    }
+
+    /// <summary>Forward-only: Pending→Viewed→Shortlisted→Interviewing→Offered; Rejected reachable from any open state and retracts an Offered offer. Rejected/Withdrawn are terminal.</summary>
     internal static bool IsTransitionAllowed(ApplicationStatus current, ApplicationStatus target)
     {
         if (current == target)
             return true;
-        if (current is ApplicationStatus.Offered or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
+        if (current is ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
             return false;
         if (target == ApplicationStatus.Rejected)
             return current is ApplicationStatus.Pending or ApplicationStatus.Viewed
-                or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing;
+                or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing
+                or ApplicationStatus.Offered;
         return (current, target) switch
         {
             (ApplicationStatus.Pending, ApplicationStatus.Viewed) => true,

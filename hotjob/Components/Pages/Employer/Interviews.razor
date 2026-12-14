@@ -125,8 +125,8 @@
                 <details class="workspace-details ei-rules">
                     <summary>How candidate status changes work</summary>
                     <div class="workspace-details-body">
-                        <p>Statuses move forward one step at a time: Pending → Viewed → Shortlisted → Interviewing → Offered. You can reject from any open state.</p>
-                        <p>Scheduling an interview for a <strong>Shortlisted</strong> candidate automatically advances them to <strong>Interviewing</strong>. Offered, Rejected, and Withdrawn applications are terminal.</p>
+                        <p>Statuses move forward one step at a time: Pending → Viewed → Shortlisted → Interviewing → Offered. You can reject from any open state, and rejecting an <strong>Offered</strong> application retracts the offer.</p>
+                        <p>Scheduling an interview for a <strong>Pending</strong>, <strong>Viewed</strong> or <strong>Shortlisted</strong> candidate automatically advances them to <strong>Interviewing</strong>. Rejected and Withdrawn applications are terminal.</p>
                     </div>
                 </details>
 
@@ -345,7 +345,7 @@
                                 <aside class="ei-detail-side">
                                     <section class="workspace-card" id="advance-status">
                                         <h2>Move candidate</h2>
-                                        <p class="workspace-sub">Forward-only. Reject from any open state.</p>
+                                        <p class="workspace-sub">Forward-only. Reject from any open state; rejecting an offer retracts it.</p>
                                         @if (AllowedStatuses(selected.CurrentStatus).Length == 0)
                                         {
                                             <p class="workspace-hint">This application is terminal. No further status changes are possible.</p>
@@ -466,7 +466,7 @@
                                             <p class="workspace-sub">No interviews scheduled yet.</p>
                                         }
 
-                                        @if (selected is not null && AllowedStatuses(selected.CurrentStatus).Length > 0)
+                                        @if (selected is not null && selected.CurrentStatus is ApplicationStatus.Pending or ApplicationStatus.Viewed or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing)
                                         {
                                             <details class="workspace-details ei-schedule">
                                                 <summary>Schedule an interview</summary>
@@ -763,7 +763,7 @@
             if (result.Success && result.Data is not null)
             {
                 interviews.Add(result.Data);
-                actionMessage = "Interview scheduled and candidate notified. Shortlisted applications auto-advance to Interviewing — reloading detail.";
+                actionMessage = "Interview scheduled and candidate notified. Pending, Viewed and Shortlisted applications auto-advance to Interviewing — reloading detail.";
                 await SelectAsync(selected.ApplicationId);
             }
             else
@@ -948,6 +948,7 @@
         ApplicationStatus.Viewed => new[] { ApplicationStatus.Shortlisted, ApplicationStatus.Rejected },
         ApplicationStatus.Shortlisted => new[] { ApplicationStatus.Interviewing, ApplicationStatus.Rejected },
         ApplicationStatus.Interviewing => new[] { ApplicationStatus.Offered, ApplicationStatus.Rejected },
+        ApplicationStatus.Offered => new[] { ApplicationStatus.Rejected },
         _ => Array.Empty<ApplicationStatus>()
     };
 

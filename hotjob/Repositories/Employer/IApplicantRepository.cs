@@ -96,7 +96,8 @@ public interface IApplicantRepository
         int companyProfileId,
         int applicationId,
         ApplicationStatus expectedStatus,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null);
 
     Task<bool> IsApplicationOwnedAsync(
         int companyProfileId,
@@ -105,6 +106,16 @@ public interface IApplicantRepository
 
     /// <summary>Checks an application user's active flag without loading private profile data.</summary>
     Task<bool> IsUserActiveAsync(string userId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Locked recheck for use inside the caller's transaction: takes the user
+    /// row lock (SELECT … FOR UPDATE on MySQL; same-value conditional write
+    /// elsewhere, held to transaction end) and returns the current active
+    /// flag as a current read, so a deactivation cannot commit between this
+    /// check and the caller's commit. Must be called inside a transaction.
+    /// </summary>
+    Task<bool> IsUserActiveLockedAsync(string userId, CancellationToken cancellationToken = default);
+
 
     /// <summary>
     /// Conditional status update scoped to the employer's application and its
@@ -120,7 +131,8 @@ public interface IApplicantRepository
         int applicationId,
         ApplicationStatus expectedStatus,
         ApplicationStatus targetStatus,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null);
 
     /// <summary>
     /// Restores a Modified tracked application's status property (current +

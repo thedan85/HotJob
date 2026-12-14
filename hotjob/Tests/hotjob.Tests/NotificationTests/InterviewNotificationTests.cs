@@ -206,7 +206,10 @@ public sealed class InterviewNotificationTests
             note => note.Kind == NotificationKinds.InterviewScheduled);
         Assert.Equal(candidateUserId, scheduled.UserId);
         Assert.Equal("Interview scheduled", scheduled.Title);
-        Assert.Null(scheduled.RelatedJobPostingId);
+        Assert.Equal(
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.JobPostingId).SingleAsync(),
+            scheduled.RelatedJobPostingId);
         Assert.Equal(Clock.UtcDateTime, scheduled.CreatedAt);
         Assert.False(scheduled.IsRead);
         Assert.Contains("Round 4", scheduled.Content!);
@@ -340,19 +343,25 @@ public sealed class InterviewNotificationTests
     [Theory]
     [InlineData(ApplicationStatus.Pending)]
     [InlineData(ApplicationStatus.Viewed)]
-    public async Task Schedule_PendingAndViewedRetainStatus(ApplicationStatus status)
+    public async Task Schedule_PendingAndViewedAdvanceToInterviewing(ApplicationStatus status)
     {
-        var (fx, owner, _, applicationId) = await SeedAsync(status: status);
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(status: status);
         var clock = new FakeTimeProvider(Clock);
         var push = new RecordingBroadcaster();
 
         var created = await Interviews(fx, clock, push).CreateAsync(owner, applicationId, ScheduleRequest());
 
         Assert.True(created.Success, string.Join("; ", created.Errors));
-        Assert.Equal(status, await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+        Assert.Equal(ApplicationStatus.Interviewing, await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
             .Select(a => a.CurrentStatus).SingleAsync());
-        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
-        Assert.Single(fx.Db.Notifications.AsNoTracking());
+        var history = Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Interviewing, history.Status);
+        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
+        Assert.Equal(candidateUserId, note.UserId);
+        Assert.Equal(
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.JobPostingId).SingleAsync(),
+            note.RelatedJobPostingId);
         Assert.Single(push.UserIds);
         await fx.DisposeAsync();
     }
@@ -440,6 +449,10 @@ public sealed class InterviewNotificationTests
         Assert.Equal(NotificationKinds.InterviewUpdated, note.Kind);
         Assert.Equal(candidateUserId, note.UserId);
         Assert.Equal("Interview updated", note.Title);
+        Assert.Equal(
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.JobPostingId).SingleAsync(),
+            note.RelatedJobPostingId);
         Assert.Contains("Round 7", note.Content!);
         Assert.Contains("Phone", note.Content!);
         Assert.Contains("Room 9", note.Content!);
@@ -505,9 +518,9 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
-    public async Task EditAfterCancellation_UsesUpdatedKindOnce()
+    public async Task EditAfterCancellation_IsValidationErrorAndWritesNothing()
     {
-        var (fx, owner, candidateUserId, applicationId) = await SeedAsync();
+        var (fx, owner, _, applicationId) = await SeedAsync();
         var clock = new FakeTimeProvider(Clock);
         var push = new RecordingBroadcaster();
         var service = Interviews(fx, clock, push);
@@ -524,27 +537,14 @@ public sealed class InterviewNotificationTests
         var edited = await service.UpdateAsync(owner, interviewId,
             new UpdateInterviewRequest { Notes = "  rescheduled notes  " });
 
-        Assert.True(edited.Success, string.Join("; ", edited.Errors));
-        Assert.Equal("rescheduled notes", edited.Data!.Notes);
-        Assert.Equal(InterviewStatus.Cancelled, edited.Data!.Status);
-        Assert.Equal(2L, await RevisionOf(fx, interviewId));
+        Assert.False(edited.Success);
+        Assert.Equal(ServiceErrorType.Validation, edited.ErrorType);
+        Assert.Equal(1L, await RevisionOf(fx, interviewId));
         var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync();
-        Assert.Equal("rescheduled notes", stored.Notes);
+        Assert.Equal("bring portfolio", stored.Notes);
         Assert.Equal(InterviewStatus.Cancelled, stored.Status);
-        var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
-        Assert.Equal(NotificationKinds.InterviewUpdated, note.Kind);
-        Assert.Equal("Interview updated", note.Title);
-        Assert.Equal(candidateUserId, note.UserId);
-        Assert.Contains("rescheduled notes", note.Content!);
-        Assert.Equal(new[] { candidateUserId }, push.UserIds);
-
-        // A canonical repeat of the edit remains silent.
-        var repeat = await service.UpdateAsync(owner, interviewId,
-            new UpdateInterviewRequest { Notes = "rescheduled notes" });
-        Assert.True(repeat.Success, string.Join("; ", repeat.Errors));
-        Assert.Equal(2L, await RevisionOf(fx, interviewId));
-        Assert.Single(fx.Db.Notifications.AsNoTracking());
-        Assert.Single(push.UserIds);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
         await fx.DisposeAsync();
     }
 
@@ -880,24 +880,252 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
-    public async Task InactiveCandidate_StillUpdatesButDoesNotNotifyOrPush()
+    public async Task InactiveCandidate_CreateAndUpdateBlockedButCancelStillWorks()
     {
         var (fx, owner, _, applicationId) = await SeedAsync(active: false);
         var clock = new FakeTimeProvider(Clock);
         var push = new RecordingBroadcaster();
         var service = Interviews(fx, clock, push);
+        var seeded = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 1,
+            InterviewDate = InterviewDate,
+            InterviewType = InterviewType.Online,
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        fx.Db.Interviews.Add(seeded);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
 
         var created = await service.CreateAsync(owner, applicationId, ScheduleRequest());
-        Assert.True(created.Success, string.Join("; ", created.Errors));
-        var updated = await service.UpdateAsync(owner, created.Data!.Id,
-            new UpdateInterviewRequest { Round = 5 });
-        Assert.True(updated.Success, string.Join("; ", updated.Errors));
-        var cancelled = await service.CancelAsync(owner, created.Data!.Id);
-        Assert.True(cancelled.Success, string.Join("; ", cancelled.Errors));
+        Assert.False(created.Success);
+        Assert.Equal(ServiceErrorType.Conflict, created.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(created.Errors));
 
-        Assert.Equal(2L, await RevisionOf(fx, created.Data!.Id));
+        var updated = await service.UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Round = 5 });
+        Assert.False(updated.Success);
+        Assert.Equal(ServiceErrorType.Conflict, updated.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(updated.Errors));
+
+        // Cancellation is cleanup and stays available for a locked candidate.
+        var cancelled = await service.CancelAsync(owner, seeded.Id);
+        Assert.True(cancelled.Success, string.Join("; ", cancelled.Errors));
+        Assert.Equal(1L, await RevisionOf(fx, seeded.Id));
         Assert.Empty(fx.Db.Notifications.AsNoTracking());
         Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LockedCandidate_BundledCancelEditsBlockedButPureCancelAllowed()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(active: false);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+        var seeded = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 1,
+            InterviewDate = InterviewDate,
+            InterviewType = InterviewType.Online,
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        fx.Db.Interviews.Add(seeded);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        // A cancel bundled with field edits is not cleanup-only: it loses.
+        var bundled = await service.UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Status = InterviewStatus.Cancelled, Round = 9 });
+        Assert.False(bundled.Success);
+        Assert.Equal(ServiceErrorType.Conflict, bundled.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(bundled.Errors));
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == seeded.Id);
+        Assert.Equal(InterviewStatus.Scheduled, stored.Status);
+        Assert.Equal(1, stored.Round);
+        Assert.Equal(0L, stored.Revision);
+        Detach(fx);
+
+        // A status-only cancel remains available and writes no notification.
+        var pure = await service.UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Status = InterviewStatus.Cancelled });
+        Assert.True(pure.Success, string.Join("; ", pure.Errors));
+        Assert.Equal(InterviewStatus.Cancelled, pure.Data!.Status);
+        Assert.Equal(1L, await RevisionOf(fx, seeded.Id));
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task LockedCandidate_IdenticalRepeatUpdateIsSilentNoOp()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(active: false);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+        var seeded = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 3,
+            InterviewDate = InterviewDate,
+            InterviewType = InterviewType.Online,
+            Notes = "keep",
+            Status = InterviewStatus.Scheduled,
+            Revision = 2
+        };
+        fx.Db.Interviews.Add(seeded);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var repeat = await service.UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Round = 3, Notes = "keep" });
+
+        Assert.True(repeat.Success, string.Join("; ", repeat.Errors));
+        Assert.Equal(3, repeat.Data!.Round);
+        Assert.Equal(2L, await RevisionOf(fx, seeded.Id));
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task Create_DeactivationAfterCheck_LosesUnderLock()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        fx.Db.ChangeTracker.Clear();
+
+        var race = new DeactivateCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            UserId = candidateUserId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        race.Arm();
+
+        var created = await Interviews(racingFx, clock, push).CreateAsync(owner, applicationId, ScheduleRequest());
+
+        Assert.False(created.Success);
+        Assert.Equal(ServiceErrorType.Conflict, created.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(created.Errors));
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Empty(racingFx.Db.Interviews.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Pending,
+            await racingFx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId)
+                .Select(a => a.CurrentStatus).SingleAsync());
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task UpdateComplete_DeactivationAfterCheck_LosesUnderLock()
+    {
+        var connectionString = NamedConnection();
+        var (fx, owner, candidateUserId, applicationId) = await SeedAsync(connectionString);
+        var clock = new FakeTimeProvider(Clock);
+        var mainPush = new RecordingBroadcaster();
+        var interviewId = await ScheduleAsync(fx, owner, applicationId, clock, mainPush);
+        Detach(fx);
+
+        var race = new DeactivateCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            UserId = candidateUserId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        race.Arm();
+
+        var completed = await Interviews(racingFx, clock, push).UpdateAsync(owner, interviewId,
+            new UpdateInterviewRequest { Status = InterviewStatus.Completed });
+
+        Assert.False(completed.Success);
+        Assert.Equal(ServiceErrorType.Conflict, completed.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(completed.Errors));
+        Assert.Equal(1, race.ExternalWrites);
+        var stored = await racingFx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId);
+        Assert.Equal(InterviewStatus.Scheduled, stored.Status);
+        Assert.Equal(0L, stored.Revision);
+        Assert.Single(racingFx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(InterviewStatus.Completed)]
+    [InlineData(InterviewStatus.Cancelled)]
+    public async Task Update_TerminalInterview_FieldEditsAreValidationErrors(InterviewStatus terminal)
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(status: ApplicationStatus.Interviewing);
+        var clock = new FakeTimeProvider(Clock);
+        var seeded = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 2,
+            InterviewDate = InterviewDate,
+            LocationOrLink = "Room A",
+            InterviewType = InterviewType.Onsite,
+            Notes = "original",
+            InternalNotes = "internal original",
+            Status = terminal,
+            Revision = 7
+        };
+        fx.Db.Interviews.Add(seeded);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var editedLocation = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { LocationOrLink = "Room B" });
+        Assert.False(editedLocation.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedLocation.ErrorType);
+
+        var editedRound = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Round = 9 });
+        Assert.False(editedRound.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedRound.ErrorType);
+
+        var editedNotes = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Notes = "changed" });
+        Assert.False(editedNotes.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedNotes.ErrorType);
+
+        var editedDate = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { InterviewDate = InterviewDate.AddDays(3) });
+        Assert.False(editedDate.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedDate.ErrorType);
+
+        var editedType = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { InterviewType = InterviewType.Phone });
+        Assert.False(editedType.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedType.ErrorType);
+
+        var editedInternalNotes = await Interviews(fx, clock).UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { InternalNotes = "changed internal" });
+        Assert.False(editedInternalNotes.Success);
+        Assert.Equal(ServiceErrorType.Validation, editedInternalNotes.ErrorType);
+
+        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == seeded.Id);
+        Assert.Equal(2, stored.Round);
+        Assert.Equal("Room A", stored.LocationOrLink);
+        Assert.Equal(InterviewType.Onsite, stored.InterviewType);
+        Assert.Equal("original", stored.Notes);
+        Assert.Equal("internal original", stored.InternalNotes);
+        Assert.Equal(InterviewDate, stored.InterviewDate);
+        Assert.Equal(terminal, stored.Status);
+        Assert.Equal(7L, stored.Revision);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
         await fx.DisposeAsync();
     }
 
@@ -905,6 +1133,39 @@ public sealed class InterviewNotificationTests
     /// Fires once after selection but before the guarded write: a real second
     /// context performs the winning service call over the same named database.
     /// </summary>
+    /// <summary>Deactivates the candidate once, at transaction start (after the caller's pre-tx check).</summary>
+    private sealed class DeactivateCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public string UserId { get; init; } = string.Empty;
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
     private sealed class CompetingServiceInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;

@@ -48,6 +48,9 @@ public class Interview
     /// <summary>Internal concurrency token for interview notifications; not exposed in DTOs.</summary>
     public long Revision { get; set; }
 
+    /// <summary>Application cycle this interview belongs to (stamped from Application.Cycle at scheduling time).</summary>
+    public int Cycle { get; set; } = 1;
+
     /// <summary>Application this interview belongs to.</summary>
     public Application Application { get; set; } = default!;
 }

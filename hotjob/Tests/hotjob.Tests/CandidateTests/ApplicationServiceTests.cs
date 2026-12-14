@@ -3,12 +3,18 @@ using System.Text.Json;
 using hotjob.Data;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
+using hotjob.Models.ML;
 using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Models;
+using hotjob.DTOs.Candidate;
+using hotjob.DTOs.Employer;
+using hotjob.Repositories.Employer;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
+using hotjob.Services.Employer;
 using hotjob.Tests.Support;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -678,7 +684,6 @@ public sealed class ApplicationServiceTests
     }
 
     [Theory]
-    [InlineData(ApplicationStatus.Offered)]
     [InlineData(ApplicationStatus.Rejected)]
     [InlineData(ApplicationStatus.Withdrawn)]
     public async Task WithdrawAsync_TerminalStatus_ReturnsConflictAndWritesNothing(ApplicationStatus current)
@@ -698,6 +703,392 @@ public sealed class ApplicationServiceTests
         var stored = await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId);
         Assert.Equal(current, stored.CurrentStatus);
         Assert.Equal(0, await fx.Db.ApplicationStatusHistories.CountAsync());
+    }
+
+    [Fact]
+    public async Task WithdrawAsync_Offered_SucceedsCancelsScheduledAndNotifiesEmployersWithJobId()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Offered);
+        var scheduledId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled);
+        var completedId = await SeedInterviewAsync(
+            fx, applicationId, InterviewStatus.Completed, revision: 3, round: 2);
+
+        var result = await NewService(fx, clock).WithdrawAsync(userId, applicationId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[scheduledId].Status);
+        Assert.Equal(1L, interviews[scheduledId].Revision);
+        Assert.Equal(InterviewStatus.Completed, interviews[completedId].Status);
+        Assert.Equal(3L, interviews[completedId].Revision);
+        var history = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .SingleAsync(entry => entry.ApplicationId == applicationId && entry.Status == ApplicationStatus.Withdrawn);
+        Assert.Equal(userId, history.ChangedByUserId);
+        var notes = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notes.Count);
+        Assert.All(notes, note =>
+        {
+            Assert.Equal(NotificationKinds.ApplicationWithdrawn, note.Kind);
+            Assert.Equal(job.JobId, note.RelatedJobPostingId);
+            Assert.Contains(job.JobTitle, note.Content);
+        });
+    }
+
+    [Theory]
+    [InlineData(ApplicationStatus.Withdrawn)]
+    [InlineData(ApplicationStatus.Rejected)]
+    public async Task ApplyAsync_AfterTerminalRevivesSameRowPreservesHistoryAndClearsMatchScores(ApplicationStatus previous)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var initialClock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var oldResumeId = await SeedResumeAsync(fx, candidateId, "Old CV", "old summary", "/uploads/cv/old.pdf");
+        var newResumeId = await SeedResumeAsync(fx, candidateId, "New CV", "new summary", "/uploads/cv/new.pdf", isPrimary: false);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, oldResumeId, candidateId, previous);
+        var row = await fx.Db.Applications.SingleAsync(entry => entry.Id == applicationId);
+        row.CoverLetter = "old cover";
+        row.SnapshotSummary = "old summary";
+        row.SnapshotFileUrl = "/uploads/cv/old.pdf";
+        row.SnapshotJson = "{\"old\":true}";
+        row.JobSnapshotJson = "{\"oldJob\":true}";
+        fx.Db.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+        {
+            ApplicationId = applicationId,
+            Status = previous,
+            ChangedByUserId = userId,
+            Notes = "earlier decision",
+            ChangedAt = Start.UtcDateTime
+        });
+        fx.Db.MatchScores.AddRange(
+            new MatchScore { JobPostingId = job.JobId, ResumeId = oldResumeId, MatchPercentage = 91, AlgorithmUsed = MatchScore.CoverageAlgorithm },
+            new MatchScore { JobPostingId = job.JobId, ResumeId = newResumeId, MatchPercentage = 55, AlgorithmUsed = MatchScore.CoverageAlgorithm });
+        await fx.Db.SaveChangesAsync();
+        DetachAll(fx);
+
+        var context = await NewService(fx, initialClock).GetApplyContextAsync(userId, job.JobId);
+        Assert.True(context.Success, string.Join("; ", context.Errors));
+        Assert.False(context.Data!.AlreadyApplied);
+        Assert.Equal(previous, context.Data.CurrentStatus);
+
+        var later = Start.AddDays(7);
+        var result = await NewService(fx, new FakeTimeProvider(later))
+            .ApplyAsync(userId, job.JobId, newResumeId, "fresh cover");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(applicationId, result.Data!.ApplicationId);
+        Assert.Equal(ApplicationStatus.Pending, result.Data.Status);
+        Assert.Equal(later.UtcDateTime, result.Data.AppliedAt);
+        Assert.Single(fx.Db.Applications.AsNoTracking());
+        var revived = await fx.Db.Applications.AsNoTracking().SingleAsync();
+        Assert.Equal(newResumeId, revived.ResumeId);
+        Assert.Equal("fresh cover", revived.CoverLetter);
+        Assert.Equal("new summary", revived.SnapshotSummary);
+        Assert.Equal("/uploads/cv/new.pdf", revived.SnapshotFileUrl);
+        Assert.Contains("New CV", revived.SnapshotJson);
+        Assert.False(revived.IsSynthetic);
+        Assert.Equal(2, revived.Cycle);
+        var histories = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .Where(entry => entry.ApplicationId == applicationId)
+            .OrderBy(entry => entry.Id).ToListAsync();
+        Assert.Equal(2, histories.Count);
+        Assert.Equal(previous, histories[0].Status);
+        Assert.Equal("earlier decision", histories[0].Notes);
+        Assert.Equal(ApplicationStatus.Pending, histories[1].Status);
+        Assert.Equal("Application resubmitted", histories[1].Notes);
+        Assert.Equal(later.UtcDateTime, histories[1].ChangedAt);
+        Assert.Equal(0, await fx.Db.MatchScores.AsNoTracking().CountAsync());
+        var notes = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notes.Count);
+        Assert.All(notes, note =>
+        {
+            Assert.Equal(NotificationKinds.ApplicationSubmitted, note.Kind);
+            Assert.Equal(job.JobId, note.RelatedJobPostingId);
+        });
+
+        // An active (revived) application blocks a second apply again.
+        var duplicate = await NewService(fx, new FakeTimeProvider(later))
+            .ApplyAsync(userId, job.JobId, newResumeId, "again");
+        Assert.False(duplicate.Success);
+        Assert.Equal(ServiceErrorType.Conflict, duplicate.ErrorType);
+        Assert.Single(fx.Db.Applications.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_CompetingApplyLandingInsideTransaction_ExactlyOneApplicationAndHistory()
+    {
+        var connectionString =
+            $"Data Source=apply-concurrent-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        DetachAll(fx);
+
+        // The competing apply lands while the outer apply's transaction is
+        // opening (after its pre-tx duplicate check, before its in-tx check).
+        var race = new CompetingApplyInterceptor(connectionString)
+        {
+            UserId = userId,
+            JobId = job.JobId,
+            ResumeId = resumeId,
+            Clock = clock
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var outer = await NewService(racingFx, clock).ApplyAsync(userId, job.JobId, resumeId, "outer");
+
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.True(race.WinnerResult!.Success, string.Join("; ", race.WinnerResult.Errors));
+        Assert.False(outer.Success);
+        Assert.Equal(ServiceErrorType.Conflict, outer.ErrorType);
+        Assert.Single(await racingFx.Db.Applications.AsNoTracking().ToListAsync());
+        var histories = await racingFx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync();
+        Assert.Single(histories);
+        Assert.Equal(ApplicationStatus.Pending, histories[0].Status);
+        Assert.Equal(2, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_OverlappingTransactions_ExactlyOneApplicationAndHistory()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(),
+            $"hotjob-apply-barrier-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath};Default Timeout=30";
+        try
+        {
+            await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            var clock = new FakeTimeProvider(Start);
+            var (userId, candidateId) = await SeedCandidateAsync(fx);
+            var resumeId = await SeedResumeAsync(fx, candidateId);
+            var job = await SeedJobAsync(fx);
+            DetachAll(fx);
+
+            // Both transactions are held open at a barrier inside
+            // TransactionStartingAsync, then released to race their writes
+            // for real on separate connections over the same database file.
+            var barrier = new BarrierApplyInterceptor();
+            await using var fxA = await TestFixture.CreateAsync(
+                services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(barrier)),
+                connectionString);
+            await using var fxB = await TestFixture.CreateAsync(
+                services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(barrier)),
+                connectionString);
+            barrier.Arm();
+
+            async Task<(ServiceResult<ApplyResultDto>? Result, Exception? Error)> RunAsync(ApplicationService service)
+            {
+                try
+                {
+                    return (await service.ApplyAsync(userId, job.JobId, resumeId, "race"), null);
+                }
+                catch (Exception exception)
+                {
+                    return (null, exception);
+                }
+            }
+
+            var outcomes = await Task.WhenAll(
+                Task.Run(() => RunAsync(NewService(fxA, clock))),
+                Task.Run(() => RunAsync(NewService(fxB, clock))));
+
+            Assert.Equal(2, barrier.Arrivals);
+            Assert.Single(outcomes, outcome => outcome.Result?.Success == true);
+            var loser = Assert.Single(outcomes, outcome => outcome.Result?.Success != true);
+            if (loser.Result is not null)
+            {
+                Assert.Equal(ServiceErrorType.Conflict, loser.Result.ErrorType);
+            }
+            else
+            {
+                // The loser may surface the busy/locked write instead of the
+                // friendly conflict; the single-winner invariant must hold.
+                Assert.True(
+                    loser.Error is DbUpdateException or SqliteException,
+                    $"Loser failed with unexpected {loser.Error?.GetType().Name}: {loser.Error?.Message}");
+            }
+
+            Assert.Single(await fxA.Db.Applications.AsNoTracking().ToListAsync());
+            var histories = await fxA.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync();
+            Assert.Single(histories);
+            Assert.Equal(ApplicationStatus.Pending, histories[0].Status);
+            Assert.Equal(2, await fxA.Db.Notifications.AsNoTracking().CountAsync());
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-journal", "-wal", "-shm" })
+            {
+                try { File.Delete(dbPath + suffix); } catch { /* best-effort cleanup */ }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task UpdateStatus_StaleEmployerReadFromPriorCycle_LosesCasAfterRevival()
+    {
+        var connectionString =
+            $"Data Source=stale-employer-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Pending);
+        DetachAll(fx);
+
+        // A revival lands after the employer's read (Pending, old AppliedAt)
+        // but before its CAS: the row is Pending again, yet the refreshed
+        // AppliedAt cycle marker must make the stale CAS lose.
+        var revivedAt = Start.UtcDateTime.AddDays(7);
+        var race = new ReviveApplicationAtTransactionStartInterceptor(connectionString)
+        {
+            ApplicationId = applicationId,
+            RevivedAt = revivedAt
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var applicants = new ApplicantService(
+            new ApplicantRepository(racingFx.Db), NullLogger<ApplicantService>.Instance, clock);
+        race.Arm();
+
+        var result = await applicants.UpdateStatusAsync(
+            job.ActiveEmployerUserIds[0], applicationId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(1, race.ExternalWrites);
+        var stored = await racingFx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId);
+        Assert.Equal(ApplicationStatus.Pending, stored.CurrentStatus);
+        Assert.Equal(revivedAt, stored.AppliedAt);
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task Revival_PriorCycleInterviewsDoNotSatisfyOfferGateOrBlockSameRound()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Withdrawn);
+        // Future-dated prior-cycle interview (completed early, dated after
+        // the revival) with an explicit Id far above any history Id this
+        // fixture will assign: unrelated identity sequences are skewed, so
+        // Cycle equality is the only reason it is excluded below (the old
+        // Interview.Id vs history.Id comparison would include it).
+        var priorCompleted = new Interview
+        {
+            Id = 999_999,
+            ApplicationId = applicationId,
+            Round = 1,
+            InterviewDate = Start.UtcDateTime.AddDays(20),
+            InterviewType = InterviewType.Online,
+            Status = InterviewStatus.Completed,
+            Revision = 3,
+            Cycle = 1
+        };
+        fx.Db.Interviews.Add(priorCompleted);
+        await fx.Db.SaveChangesAsync();
+        var priorCompletedId = priorCompleted.Id;
+        var orphanScheduledId = await SeedInterviewAsync(
+            fx, applicationId, InterviewStatus.Scheduled, revision: 5, round: 2);
+        fx.Db.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+        {
+            ApplicationId = applicationId,
+            Status = ApplicationStatus.Withdrawn,
+            ChangedByUserId = userId,
+            Notes = "Withdrawn by candidate",
+            ChangedAt = Start.UtcDateTime.AddDays(2)
+        });
+        await fx.Db.SaveChangesAsync();
+        DetachAll(fx);
+
+        var later = Start.AddDays(7);
+        var clock = new FakeTimeProvider(later);
+        var revived = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, "again");
+        Assert.True(revived.Success, string.Join("; ", revived.Errors));
+        Assert.Equal(applicationId, revived.Data!.ApplicationId);
+        Assert.Equal(999_999, priorCompletedId);
+        var resubmitHistoryId = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .Where(row => row.ApplicationId == applicationId && row.Notes == "Application resubmitted")
+            .Select(row => row.Id).SingleAsync();
+        Assert.True(priorCompletedId > resubmitHistoryId,
+            "Prior interview Id must exceed the revival history Id for this test to discriminate Cycle scoping.");
+
+        Assert.Equal(2, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == applicationId)).Cycle);
+
+        // Orphaned prior-cycle Scheduled cancelled by the revival; the prior
+        // Completed row is untouched history.
+        var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(1, interviews[priorCompletedId].Cycle);
+        Assert.Equal(1, interviews[orphanScheduledId].Cycle);
+        Assert.Equal(InterviewStatus.Cancelled, interviews[orphanScheduledId].Status);
+        Assert.Equal(6L, interviews[orphanScheduledId].Revision);
+        Assert.Equal(InterviewStatus.Completed, interviews[priorCompletedId].Status);
+        Assert.Equal(3L, interviews[priorCompletedId].Revision);
+        DetachAll(fx);
+
+        var owner = job.ActiveEmployerUserIds[0];
+        var interviewService = new InterviewService(
+            new ApplicantRepository(fx.Db), clock, NullLogger<InterviewService>.Instance);
+        var applicants = new ApplicantService(
+            new ApplicantRepository(fx.Db), NullLogger<ApplicantService>.Instance, clock);
+
+        // Same round as the prior-cycle Completed interview: must not block.
+        var scheduled = await interviewService.CreateAsync(owner, applicationId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = DateTime.SpecifyKind(Start.UtcDateTime.AddDays(8), DateTimeKind.Utc),
+            InterviewType = InterviewType.Online
+        });
+        Assert.True(scheduled.Success, string.Join("; ", scheduled.Errors));
+        var newInterviewId = scheduled.Data!.Id;
+        Assert.Equal(2, (await fx.Db.Interviews.AsNoTracking()
+            .SingleAsync(row => row.Id == newInterviewId)).Cycle);
+        DetachAll(fx);
+
+        // The prior Completed interview must not satisfy the offer gate for
+        // this cycle (only a Scheduled current-cycle interview exists).
+        var offeredEarly = await applicants.UpdateStatusAsync(owner, applicationId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+        Assert.False(offeredEarly.Success);
+        Assert.Equal(ServiceErrorType.Conflict, offeredEarly.ErrorType);
+        Assert.Equal(ApplicationStatus.Interviewing,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        DetachAll(fx);
+
+        var completed = await interviewService.UpdateAsync(owner, newInterviewId,
+            new UpdateInterviewRequest { Status = InterviewStatus.Completed });
+        Assert.True(completed.Success, string.Join("; ", completed.Errors));
+        DetachAll(fx);
+
+        var offered = await applicants.UpdateStatusAsync(owner, applicationId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+        Assert.True(offered.Success, string.Join("; ", offered.Errors));
+        Assert.Equal(ApplicationStatus.Offered, offered.Data!.CurrentStatus);
+        var finalInterviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(InterviewStatus.Completed, finalInterviews[priorCompletedId].Status);
+        Assert.Equal(3L, finalInterviews[priorCompletedId].Revision);
+        Assert.Equal(InterviewStatus.Completed, finalInterviews[newInterviewId].Status);
     }
 
     [Fact]
@@ -1068,6 +1459,110 @@ public sealed class ApplicationServiceTests
             }
 
             return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>
+    /// Holds the first armed transaction open until the second armed
+    /// transaction starts, so both apply transactions genuinely overlap
+    /// before either writes.
+    /// </summary>
+    private sealed class BarrierApplyInterceptor : DbTransactionInterceptor
+    {
+        private int armed;
+        private int arrivals;
+        private readonly TaskCompletionSource bothArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Arrivals => Volatile.Read(ref arrivals);
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) != 1)
+                return result;
+
+            var arrival = Interlocked.Increment(ref arrivals);
+            if (arrival == 1)
+                await bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            else if (arrival == 2)
+                bothArrived.TrySetResult();
+
+            return result;
+        }
+    }
+
+    /// <summary>Runs a competing apply once, at transaction start, on a second context.</summary>
+    private sealed class CompetingApplyInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public string UserId { get; init; } = string.Empty;
+        public int JobId { get; init; }
+        public int ResumeId { get; init; }
+        public TimeProvider Clock { get; init; } = TimeProvider.System;
+        public ServiceResult<ApplyResultDto>? WinnerResult { get; private set; }
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var winner = new ApplicationService(db, Clock, NullLogger<ApplicationService>.Instance);
+                WinnerResult = await winner.ApplyAsync(UserId, JobId, ResumeId, "inner", cancellationToken);
+                ExternalWrites++;
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Simulates a revival (fresh AppliedAt, Pending again) once, at transaction start.</summary>
+    private sealed class ReviveApplicationAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int ApplicationId { get; init; }
+        public DateTime RevivedAt { get; init; }
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Applications
+                    .Where(application => application.Id == ApplicationId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(application => application.AppliedAt, RevivedAt)
+                        .SetProperty(application => application.CurrentStatus, ApplicationStatus.Pending),
+                        cancellationToken);
+            }
+
+            return result;
         }
     }
 }

@@ -191,7 +191,7 @@ public sealed class ApplicationStatusNotificationTests
         var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
         Assert.Equal(candidateUserId, note.UserId);
         Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
-        Assert.Null(note.RelatedJobPostingId);
+        Assert.Equal(job.Id, note.RelatedJobPostingId);
         Assert.Equal(Clock.UtcDateTime, note.CreatedAt);
         Assert.False(note.IsRead);
         Assert.InRange(note.Title.Length, 1, 200);
@@ -289,6 +289,40 @@ public sealed class ApplicationStatusNotificationTests
         Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
         Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
         Assert.Empty(push.UserIds);
+    }
+
+    [Fact]
+    public async Task TryLockOwnedApplication_AppliedAtFractionalTicks_MatchAndMismatch()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        // Fractional ticks beyond millisecond precision: the stored value
+        // must round-trip exactly for the cycle-marker equality to hold.
+        var fractional = Clock.UtcDateTime.AddTicks(1234567);
+        await fx.Db.Applications
+            .Where(application => application.Id == appId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(application => application.AppliedAt, fractional));
+        Detach(fx);
+        var repo = new ApplicantRepository(fx.Db);
+
+        await using (var tx = await fx.Db.Database.BeginTransactionAsync())
+        {
+            Assert.True(await repo.TryLockOwnedApplicationAsync(
+                company.Id, appId, ApplicationStatus.Pending,
+                expectedAppliedAt: fractional));
+            await tx.RollbackAsync();
+        }
+
+        await using (var tx = await fx.Db.Database.BeginTransactionAsync())
+        {
+            Assert.False(await repo.TryLockOwnedApplicationAsync(
+                company.Id, appId, ApplicationStatus.Pending,
+                expectedAppliedAt: fractional.AddTicks(1)));
+            await tx.RollbackAsync();
+        }
     }
 
     [Fact]
@@ -936,7 +970,7 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
-    public async Task DisabledCandidate_StatusStillChangesWithoutNotification()
+    public async Task DisabledCandidate_StatusChangeIsBlockedWithoutNotification()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
         var company = await SeedCompanyAsync(fx);
@@ -950,10 +984,76 @@ public sealed class ApplicationStatusNotificationTests
         var result = await Applicants(fx, new FakeTimeProvider(Clock), push).UpdateStatusAsync(
             owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
 
-        Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(ApplicationStatus.Viewed, result.Data!.CurrentStatus);
-        Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(result.Errors));
+        Assert.Equal(ApplicationStatus.Pending, await StatusOf(fx, appId));
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
         Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+    }
+
+    [Fact]
+    public async Task DisabledCandidate_RejectCleanupStillWorksWithoutNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx, "Disabled", active: false);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId,
+            ApplicationStatus.Interviewing);
+        var scheduledId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled, revision: 4);
+        Detach(fx);
+        var push = new RecordingBroadcaster();
+
+        var result = await Applicants(fx, new FakeTimeProvider(Clock), push).UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Rejected, Notes = "position closed" });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Rejected, result.Data!.CurrentStatus);
+        var history = Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Equal(ApplicationStatus.Rejected, history.Status);
+        Assert.Equal("position closed", history.Notes);
+        var interview = await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == scheduledId);
+        Assert.Equal(InterviewStatus.Cancelled, interview.Status);
+        Assert.Equal(5L, interview.Revision);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+    }
+
+    [Fact]
+    public async Task DeactivationAfterCheck_StatusAdvanceLosesUnderCas()
+    {
+        var connectionString = NamedConnection();
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var company = await SeedCompanyAsync(fx);
+        var owner = await SeedEmployerAsync(fx, company.Id);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (candidateUserId, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        Detach(fx);
+
+        var race = new DeactivateCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            UserId = candidateUserId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        var push = new RecordingBroadcaster();
+        race.Arm();
+
+        var result = await Applicants(racingFx, new FakeTimeProvider(Clock), push).UpdateStatusAsync(
+            owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(result.Errors));
+        Assert.Equal(1, race.ExternalWrites);
+        Assert.Equal(ApplicationStatus.Pending, await StatusOf(racingFx, appId));
+        Assert.Empty(racingFx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
         Assert.Empty(push.UserIds);
     }
 
@@ -992,6 +1092,39 @@ public sealed class ApplicationStatusNotificationTests
     /// i.e. after status selection but before either compare-and-swap. The second
     /// context uses a distinct connection over the named shared-cache database.
     /// </summary>
+    /// <summary>Deactivates the candidate once, at transaction start (after the caller's pre-tx check).</summary>
+    private sealed class DeactivateCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public string UserId { get; init; } = string.Empty;
+        public int ExternalWrites { get; private set; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                ExternalWrites += await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
     private sealed class WriteAfterSelectionInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;
