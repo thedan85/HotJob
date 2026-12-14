@@ -148,6 +148,52 @@
 
 .login-benefits-inner h2 span { color: #E8A08B; }
 
+/* Compact auth card (e.g. confirm email): no tall empty minimum. */
+.login-card.auth-card--compact {
+    min-height: 0;
+}
+
+.login-card.auth-card--compact .login-form-panel {
+    padding: clamp(28px, 4vw, 44px);
+}
+
+.login-card.auth-card--compact .login-form-inner h1 {
+    font-size: clamp(1.9rem, 3.2vw, 2.6rem);
+    line-height: 1.05;
+}
+
+.login-card.auth-card--compact .intro {
+    margin: 12px 0 0;
+}
+
+.login-card.auth-card--compact .login-benefits-panel h2 {
+    font-size: clamp(1.8rem, 3vw, 2.4rem);
+    line-height: 1.05;
+}
+
+.confirm-email-body {
+    display: grid;
+    gap: 16px;
+    margin-top: 24px;
+}
+
+.login-card.auth-card--compact .confirm-email-body .intro,
+.confirm-email-body .login-prompt {
+    margin: 0;
+}
+
+.confirm-email-body .form-message {
+    margin: 0;
+}
+
+.confirm-email-body .submit-button {
+    margin-top: 0;
+}
+
+.login-card.auth-card--compact a.submit-button {
+    text-decoration: none;
+}
+
 @media (max-width: 980px) {
     .login-card { min-height: 0; }
 }

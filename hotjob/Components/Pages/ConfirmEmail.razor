@@ -2,35 +2,38 @@
 @layout MainLayout
 @rendermode InteractiveServer
 @using hotjob.Services.Account.EmailVerification
+@using hotjob.Components.Account
 @inject IEmailVerificationService Verification
 @inject Microsoft.Extensions.Options.IOptions<hotjob.Services.Account.PasswordRecovery.PasswordResetOptions> RecoveryOptions
 @inject IJSRuntime JS
 
 <PageTitle>Confirm email | HotJob</PageTitle>
 <HeadContent><meta name="referrer" content="no-referrer" /></HeadContent>
-<main class="login-card">
-    <section class="login-form-panel">
-        <div class="login-form-inner">
-            <h1>Confirm your email</h1>
-            @if (succeeded)
-            {
-                <p role="status">Your email address is confirmed. You can now sign in.</p>
-                <a href="/login">Go to login</a>
-            }
-            else if (failed)
-            {
-                <p role="alert">This verification link is invalid, has expired, or has already been used.</p>
-                <p>Links expire in @hotjob.Services.Email.Templates.EmailTokenLifetime.Describe(RecoveryOptions.Value.TokenLifetime).</p>
-                <a href="/login?resend=1">Resend verification email</a>
-            }
-            else
-            {
-                <p>Confirm your email address to complete your HotJob registration.</p>
-                <button type="button" @onclick="ConfirmAsync" disabled="@busy">Confirm my email</button>
-            }
+<AuthCard Eyebrow="Email verification" Title="Confirm your email" Intro="Confirm your email address to complete your HotJob registration." PanelLabel="Email verification help" PanelKicker="One quick step" PanelHeading="You're almost in." PanelCopy="Verification links are single-use and expire for your security. Never share your link with anyone." Compact="true">
+    @if (succeeded)
+    {
+        <div class="confirm-email-body" aria-busy="@(busy ? "true" : "false")">
+            <div class="form-message success" role="status">Your email address is confirmed. You can now sign in.</div>
+            <a class="submit-button" href="/login">Go to login</a>
         </div>
-    </section>
-</main>
+    }
+    else if (failed)
+    {
+        <div class="confirm-email-body" aria-busy="@(busy ? "true" : "false")">
+            <div class="form-message error" role="alert">This verification link is invalid, has expired, or has already been used.</div>
+            <p class="intro">Links expire in @hotjob.Services.Email.Templates.EmailTokenLifetime.Describe(RecoveryOptions.Value.TokenLifetime).</p>
+            <a class="submit-button" href="/login?resend=1">Resend verification email</a>
+            <p class="login-prompt"><a href="/login">Back to sign in</a></p>
+        </div>
+    }
+    else
+    {
+        <div class="confirm-email-body" aria-busy="@(busy ? "true" : "false")">
+            <button class="submit-button" type="button" @onclick="ConfirmAsync" disabled="@busy">@(busy ? "Confirming..." : "Confirm my email")</button>
+            <p class="login-prompt"><a href="/login">Back to sign in</a></p>
+        </div>
+    }
+</AuthCard>
 
 @code {
     private string? UserId { get; set; }

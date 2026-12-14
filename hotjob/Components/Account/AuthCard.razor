@@ -1,0 +1,47 @@
+<div class="login-card @(Compact ? "auth-card--compact" : "")">
+    <section class="login-form-panel" aria-labelledby="auth-title">
+        <div class="login-form-inner">
+            @if (!string.IsNullOrWhiteSpace(Eyebrow))
+            {
+                <div class="eyebrow"><span class="spark" aria-hidden="true">✦</span> @Eyebrow</div>
+            }
+            @if (!string.IsNullOrWhiteSpace(Title))
+            {
+                <h1 id="auth-title">@Title</h1>
+            }
+            @if (!string.IsNullOrWhiteSpace(Intro))
+            {
+                <p class="intro">@Intro</p>
+            }
+            @ChildContent
+        </div>
+    </section>
+    <aside class="login-benefits-panel" aria-label="@(string.IsNullOrWhiteSpace(PanelLabel) ? "HotJob benefits" : PanelLabel)">
+        <div class="login-benefits-inner">
+            @if (!string.IsNullOrWhiteSpace(PanelKicker))
+            {
+                <p class="panel-kicker">@PanelKicker</p>
+            }
+            @if (!string.IsNullOrWhiteSpace(PanelHeading))
+            {
+                <h2>@PanelHeading</h2>
+            }
+            @if (!string.IsNullOrWhiteSpace(PanelCopy))
+            {
+                <p>@PanelCopy</p>
+            }
+        </div>
+    </aside>
+</div>
+
+@code {
+    [Parameter] public string? Eyebrow { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public string? Intro { get; set; }
+    [Parameter] public string? PanelKicker { get; set; }
+    [Parameter] public string? PanelHeading { get; set; }
+    [Parameter] public string? PanelCopy { get; set; }
+    [Parameter] public string? PanelLabel { get; set; }
+    [Parameter] public bool Compact { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}
