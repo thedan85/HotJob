@@ -681,6 +681,23 @@ public sealed class JobService(
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Lock the job row and recheck inside the transaction: a close/reject/expiry that
+            // landed after the pre-transaction load must not let this edit through.
+            await JobClosure.LockJobRowAsync(dbContext, job.Id, job.ExpiryDate, cancellationToken);
+            var currentStatus = await ReloadJobStatusAsync(job.Id, job.CompanyProfileId, cancellationToken);
+            if (currentStatus is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
+            }
+            if (currentStatus is JobStatus.Closed or JobStatus.Rejected or JobStatus.Expired)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, $"Categories cannot be changed on a {currentStatus} job.");
+            }
+
             ReplaceCategories(job, categoryIds);
             await jobRepository.SaveChangesAsync(cancellationToken);
 
@@ -738,6 +755,22 @@ public sealed class JobService(
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            // Lock the job row and recheck inside the transaction (see AssignCategoriesAsync).
+            await JobClosure.LockJobRowAsync(dbContext, job.Id, job.ExpiryDate, cancellationToken);
+            var currentStatus = await ReloadJobStatusAsync(job.Id, job.CompanyProfileId, cancellationToken);
+            if (currentStatus is null)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
+            }
+            if (currentStatus is JobStatus.Closed or JobStatus.Rejected or JobStatus.Expired)
+            {
+                await tx.RollbackAsync(cancellationToken);
+                DetachJobGraph(job);
+                return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, $"Skills cannot be changed on a {currentStatus} job.");
+            }
+
             var skillsChanged = ReplaceSkills(job, skills);
             await jobRepository.SaveChangesAsync(cancellationToken);
             if (skillsChanged)
@@ -1147,6 +1180,16 @@ public sealed class JobService(
                     && employer.Company.Status == CompanyStatus.Approved
                     && employer.Company.IsActive,
                 cancellationToken);
+
+    private Task<JobStatus?> ReloadJobStatusAsync(
+        int jobId,
+        int companyProfileId,
+        CancellationToken cancellationToken) =>
+        dbContext.JobPostings
+            .AsNoTracking()
+            .Where(row => row.Id == jobId && row.CompanyProfileId == companyProfileId)
+            .Select(row => (JobStatus?)row.Status)
+            .FirstOrDefaultAsync(cancellationToken);
 
     private static void Normalize(CreateJobRequest request)
     {

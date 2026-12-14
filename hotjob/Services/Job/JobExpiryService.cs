@@ -3,6 +3,7 @@ using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Services.Admin;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.Job;
@@ -27,8 +28,9 @@ public sealed class JobExpiryService(
             {
                 using var scope = scopeFactory.CreateScope();
                 var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+                var broadcaster = scope.ServiceProvider.GetService<INotificationBroadcaster>();
                 var now = timeProvider.GetUtcNow().UtcDateTime;
-                var expired = await ExpireAsync(dbContext, now, stoppingToken);
+                var expired = await ExpireAsync(dbContext, now, stoppingToken, broadcaster, logger);
                 if (expired > 0)
                 {
                     logger.LogInformation("Expired {Count} job postings.", expired);
@@ -56,30 +58,36 @@ public sealed class JobExpiryService(
 
     /// <summary>
     /// Marks published postings whose deadline has passed as expired and closes their open
-    /// applications (cancelling scheduled interviews) in the same transaction, so an expired
-    /// job never leaves live applications behind. Idempotent: a posting already moved out of
-    /// Published (by an earlier sweep or a concurrent write) contributes nothing.
+    /// applications (cancelling scheduled interviews), notifying candidates and the company's
+    /// employers. Each posting commits in its own transaction: a failure on one job rolls
+    /// back only that job (logged when a logger is supplied) and the sweep continues, so a
+    /// poison posting cannot block every later sweep. Idempotent: a posting already moved
+    /// out of Published (by an earlier sweep or a concurrent write) contributes nothing.
+    /// Push notifications are sent after each job's commit, never inside its transaction.
     /// </summary>
     public static async Task<int> ExpireAsync(
         ApplicationDbContext dbContext,
         DateTime now,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        INotificationBroadcaster? broadcaster = null,
+        ILogger? logger = null)
     {
         var candidates = await dbContext.JobPostings
             .AsNoTracking()
             .Where(job => job.Status == JobStatus.Published
                 && job.ExpiryDate != null
                 && job.ExpiryDate <= now)
+            .OrderBy(job => job.Id)
             .ToListAsync(cancellationToken);
-        if (candidates.Count == 0)
-            return 0;
 
         var expired = 0;
-        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
-        try
+        foreach (var job in candidates)
         {
-            foreach (var job in candidates)
+            var candidateIds = new List<string>();
+            var employerIds = new List<string>();
+            try
             {
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
                 var affected = await dbContext.JobPostings
                     .Where(row => row.Id == job.Id
                         && row.Status == JobStatus.Published
@@ -90,34 +98,59 @@ public sealed class JobExpiryService(
                         cancellationToken);
                 if (affected == 0)
                     continue;
-                expired++;
 
                 var closure = await JobClosure.RejectOpenApplicationsForJobAsync(
                     dbContext, job, null, ApplicationHistoryNotes.JobExpired, now, cancellationToken);
-                if (closure.Rejected > 0)
-                {
-                    await CompanyMemberNotifier.StageForActiveMembersAsync(
-                        dbContext,
-                        job.CompanyProfileId,
-                        NotificationKinds.JobExpired,
-                        "Job expired",
-                        $"\"{job.Title}\" expired and is no longer open, so its open applications were closed.",
-                        job.Id,
-                        now,
-                        cancellationToken);
-                }
+                candidateIds = closure.CandidateUserIds;
+                employerIds = (await CompanyMemberNotifier.StageForActiveMembersWithRecipientsAsync(
+                    dbContext,
+                    job.CompanyProfileId,
+                    NotificationKinds.JobExpired,
+                    "Job expired",
+                    closure.Rejected > 0
+                        ? $"\"{job.Title}\" expired and is no longer open, so its open applications were closed."
+                        : $"\"{job.Title}\" expired and is no longer open.",
+                    job.Id,
+                    now,
+                    cancellationToken)).Recipients;
+                await dbContext.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                expired++;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                dbContext.ChangeTracker.Clear();
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // This job's transaction rolls back on dispose; drop its staged/tracked state
+                // and move on so one poison posting cannot block the whole sweep.
+                logger?.LogError(exception, "Failed to expire job posting {JobId}; continuing the sweep.", job.Id);
+                dbContext.ChangeTracker.Clear();
+                continue;
             }
 
-            await dbContext.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return expired;
+            if (broadcaster is not null)
+            {
+                try
+                {
+                    foreach (var userId in candidateIds)
+                        await broadcaster.NotifyAsync(userId, "Application closed", cancellationToken);
+                    foreach (var userId in employerIds)
+                        await broadcaster.NotifyAsync(userId, "Job expired", cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    logger?.LogError(exception, "Failed to push expiry notifications for job posting {JobId}.", job.Id);
+                }
+            }
         }
-        catch
-        {
-            // Rollback comes from disposing the transaction; drop staged/tracked state
-            // written by conditional updates so the scoped context can be reused.
-            dbContext.ChangeTracker.Clear();
-            throw;
-        }
+
+        return expired;
     }
 }

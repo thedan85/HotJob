@@ -503,6 +503,55 @@ public sealed class EmployerJobCrudTests
     }
 
     [Fact]
+    public async Task AssignSkills_WhenJobClosesAfterThePreCheck_RejectsInsideTheTransaction()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        fx.Db.Skills.Add(otherSkill);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        fx.Db.ChangeTracker.Clear();
+
+        // Flip the job to Closed inside the assign transaction (on the job-row lock write),
+        // after the service's pre-transaction check has already seen it as Draft.
+        var flip = new FlipJobToClosedOnLockInterceptor(jobId);
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(flip)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var racingSvc = new JobService(
+            db,
+            new JobPostingRepository(db),
+            new EntitlementService(db, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+
+        var result = await racingSvc.AssignSkillsAsync(
+            userId,
+            jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+
+        Assert.True(flip.Flipped);
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains(JobStatus.Closed.ToString(), string.Join("; ", result.Errors));
+
+        // The whole assign transaction rolled back, including the interceptor's flip.
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal(JobStatus.Draft, stored.Status);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+    }
+
+    [Fact]
     public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -665,6 +714,36 @@ public sealed class EmployerJobCrudTests
             }
 
             return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class FlipJobToClosedOnLockInterceptor(int jobId) : DbCommandInterceptor
+    {
+        public bool Flipped { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Flipped
+                && command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("ExpiryDate", StringComparison.OrdinalIgnoreCase))
+            {
+                Flipped = true;
+                await using var flip = command.Connection!.CreateCommand();
+                flip.CommandText = "UPDATE JobPostings SET Status = 2 WHERE Id = @p0";
+                flip.Connection = command.Connection;
+                flip.Transaction = command.Transaction;
+                var parameter = flip.CreateParameter();
+                parameter.ParameterName = "@p0";
+                parameter.Value = jobId;
+                flip.Parameters.Add(parameter);
+                await flip.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return result;
         }
     }
 

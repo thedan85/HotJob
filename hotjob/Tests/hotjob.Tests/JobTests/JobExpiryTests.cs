@@ -1,3 +1,4 @@
+using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
@@ -5,6 +6,7 @@ using hotjob.Models.Users;
 using hotjob.Services.Job;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace hotjob.Tests.JobTests;
 
@@ -68,9 +70,12 @@ public sealed class JobExpiryTests
         await fx.Db.SaveChangesAsync();
         fx.Db.ChangeTracker.Clear();
 
-        var expired = await JobExpiryService.ExpireAsync(fx.Db, now);
+        var push = new RecordingBroadcaster();
+        var expired = await JobExpiryService.ExpireAsync(fx.Db, now, broadcaster: push);
 
         Assert.Equal(1, expired);
+        Assert.Contains(candidate.UserId, push.UserIds);
+        Assert.Contains(owner.UserId, push.UserIds);
         fx.Db.ChangeTracker.Clear();
         Assert.Equal(JobStatus.Expired, (await fx.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == job.Id)).Status);
         var applications = await fx.Db.Applications.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.CurrentStatus);
@@ -100,6 +105,89 @@ public sealed class JobExpiryTests
         Assert.Equal(0, await JobExpiryService.ExpireAsync(fx.Db, now));
         Assert.Equal(1, await fx.Db.ApplicationStatusHistories.CountAsync());
         Assert.Equal(2, await fx.Db.Notifications.CountAsync());
+    }
+
+    [Fact]
+    public async Task ExpireAsync_ZeroOpenApplications_StillNotifiesEmployers()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var now = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
+        var company = new CompanyProfile { CompanyName = "Expiry Zero Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        var owner = await MatchTestData.CreateEmployerAsync(fx, company.Id, "expiry-zero-owner@example.com");
+        var job = NewJob(company.Id, "Quiet expiring role", JobStatus.Published, now.AddDays(-1));
+        fx.Db.JobPostings.Add(job);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var push = new RecordingBroadcaster();
+        var expired = await JobExpiryService.ExpireAsync(fx.Db, now, broadcaster: push);
+
+        Assert.Equal(1, expired);
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(owner.UserId, note.UserId);
+        Assert.Equal(NotificationKinds.JobExpired, note.Kind);
+        Assert.Equal(job.Id, note.RelatedJobPostingId);
+        Assert.Contains("expired and is no longer open.", note.Content);
+        Assert.DoesNotContain("applications were closed", note.Content);
+        Assert.Equal([owner.UserId], push.UserIds);
+    }
+
+    [Fact]
+    public async Task ExpireAsync_OneJobFails_OthersStillExpire()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var now = new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc);
+        var company = new CompanyProfile { CompanyName = "Expiry Poison Co", Status = CompanyStatus.Approved };
+        fx.Db.CompanyProfiles.Add(company);
+        await fx.Db.SaveChangesAsync();
+        var poisonJob = NewJob(company.Id, "Poison role", JobStatus.Published, now.AddDays(-1));
+        var goodJob = NewJob(company.Id, "Good role", JobStatus.Published, now.AddDays(-1));
+        fx.Db.JobPostings.AddRange(poisonJob, goodJob);
+        await fx.Db.SaveChangesAsync();
+        var (poisonCandidate, poisonResume) = await MatchTestData.CreateCandidateAsync(fx, "poison-candidate@example.com", ("C#", 2));
+        var (goodCandidate, goodResume) = await MatchTestData.CreateCandidateAsync(fx, "good-candidate@example.com", ("C#", 3));
+        var poisonApp = await MatchTestData.CreateApplicationAsync(fx, poisonJob, poisonResume, poisonCandidate, ApplicationStatus.Pending);
+        var goodApp = await MatchTestData.CreateApplicationAsync(fx, goodJob, goodResume, goodCandidate, ApplicationStatus.Pending);
+        fx.Db.ChangeTracker.Clear();
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(fx.Connection)
+            .AddInterceptors(new FailHistorySaveForApplicationInterceptor(poisonApp.Id))
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+
+        var expired = await JobExpiryService.ExpireAsync(db, now);
+
+        // Poison job (lower id, processed first) rolled back alone; the good job committed.
+        Assert.Equal(1, expired);
+        fx.Db.ChangeTracker.Clear();
+        var statuses = await fx.Db.JobPostings.AsNoTracking().ToDictionaryAsync(j => j.Id, j => j.Status);
+        Assert.Equal(JobStatus.Published, statuses[poisonJob.Id]);
+        Assert.Equal(JobStatus.Expired, statuses[goodJob.Id]);
+        var applications = await fx.Db.Applications.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.CurrentStatus);
+        Assert.Equal(ApplicationStatus.Pending, applications[poisonApp.Id]);
+        Assert.Equal(ApplicationStatus.Rejected, applications[goodApp.Id]);
+        var history = Assert.Single(await fx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync());
+        Assert.Equal(goodApp.Id, history.ApplicationId);
+    }
+
+    private sealed class FailHistorySaveForApplicationInterceptor(int applicationId) : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context!.ChangeTracker.Entries<ApplicationStatusHistory>()
+                .Any(entry => entry.State == EntityState.Added && entry.Entity.ApplicationId == applicationId))
+            {
+                throw new InvalidOperationException("Injected poison-job save failure.");
+            }
+
+            return ValueTask.FromResult(result);
+        }
     }
 
     private static JobPosting NewJob(int companyId, string title, JobStatus status, DateTime? expiryDate) =>

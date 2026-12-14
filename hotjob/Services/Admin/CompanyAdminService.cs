@@ -440,12 +440,10 @@ public sealed class CompanyAdminService(
                 {
                     // Rejecting/suspending the company takes its jobs off the market: close
                     // their open applications (and scheduled interviews) in this transaction.
-                    var jobs = await dbContext.JobPostings
-                        .AsNoTracking()
-                        .Where(job => job.CompanyProfileId == original.Id)
-                        .ToListAsync(cancellationToken);
-                    candidateIds = await JobClosure.RejectOpenApplicationsForJobsAsync(
-                        dbContext, jobs, closureActorUserId, closureHistoryNote, now, cancellationToken);
+                    // The helper locks the affected job rows first, so an application landing
+                    // concurrently cannot survive the company decision.
+                    candidateIds = await JobClosure.RejectOpenApplicationsForCompanyAsync(
+                        dbContext, original.Id, closureActorUserId, closureHistoryNote, now, cancellationToken);
                 }
 
                 foreach (var userId in recipients)
