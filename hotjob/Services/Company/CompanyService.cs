@@ -182,23 +182,36 @@ public sealed class CompanyService(
 
         if (existingReview is not null)
         {
-            // Unhiding is an edit: the pending-report freeze applies here too.
-            var hasPendingReport = await dbContext.ReviewReports
-                .AsNoTracking()
-                .AnyAsync(
-                    report => report.ReviewId == existingReview.Id && report.Status == ReviewReportStatus.Pending,
+            // Unhiding is an edit: the pending-report freeze applies here too, enforced
+            // inside the UPDATE itself (NOT EXISTS) so a report committed between any
+            // check and the write cannot be bypassed.
+            var affected = await dbContext.Reviews
+                .Where(row => row.Id == existingReview.Id
+                    && row.IsDeleted
+                    && !dbContext.ReviewReports.Any(
+                        report => report.ReviewId == existingReview.Id && report.Status == ReviewReportStatus.Pending))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.RatingScore, request.RatingScore)
+                    .SetProperty(row => row.ReviewText, reviewText)
+                    .SetProperty(row => row.IsDeleted, false)
+                    .SetProperty(row => row.DeletedAt, (DateTime?)null)
+                    .SetProperty(row => row.DeletedByAdminId, (string?)null)
+                    .SetProperty(row => row.DeletionReason, (string?)null),
                     cancellationToken)
                 .ConfigureAwait(false);
-            if (hasPendingReport)
-                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, PendingReportMessage);
-
-            existingReview.RatingScore = request.RatingScore;
-            existingReview.ReviewText = reviewText;
-            existingReview.IsDeleted = false;
-            existingReview.DeletedAt = null;
-            existingReview.DeletedByAdminId = null;
-            existingReview.DeletionReason = null;
-            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            if (affected == 0)
+            {
+                var hasPendingReport = await dbContext.ReviewReports
+                    .AsNoTracking()
+                    .AnyAsync(
+                        report => report.ReviewId == existingReview.Id && report.Status == ReviewReportStatus.Pending,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return ServiceResult<CompanyReviewDto>.Fail(
+                    ServiceErrorType.Conflict,
+                    hasPendingReport ? PendingReportMessage : "This review changed concurrently; try again.");
+            }
+            await dbContext.Entry(existingReview).ReloadAsync(cancellationToken).ConfigureAwait(false);
 
             logger.LogInformation("Candidate {CandidateId} resubmitted hidden review {ReviewId} for company {CompanyId}.", candidate.Id, existingReview.Id, companyId);
             return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
@@ -347,47 +360,72 @@ public sealed class CompanyService(
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
 
         var review = await dbContext.Reviews
-            .FirstOrDefaultAsync(row => row.Id == reviewId && row.CandidateId == candidate.Id, cancellationToken)
+            .AsNoTracking()
+            .Where(row => row.Id == reviewId && row.CandidateId == candidate.Id)
+            .Select(row => new { row.Id, row.CompanyProfileId, row.IsDeleted, row.CreatedAt })
+            .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (review is null)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Review not found.");
 
-        // Same create-time gates as a fresh review, checked before any edit — including
-        // resubmitting a hidden review — so a hidden review never goes public unchecked.
-        var isOwnCompany = await dbContext.Employers
-            .AsNoTracking()
-            .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == review.CompanyProfileId, cancellationToken)
-            .ConfigureAwait(false);
-        if (isOwnCompany)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
+        // Create-time gates apply only when unhiding: a hidden review must pass them
+        // before going public again. Editing an already-public review is governed by
+        // ownership (above) and the pending-report freeze only — an author whose
+        // application was later withdrawn keeps editing their public review.
+        if (review.IsDeleted)
+        {
+            var isOwnCompany = await dbContext.Employers
+                .AsNoTracking()
+                .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == review.CompanyProfileId, cancellationToken)
+                .ConfigureAwait(false);
+            if (isOwnCompany)
+                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
 
-        if (!await HasQualifyingApplicationAsync(candidate.Id, review.CompanyProfileId, cancellationToken).ConfigureAwait(false))
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
+            if (!await HasQualifyingApplicationAsync(candidate.Id, review.CompanyProfileId, cancellationToken).ConfigureAwait(false))
+                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
+        }
 
-        // Pending reports freeze author edits in all cases: a hidden review cannot be
-        // revised back to public while a report is still awaiting a moderator decision.
-        var hasPendingReport = await dbContext.ReviewReports
-            .AsNoTracking()
-            .AnyAsync(
-                report => report.ReviewId == review.Id && report.Status == ReviewReportStatus.Pending,
+        // Pending reports freeze author edits in all cases, enforced inside the UPDATE
+        // itself (NOT EXISTS) so a report committed between any check and the write
+        // cannot be bypassed. Resubmitting a hidden review makes it public again on
+        // the same row; the moderator's hide entry stays in the audit log.
+        var affected = await dbContext.Reviews
+            .Where(row => row.Id == reviewId
+                && row.CandidateId == candidate.Id
+                && !dbContext.ReviewReports.Any(
+                    report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.RatingScore, request.RatingScore)
+                .SetProperty(row => row.ReviewText, reviewText)
+                .SetProperty(row => row.IsDeleted, false)
+                .SetProperty(row => row.DeletedAt, (DateTime?)null)
+                .SetProperty(row => row.DeletedByAdminId, (string?)null)
+                .SetProperty(row => row.DeletionReason, (string?)null),
                 cancellationToken)
             .ConfigureAwait(false);
-        if (hasPendingReport)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, PendingReportMessage);
+        if (affected == 0)
+        {
+            var hasPendingReport = await dbContext.ReviewReports
+                .AsNoTracking()
+                .AnyAsync(
+                    report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return ServiceResult<CompanyReviewDto>.Fail(
+                ServiceErrorType.Conflict,
+                hasPendingReport ? PendingReportMessage : "This review changed concurrently; try again.");
+        }
 
-        review.RatingScore = request.RatingScore;
-        review.ReviewText = reviewText;
-        // Resubmitting a hidden review makes it public again on the same row; the
-        // moderator's hide entry stays in the audit log. No-op for visible reviews.
-        review.IsDeleted = false;
-        review.DeletedAt = null;
-        review.DeletedByAdminId = null;
-        review.DeletionReason = null;
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // ExecuteUpdate bypasses tracking: refresh a caller-tracked copy, if any, so a
+        // later SaveChanges on this context cannot replay stale values.
+        var tracked = dbContext.ChangeTracker.Entries<Review>()
+            .FirstOrDefault(entry => entry.Entity.Id == reviewId);
+        if (tracked is not null)
+            await tracked.ReloadAsync(cancellationToken).ConfigureAwait(false);
 
-        logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, review.Id);
+        logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, reviewId);
         return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
-            review.Id, review.RatingScore, review.ReviewText, candidate.FullName, review.CreatedAt));
+            reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
     }
 
     public async Task<ServiceResult> DeleteMyReviewAsync(

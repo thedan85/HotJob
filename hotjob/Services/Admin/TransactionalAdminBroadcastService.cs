@@ -350,8 +350,8 @@ public sealed class TransactionalAdminBroadcastService(
         IQueryable<string> query;
         if (TryParseCompanyAudience(audience, out var companyId))
         {
-            // Shared company-audience definition (with the owner-limbo exception).
-            query = CompanyMemberNotifier.CompanyRecipientQuery(db, companyId);
+            // Shared company-audience definition, strict audience: no owner-limbo exception.
+            query = CompanyMemberNotifier.CompanyRecipientQuery(db, companyId, includeLimboOwners: false);
         }
         else
         {

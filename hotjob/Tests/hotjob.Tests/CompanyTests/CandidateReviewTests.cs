@@ -1,3 +1,5 @@
+using System.Data.Common;
+using hotjob.Data;
 using hotjob.DTOs.Company;
 using hotjob.Models;
 using hotjob.Models.Users;
@@ -5,6 +7,7 @@ using hotjob.Repositories.Company;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CompanyTests;
@@ -472,6 +475,82 @@ public sealed class CandidateReviewTests
         Assert.False(eligibility.Data!.CanReview);
         Assert.Contains("own company", eligibility.Data.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.True((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_VisibleReview_EditableEvenAfterApplicationWithdrawn()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+        var application = await fx.Db.Applications.SingleAsync();
+        application.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Withdrawn;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        // Already-public review: ownership + freeze only, no qualifying gate.
+        var result = await CreateService(fx).UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "Still editable" });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.Equal((5, false), (stored.RatingScore, stored.IsDeleted));
+    }
+
+    /// <summary>Lands a Pending report from a second context just before the review UPDATE runs.</summary>
+    private sealed class InsertPendingReportOnReviewUpdateInterceptor(string connectionString, int reviewId, string reporterUserId)
+        : DbCommandInterceptor
+    {
+        private int done;
+        public int Inserted;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken)
+        {
+            if (command.CommandText.Contains("UPDATE", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"Reviews\"", StringComparison.Ordinal)
+                && Interlocked.Exchange(ref done, 1) == 0)
+            {
+                await using var db2 = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options);
+                db2.ReviewReports.Add(new ReviewReport
+                {
+                    ReviewId = reviewId,
+                    ReporterUserId = reporterUserId,
+                    Reason = ReviewReportReason.Spam,
+                    Status = ReviewReportStatus.Pending
+                });
+                await db2.SaveChangesAsync(cancellationToken);
+                Inserted++;
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_PendingReportCommittedDuringWrite_BlocksHiddenResubmit()
+    {
+        var cs = $"Data Source=review-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx, hidden: true);
+        fx.Db.ChangeTracker.Clear();
+
+        var interceptor = new InsertPendingReportOnReviewUpdateInterceptor(cs, review.Id, otherId);
+        await using var db2 = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(cs).AddInterceptors(interceptor).Options);
+        var service = new global::hotjob.Services.Company.CompanyService(
+            new CompanyRepository(db2), db2, TimeProvider.System,
+            NullLogger<global::hotjob.Services.Company.CompanyService>.Instance);
+
+        var result = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "Sneak it back" });
+
+        Assert.Equal(1, interceptor.Inserted);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("pending reports", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.True(stored.IsDeleted);
+        Assert.Equal(3, stored.RatingScore);
+        Assert.Single(await fx.Db.ReviewReports.AsNoTracking().ToListAsync());
     }
 
     [Fact]
