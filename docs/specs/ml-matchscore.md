@@ -28,12 +28,12 @@ Ví dụ trên cho 60%. Resume có thêm SQL 2 năm thì lên 100%.
 Khi đã có nhiều Application tới trạng thái cuối, mỗi cặp từng nộp đơn thành một row train:
 
 - Label Hired = 1 nếu Application.CurrentStatus là Offered, = 0 nếu Rejected hay Withdrawn.
-- Chỉ lấy row thật: application synthetic (@example.invalid, IsSynthetic), user đã tắt tài khoản và user đã xóa (@deleted.invalid) đều bị loại khỏi mọi lần train/promotion. Rejected do job đóng cửa tự động cũng bị loại.
+- Chỉ lấy row thật: application synthetic (@example.invalid, IsSynthetic), user đã tắt tài khoản và user đã xóa (@deleted.invalid) đều bị loại khỏi mọi lần train/promotion. Application bị auto-reject (`IsAutoRejection`: `Job closed`, `Job removed by admin`, `Job rejected by admin`, `Job expired`, `Company rejected by admin`, `Company deactivated by admin`) cũng bị loại.
 - Feature lấy từ snapshot lúc nộp (xem đầu file), không lấy từ skill sống hiện tại.
 - Chia train/test theo nhóm candidate: mọi application của cùng một candidate nằm cùng một phía, nên hold-out không chứa người model đã học.
 - Pipeline: Concatenate 4 feature thành Features, trainer FastTree binary classification.
 - Đánh giá lấy AccuracyScore trên hold-out. Model chỉ được promote khi accuracy cao hơn model đang active (hòa thì giữ nguyên model cũ) và hold-out đủ lớn. Retrain được serialize bằng một lock tĩnh và ghi log trong một transaction, nên luôn có đúng một log active khớp với file đang serve.
-- Mỗi lần train ghi một ModelTrainingLog gồm RecordCount, AccuracyScore, ModelFilePath, người train (phải là Admin thật), thời điểm train và cờ IsSynthetic = false cho run thật. Mọi run hoàn tất đều ghi thêm một mục audit của Admin.
+- Mỗi lần train thành công (đã fit được model, promote hay không) ghi một ModelTrainingLog gồm RecordCount, AccuracyScore, ModelFilePath, người train (phải là Admin thật), thời điểm train và cờ IsSynthetic = false cho run thật; lần thiếu dữ liệu/hold-out không train thì không ghi ModelTrainingLog. Mọi run đã train đều ghi thêm một mục audit của Admin.
 
 ## 4. Chấm điểm
 
