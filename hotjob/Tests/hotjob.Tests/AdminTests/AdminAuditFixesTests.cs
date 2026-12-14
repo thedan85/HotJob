@@ -120,7 +120,7 @@ public sealed class AdminAuditFixesTests
             NullLogger<ReviewAdminService>.Instance);
 
         Assert.True((await fx.CreateReviewAdminService().DeleteAsync(review.Id, adminId, "Harassment")).Success);
-        Assert.Equal(ServiceErrorType.Conflict, (await staleService.DeleteAsync(review.Id, adminId)).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict, (await staleService.DeleteAsync(review.Id, adminId, "Harassment")).ErrorType);
         Assert.Single(await AuditAsync(fx));
     }
 
@@ -175,6 +175,33 @@ public sealed class AdminAuditFixesTests
             notes.Select(n => n.Kind));
         Assert.Contains("Left the company", notes[0].Content);
         Assert.Equal(2, push.UserIds.Count(id => id == employer.UserId));
+    }
+
+    [Fact]
+    public async Task Employer_SuspendAndReactivate_NotifyEvenWhenUserCurrentlyLocked()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var employer = await MatchTestData.CreateEmployerAsync(fx, company.Id, "locked-hr@example.com");
+        var employerUser = await fx.Db.Users.SingleAsync(u => u.Id == employer.UserId);
+        employerUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var push = new RecordingBroadcaster();
+        var service = new EmployerAdminService(fx.Db, fx.CreateAuditService(),
+            NullLogger<EmployerAdminService>.Instance, TimeProvider.System, push);
+
+        Assert.True((await service.DeactivateAsync(employer.Id, adminId, "Suspended")).Success);
+        Assert.True((await service.ReactivateAsync(employer.Id, adminId)).Success);
+
+        fx.Db.ChangeTracker.Clear();
+        var notes = await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == employer.UserId).OrderBy(n => n.Id).ToListAsync();
+        Assert.Equal([NotificationKinds.EmployerDeactivated, NotificationKinds.EmployerReactivated],
+            notes.Select(n => n.Kind));
+        // Staged while locked so they appear on unlock; no push to a dead circuit.
+        Assert.Empty(push.UserIds);
     }
 
     // ------------------------------------------------------------- M25 seeder

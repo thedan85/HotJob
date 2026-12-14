@@ -4,6 +4,7 @@ using hotjob.DTOs.Common;
 using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Services.Common;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -12,9 +13,11 @@ namespace hotjob.Services.Admin;
 public sealed class ReviewAdminService(
     ApplicationDbContext dbContext,
     IAdminAuditService auditService,
-    ILogger<ReviewAdminService> logger) : IReviewAdminService
+    ILogger<ReviewAdminService> logger,
+    INotificationBroadcaster? broadcaster = null) : IReviewAdminService
 {
     private const int MaxReasonLength = 500;
+    private const string HiddenNotificationTitle = "Your review was hidden";
 
     public async Task<ServiceResult<PagedResponse<ReviewListItemDto>>> ListAsync(
         int page = 1,
@@ -119,9 +122,12 @@ public sealed class ReviewAdminService(
         var trimmed = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
         if (trimmed?.Length > MaxReasonLength)
             return ServiceResult.Fail(ServiceErrorType.Validation, $"The reason must be at most {MaxReasonLength} characters.");
+        if (trimmed is null)
+            return ServiceResult.Fail(ServiceErrorType.Validation, "A reason is required to hide a review.");
 
         var review = await dbContext.Reviews
             .Include(r => r.Company)
+            .Include(r => r.Candidate)
             .FirstOrDefaultAsync(r => r.Id == reviewId, cancellationToken);
 
         if (review is null)
@@ -162,6 +168,17 @@ public sealed class ReviewAdminService(
                     .SetProperty(report => report.ResolutionNote, trimmed),
                     cancellationToken);
 
+            // The author is told in the same transaction, with the reason, so the
+            // hide and its explanation commit or roll back together.
+            CompanyMemberNotifier.StageForUser(
+                dbContext,
+                review.Candidate.UserId,
+                NotificationKinds.ReviewHidden,
+                HiddenNotificationTitle,
+                $"Your review of '{review.Company.CompanyName}' was hidden by a moderator. Reason: {trimmed}",
+                relatedJobId: null,
+                now);
+
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -176,6 +193,18 @@ public sealed class ReviewAdminService(
         catch (DbUpdateConcurrencyException) when (lostRace)
         {
             return ServiceResult.Fail(ServiceErrorType.Conflict, "This review was already hidden by someone else.");
+        }
+
+        if (broadcaster is not null)
+        {
+            try
+            {
+                await broadcaster.NotifyAsync(review.Candidate.UserId, HiddenNotificationTitle, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Could not push the review-hidden notification for review {ReviewId}.", reviewId);
+            }
         }
 
         logger.LogInformation("Admin {AdminId} removed/hidden review {ReviewId}.", adminUserId, reviewId);

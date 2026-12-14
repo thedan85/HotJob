@@ -289,6 +289,15 @@ public sealed class AdminApplicationAndPrivacyTests
 
         Assert.False(await fx.Db.SavedJobs.AnyAsync());
         Assert.False(await fx.Db.Notifications.AnyAsync(n => n.UserId == seed.Candidate.UserId));
+        // The affected employer gets a fresh withdrawal/erasure notice for the withdrawn
+        // application, linked to its job and carrying none of the erased identity.
+        var erasureNote = Assert.Single(await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == seed.Owner.UserId).ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationWithdrawn, erasureNote.Kind);
+        Assert.Equal(seed.Job.Id, erasureNote.RelatedJobPostingId);
+        Assert.Contains("Backend dev", erasureNote.Content);
+        Assert.Contains("erased", erasureNote.Content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Alice", erasureNote.Content, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull((await fx.Db.RefreshTokens.AsNoTracking().SingleAsync()).RevokedAtUtc);
         Assert.Equal(4, (await fx.Db.Reviews.AsNoTracking().SingleAsync()).RatingScore);
 
@@ -306,6 +315,34 @@ public sealed class AdminApplicationAndPrivacyTests
         Assert.Null(detail.Snapshot);
         Assert.Equal(AdminPrivacyService.AnonymizedName, detail.CandidateName);
         _ = adminId;
+    }
+
+    [Fact]
+    public async Task Anonymize_OfferedApplication_KeepsOutcomeButNotifiesEmployerOfErasure()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await SignInAdminAsync(fx);
+        var seed = await SeedAsync(fx);
+        var application = await fx.Db.Applications.SingleAsync(a => a.Id == seed.Application.Id);
+        application.CurrentStatus = ApplicationStatus.Offered;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var storage = new RecordingCvStorage();
+
+        var result = await PrivacyService(fx, storage).AnonymizeCandidateAsync(seed.Candidate.UserId, "Ticket #43", seed.CandidateEmail);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(0, result.Data!.ApplicationsWithdrawn);
+        fx.Db.ChangeTracker.Clear();
+        // Offered outcome is kept; the employer is still told the data behind it is erased.
+        Assert.Equal(ApplicationStatus.Offered,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync()).CurrentStatus);
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == seed.Owner.UserId).ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationErased, note.Kind);
+        Assert.Equal(seed.Job.Id, note.RelatedJobPostingId);
+        Assert.Contains("Backend dev", note.Content);
+        Assert.DoesNotContain("Alice", note.Content, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

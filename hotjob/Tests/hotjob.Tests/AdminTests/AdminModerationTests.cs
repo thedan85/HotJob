@@ -231,7 +231,7 @@ public sealed class AdminModerationTests
         var moderation = fx.CreateReviewAdminService();
 
         var hidden = await moderation.DeleteAsync(abusive.Id, adminId, "Harassment");
-        var hiddenAgain = await moderation.DeleteAsync(abusive.Id, adminId);
+        var hiddenAgain = await moderation.DeleteAsync(abusive.Id, adminId, "Harassment");
 
         Assert.True(hidden.Success);
         Assert.Equal(ServiceErrorType.Conflict, hiddenAgain.ErrorType);

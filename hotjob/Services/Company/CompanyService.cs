@@ -1,8 +1,10 @@
 using System.Data;
+using System.Linq.Expressions;
 using hotjob.Data;
 using hotjob.DTOs.Company;
 using hotjob.DTOs.Job;
 using hotjob.Models;
+using hotjob.Models.Application;
 using hotjob.Models.Users;
 using hotjob.Repositories.Company;
 using hotjob.Services.Common;
@@ -78,7 +80,8 @@ public sealed class CompanyService(
         var ownerName = await repository.GetOwnerNameAsync(id, cancellationToken);
         var rating = await dbContext.Reviews
             .AsNoTracking()
-            .Where(review => review.CompanyProfileId == id && !review.IsDeleted)
+            .Where(review => review.CompanyProfileId == id)
+            .Where(ReviewVisibility.IsPublic)
             .GroupBy(review => review.CompanyProfileId)
             .Select(group => new
             {
@@ -162,19 +165,84 @@ public sealed class CompanyService(
         if (isOwnCompany)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
 
-        if (!await HasAppliedToCompanyAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
+        if (!await HasQualifyingApplicationAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
 
-        var alreadyReviewed = await dbContext.Reviews
-            .AsNoTracking()
-            .AnyAsync(
+        // A hidden review does not permanently consume the one-review slot: resubmitting
+        // revises that same row (audit trail kept) and makes it public again. The gates
+        // above run first, so a hidden review never goes public without rechecking them.
+        var existingReview = await dbContext.Reviews
+            .FirstOrDefaultAsync(
                 review => review.CompanyProfileId == companyId && review.CandidateId == candidate.Id,
                 cancellationToken)
             .ConfigureAwait(false);
 
-        if (alreadyReviewed)
+        if (existingReview is { IsDeleted: false })
             return ServiceResult<CompanyReviewDto>.Fail(
                 ServiceErrorType.Conflict, "You already reviewed this company.");
+
+        if (existingReview is not null)
+        {
+            // Unhiding is an edit: the pending-report freeze applies here too, enforced
+            // inside the UPDATE itself (NOT EXISTS) so a report committed between any
+            // check and the write cannot be bypassed.
+            var affected = await dbContext.Reviews
+                .Where(row => row.Id == existingReview.Id
+                    && row.CandidateId == candidate.Id
+                    && row.IsDeleted
+                    && !dbContext.ReviewReports.Any(
+                        report => report.ReviewId == existingReview.Id && report.Status == ReviewReportStatus.Pending)
+                    && dbContext.Applications.Any(application => application.CandidateId == candidate.Id
+                        && application.JobPosting.CompanyProfileId == companyId
+                        && (application.CurrentStatus == ApplicationStatus.Viewed
+                            || application.CurrentStatus == ApplicationStatus.Shortlisted
+                            || application.CurrentStatus == ApplicationStatus.Interviewing
+                            || application.CurrentStatus == ApplicationStatus.Offered
+                            || application.CurrentStatus == ApplicationStatus.Rejected))
+                    && !dbContext.Employers.Any(
+                        employer => employer.UserId == userId && employer.CompanyProfileId == companyId))
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(row => row.RatingScore, request.RatingScore)
+                    .SetProperty(row => row.ReviewText, reviewText)
+                    .SetProperty(row => row.IsDeleted, false)
+                    .SetProperty(row => row.DeletedAt, (DateTime?)null)
+                    .SetProperty(row => row.DeletedByAdminId, (string?)null)
+                    .SetProperty(row => row.DeletionReason, (string?)null),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (affected == 0)
+            {
+                // Discriminate why the atomic guard rejected the write.
+                var isOwnCompanyNow = await dbContext.Employers
+                    .AsNoTracking()
+                    .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == companyId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (isOwnCompanyNow)
+                    return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
+
+                if (!await HasQualifyingApplicationAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
+                    return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
+
+                var hasPendingReport = await dbContext.ReviewReports
+                    .AsNoTracking()
+                    .AnyAsync(
+                        report => report.ReviewId == existingReview.Id && report.Status == ReviewReportStatus.Pending,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return ServiceResult<CompanyReviewDto>.Fail(
+                    ServiceErrorType.Conflict,
+                    hasPendingReport ? PendingReportMessage : "This review changed concurrently; try again.");
+            }
+            await dbContext.Entry(existingReview).ReloadAsync(cancellationToken).ConfigureAwait(false);
+
+            logger.LogInformation("Candidate {CandidateId} resubmitted hidden review {ReviewId} for company {CompanyId}.", candidate.Id, existingReview.Id, companyId);
+            return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
+                existingReview.Id,
+                existingReview.RatingScore,
+                existingReview.ReviewText,
+                candidate.FullName,
+                existingReview.CreatedAt));
+        }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var review = new Review
@@ -226,13 +294,14 @@ public sealed class CompanyService(
         if (request.Reason == ReviewReportReason.Other && details is null)
             return ServiceResult.Fail(ServiceErrorType.Validation, "Describe the problem when choosing \"Other\".");
 
-        // Only reviews the public can currently see can be reported.
+        // Only reviews the public can currently see can be reported: visible, on a public
+        // company, and written by a still-active author (locked authors are not public).
         var review = await dbContext.Reviews
             .AsNoTracking()
             .Where(row => row.Id == reviewId
-                && !row.IsDeleted
                 && row.Company.Status == CompanyStatus.Approved
                 && row.Company.IsActive)
+            .Where(ReviewVisibility.IsPublic)
             .Select(row => new { row.Id, AuthorUserId = row.Candidate.UserId })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -288,6 +357,8 @@ public sealed class CompanyService(
     }
 
     private const string HiddenReviewMessage = "A moderator hid this review, so it cannot be changed.";
+    private const string PendingReportMessage =
+        "This review has pending reports and cannot be edited until a moderator resolves them.";
 
     public async Task<ServiceResult<CompanyReviewDto>> UpdateMyReviewAsync(
         string? userId,
@@ -311,20 +382,137 @@ public sealed class CompanyService(
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Candidate profile not found.");
 
         var review = await dbContext.Reviews
-            .FirstOrDefaultAsync(row => row.Id == reviewId && row.CandidateId == candidate.Id, cancellationToken)
+            .AsNoTracking()
+            .Where(row => row.Id == reviewId && row.CandidateId == candidate.Id)
+            .Select(row => new { row.Id, row.CompanyProfileId, row.IsDeleted, row.CreatedAt, row.RatingScore, row.ReviewText })
+            .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (review is null)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Review not found.");
+
+        // Create-time gates apply only when unhiding: a hidden review must pass them
+        // before going public again. Editing an already-public review is governed by
+        // ownership (above) and the pending-report freeze only — an author whose
+        // application was later withdrawn keeps editing their public review.
         if (review.IsDeleted)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, HiddenReviewMessage);
+        {
+            var isOwnCompany = await dbContext.Employers
+                .AsNoTracking()
+                .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == review.CompanyProfileId, cancellationToken)
+                .ConfigureAwait(false);
+            if (isOwnCompany)
+                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
 
-        review.RatingScore = request.RatingScore;
-        review.ReviewText = reviewText;
-        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            if (!await HasQualifyingApplicationAsync(candidate.Id, review.CompanyProfileId, cancellationToken).ConfigureAwait(false))
+                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
+        }
 
-        logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, review.Id);
+        // The write itself is guarded against the snapshot, so nothing that landed after
+        // the snapshot/gates above (a moderator hide, a withdrawal, an employer row, a
+        // pending report) can be overwritten. Visible and hidden updates differ:
+        // visible requires still-visible; hidden requires still-hidden plus the gates
+        // re-evaluated atomically (EXISTS qualifying application, NOT EXISTS own-company
+        // employer), plus the pending-report freeze in all cases.
+        var update = review.IsDeleted
+            ? dbContext.Reviews.Where(row => row.Id == reviewId
+                && row.CandidateId == candidate.Id
+                && row.IsDeleted
+                && !dbContext.ReviewReports.Any(
+                    report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending)
+                && dbContext.Applications.Any(application => application.CandidateId == candidate.Id
+                    && application.JobPosting.CompanyProfileId == review.CompanyProfileId
+                    && (application.CurrentStatus == ApplicationStatus.Viewed
+                        || application.CurrentStatus == ApplicationStatus.Shortlisted
+                        || application.CurrentStatus == ApplicationStatus.Interviewing
+                        || application.CurrentStatus == ApplicationStatus.Offered
+                        || application.CurrentStatus == ApplicationStatus.Rejected))
+                && !dbContext.Employers.Any(
+                    employer => employer.UserId == userId && employer.CompanyProfileId == review.CompanyProfileId))
+            : dbContext.Reviews.Where(row => row.Id == reviewId
+                && row.CandidateId == candidate.Id
+                && !row.IsDeleted
+                && !dbContext.ReviewReports.Any(
+                    report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending));
+        var affected = await update
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.RatingScore, request.RatingScore)
+                .SetProperty(row => row.ReviewText, reviewText)
+                .SetProperty(row => row.IsDeleted, false)
+                .SetProperty(row => row.DeletedAt, (DateTime?)null)
+                .SetProperty(row => row.DeletedByAdminId, (string?)null)
+                .SetProperty(row => row.DeletionReason, (string?)null),
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (affected == 0 && !review.IsDeleted)
+        {
+            // MySQL reports 0 *changed* rows for a no-op visible edit (same rating/text,
+            // deletion fields already null) even though the row matched. SQLite counts
+            // matched rows, masking this. One folded re-read decides no-op success: every
+            // condition (still visible, requested rating/text, owned, no pending report)
+            // is evaluated in that single statement, so a report landing after it cannot
+            // slip between separate checks and a false Ok.
+            var isNoOpSuccess = await dbContext.Reviews
+                .AsNoTracking()
+                .AnyAsync(row => row.Id == reviewId
+                    && row.CandidateId == candidate.Id
+                    && !row.IsDeleted
+                    && row.RatingScore == request.RatingScore
+                    && row.ReviewText == reviewText
+                    && !dbContext.ReviewReports.Any(
+                        report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (isNoOpSuccess)
+            {
+                logger.LogInformation("Candidate {CandidateId} edited review {ReviewId} (no changes).", candidate.Id, reviewId);
+                await ReloadTrackedReviewAsync(reviewId, cancellationToken).ConfigureAwait(false);
+                return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
+                    reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
+            }
+        }
+
+        if (affected == 0)
+        {
+            var hasPendingReport = await dbContext.ReviewReports
+                .AsNoTracking()
+                .AnyAsync(
+                    report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            if (review.IsDeleted)
+            {
+                var isOwnCompanyNow = await dbContext.Employers
+                    .AsNoTracking()
+                    .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == review.CompanyProfileId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (isOwnCompanyNow)
+                    return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
+
+                if (!await HasQualifyingApplicationAsync(candidate.Id, review.CompanyProfileId, cancellationToken).ConfigureAwait(false))
+                    return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
+            }
+
+            return ServiceResult<CompanyReviewDto>.Fail(
+                ServiceErrorType.Conflict,
+                hasPendingReport ? PendingReportMessage : "This review changed concurrently; try again.");
+        }
+
+        // ExecuteUpdate bypasses tracking: refresh a caller-tracked copy, if any, so a
+        // later SaveChanges on this context cannot replay stale values.
+        await ReloadTrackedReviewAsync(reviewId, cancellationToken).ConfigureAwait(false);
+
+        logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, reviewId);
         return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
-            review.Id, review.RatingScore, review.ReviewText, candidate.FullName, review.CreatedAt));
+            reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
+    }
+
+    private async Task ReloadTrackedReviewAsync(int reviewId, CancellationToken cancellationToken)
+    {
+        var tracked = dbContext.ChangeTracker.Entries<Review>()
+            .FirstOrDefault(entry => entry.Entity.Id == reviewId);
+        if (tracked is not null)
+            await tracked.ReloadAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ServiceResult> DeleteMyReviewAsync(
@@ -379,16 +567,27 @@ public sealed class CompanyService(
         "You can review a company only after applying to one of its jobs.";
 
     /// <summary>
-    /// Only candidates who applied to one of the company's jobs (any status, withdrawn included)
-    /// may review it, so reviews come from people who actually went through its hiring process.
+    /// Only candidates whose application to one of the company's jobs reached a meaningful
+    /// state may review it: the employer saw it (Viewed), advanced it (Shortlisted,
+    /// Interviewing, Offered) or rejected it. A bare Pending application and a Withdrawn
+    /// one never reached the company, so they do not qualify. Shared by create and eligibility.
     /// </summary>
-    private Task<bool> HasAppliedToCompanyAsync(int candidateId, int companyId, CancellationToken cancellationToken) =>
+    private Task<bool> HasQualifyingApplicationAsync(int candidateId, int companyId, CancellationToken cancellationToken) =>
         dbContext.Applications
             .AsNoTracking()
-            .AnyAsync(
-                application => application.CandidateId == candidateId
-                    && application.JobPosting.CompanyProfileId == companyId,
-                cancellationToken);
+            .AnyAsync(QualifyingApplication(candidateId, companyId), cancellationToken);
+
+    /// <summary>The qualifying-application predicate for the standalone gate query. The atomic
+    /// UPDATE guards inline the same predicate: EF client-evaluates a pre-built expression
+    /// nested inside another query instead of translating it as an EXISTS subquery.</summary>
+    private static Expression<Func<Application, bool>> QualifyingApplication(int candidateId, int companyId) =>
+        application => application.CandidateId == candidateId
+            && application.JobPosting.CompanyProfileId == companyId
+            && (application.CurrentStatus == ApplicationStatus.Viewed
+                || application.CurrentStatus == ApplicationStatus.Shortlisted
+                || application.CurrentStatus == ApplicationStatus.Interviewing
+                || application.CurrentStatus == ApplicationStatus.Offered
+                || application.CurrentStatus == ApplicationStatus.Rejected);
 
     public async Task<ServiceResult<ReviewEligibilityDto>> GetReviewEligibilityAsync(
         string? userId,
@@ -400,15 +599,15 @@ public sealed class CompanyService(
             return ServiceResult<ReviewEligibilityDto>.Fail(mine.ErrorType!.Value, mine.Errors);
 
         var existing = mine.Data!.FirstOrDefault();
-        if (existing is not null)
+        if (existing is not null && !existing.IsHidden)
         {
-            var reason = existing.IsHidden
-                ? "Your review was hidden by a moderator and cannot be changed."
-                : "You already reviewed this company.";
             return ServiceResult<ReviewEligibilityDto>.Ok(
-                new ReviewEligibilityDto(false, reason, existing));
+                new ReviewEligibilityDto(false, "You already reviewed this company.", existing));
         }
 
+        // Create-time gates run before the hidden-review early return below, mirroring
+        // CreateReviewAsync/UpdateMyReviewAsync: a hidden review is only reported as
+        // revisable when resubmitting it would pass the same gates.
         var companyIsPublic = await dbContext.CompanyProfiles
             .AsNoTracking()
             .Where(CompanyVisibility.IsPublic)
@@ -423,11 +622,36 @@ public sealed class CompanyService(
             .Select(row => row.Id)
             .FirstAsync(cancellationToken)
             .ConfigureAwait(false);
-        var hasApplied = await HasAppliedToCompanyAsync(candidateId, companyId, cancellationToken).ConfigureAwait(false);
 
-        return ServiceResult<ReviewEligibilityDto>.Ok(hasApplied
-            ? new ReviewEligibilityDto(true, null, null)
-            : new ReviewEligibilityDto(false, NeverAppliedMessage, null));
+        // Mirrors the create-time own-company rejection: insiders cannot review their own company.
+        var isOwnCompany = await dbContext.Employers
+            .AsNoTracking()
+            .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == companyId, cancellationToken)
+            .ConfigureAwait(false);
+        if (isOwnCompany)
+        {
+            return ServiceResult<ReviewEligibilityDto>.Ok(
+                new ReviewEligibilityDto(false, "You cannot review your own company.", existing));
+        }
+
+        var hasApplied = await HasQualifyingApplicationAsync(candidateId, companyId, cancellationToken).ConfigureAwait(false);
+        if (!hasApplied)
+        {
+            return ServiceResult<ReviewEligibilityDto>.Ok(
+                new ReviewEligibilityDto(false, NeverAppliedMessage, existing));
+        }
+
+        if (existing is not null)
+        {
+            // Hidden reviews can be revised and resubmitted on the same row (see UpdateMyReviewAsync).
+            return ServiceResult<ReviewEligibilityDto>.Ok(
+                new ReviewEligibilityDto(
+                    true,
+                    "Your review was hidden by a moderator. You can revise and resubmit it.",
+                    existing));
+        }
+
+        return ServiceResult<ReviewEligibilityDto>.Ok(new ReviewEligibilityDto(true, null, null));
     }
 
     public async Task<ServiceResult<IReadOnlyList<MyReviewDto>>> GetMyReviewsAsync(
@@ -464,7 +688,8 @@ public sealed class CompanyService(
                 review.RatingScore,
                 review.ReviewText,
                 review.CreatedAt,
-                review.IsDeleted))
+                review.IsDeleted,
+                review.IsDeleted ? review.DeletionReason : null))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -482,7 +707,8 @@ public sealed class CompanyService(
 
         var rows = await dbContext.Reviews
             .AsNoTracking()
-            .Where(review => companyIds.Contains(review.CompanyProfileId) && !review.IsDeleted)
+            .Where(review => companyIds.Contains(review.CompanyProfileId))
+            .Where(ReviewVisibility.IsPublic)
             .GroupBy(review => review.CompanyProfileId)
             .Select(group => new
             {

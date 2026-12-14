@@ -35,7 +35,8 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
 
         // Get total count of non-deleted reviews
         var totalCount = await db.Reviews
-            .Where(r => r.CompanyProfileId == companyId && !r.IsDeleted)
+            .Where(r => r.CompanyProfileId == companyId)
+            .Where(global::hotjob.Models.ReviewVisibility.IsPublic)
             .CountAsync(cancellationToken);
 
         // Get paginated reviews
@@ -45,7 +46,8 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
             : await db.Reviews
             .AsNoTracking()
             .Include(r => r.Candidate).ThenInclude(c => c.User)
-            .Where(r => r.CompanyProfileId == companyId && !r.IsDeleted)
+            .Where(r => r.CompanyProfileId == companyId)
+            .Where(global::hotjob.Models.ReviewVisibility.IsPublic)
             .OrderByDescending(r => r.CreatedAt)
             .Skip((int)offset)
             .Take(pageSize)
@@ -84,7 +86,8 @@ public sealed class ReviewService(ApplicationDbContext db, ILogger<ReviewService
         // Aggregate in the database: at most one row per star value comes back.
         var groups = await db.Reviews
             .AsNoTracking()
-            .Where(r => r.CompanyProfileId == companyId && !r.IsDeleted)
+            .Where(r => r.CompanyProfileId == companyId)
+            .Where(global::hotjob.Models.ReviewVisibility.IsPublic)
             .GroupBy(r => r.RatingScore)
             .Select(group => new { Score = group.Key, Count = group.Count() })
             .ToListAsync(cancellationToken);

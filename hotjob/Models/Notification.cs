@@ -10,6 +10,8 @@ public static class NotificationKinds
 
     public const string ApplicationSubmitted = "ApplicationSubmitted";
     public const string ApplicationWithdrawn = "ApplicationWithdrawn";
+    /// <summary>A candidate's personal data was erased; their (kept) application has no personal data.</summary>
+    public const string ApplicationErased = "ApplicationErased";
     public const string ApplicationStatusChanged = "ApplicationStatusChanged";
     public const string InterviewScheduled = "InterviewScheduled";
     public const string InterviewUpdated = "InterviewUpdated";
@@ -36,6 +38,9 @@ public static class NotificationKinds
 
     /// <summary>An administrator announcement sent to a group of users.</summary>
     public const string Broadcast = "Broadcast";
+
+    /// <summary>An administrator hid the recipient's own company review.</summary>
+    public const string ReviewHidden = "ReviewHidden";
 }
 
 /// <summary>In-app notification for a user.</summary>

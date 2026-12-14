@@ -458,7 +458,16 @@ public sealed class MembershipNotificationTests
         Assert.Equal(
             decision == "approve" ? MembershipStatus.Active : MembershipStatus.Rejected,
             (await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.Id == team.MemberId)).MembershipStatus);
-        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        if (path == "admin")
+        {
+            // EmployerAdmin stages unconditionally (appears on unlock); push stays gated.
+            var staged = Assert.Single(fx.Db.Notifications.AsNoTracking());
+            Assert.Equal(team.MemberUserId, staged.UserId);
+        }
+        else
+        {
+            Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        }
         Assert.Empty(push.UserIds);
         if (path == "admin")
             Assert.Single(fx.Db.AdminAuditLogs.AsNoTracking());

@@ -21,7 +21,10 @@ public sealed class ReviewCreateTests
     {
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, $"{Guid.NewGuid():N}@example.com");
         var company = await MatchTestData.CreateCompanyAsync(fx);
-        await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        var application = await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
+        application.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Viewed;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
         return (candidate, company);
     }
 

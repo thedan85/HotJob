@@ -1,5 +1,4 @@
 using hotjob.Data;
-using hotjob.Models.Users;
 using Microsoft.AspNetCore.Components.Server.Circuits;
 using Microsoft.EntityFrameworkCore;
 
@@ -63,17 +62,12 @@ public sealed class AccountStatusCircuitHandler(
             .Select(user => new { user.IsActive, user.SecurityStamp })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        var employer = await db.Employers
-            .AsNoTracking()
-            .Where(employer => employer.UserId == userId)
-            .Select(employer => new { employer.MembershipStatus, employer.IsActive, CompanyIsActive = employer.Company.IsActive })
-            .FirstOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
-        // Pending membership is exempt: a candidate who joined a company by ID is waiting on
-        // owner approval and keeps candidate access (employer actions stay guard-gated).
-        var employerBlocked = employer is not null
-            && (employer.MembershipStatus == MembershipStatus.Rejected || !employer.IsActive || !employer.CompanyIsActive);
-        if (account is { IsActive: true } && !employerBlocked && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
+        // Employer state never signs the circuit out: Pending/Rejected memberships,
+        // employer-deactivated rows and even a deactivated company all keep candidate
+        // access (employer actions stay guard-gated) so affected users can reach
+        // BecomeEmployer and reapply. Only a disabled/deleted account or a rotated
+        // security stamp ends the session.
+        if (account is { IsActive: true } && SessionStamp.Matches(tokens!.StampFingerprint, account.SecurityStamp))
             return true;
 
         // Snapshot-guarded: a session replaced during the DB read (even for the

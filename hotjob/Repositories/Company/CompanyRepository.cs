@@ -110,9 +110,9 @@ public sealed class CompanyRepository(ApplicationDbContext dbContext) : ICompany
             .AsNoTracking()
             .Include(review => review.Candidate)
             .Where(review => review.CompanyProfileId == companyId
-                && !review.IsDeleted
                 && review.Company.Status == CompanyStatus.Approved
-                && review.Company.IsActive);
+                && review.Company.IsActive)
+            .Where(ReviewVisibility.IsPublic);
 
         var total = await query.CountAsync(cancellationToken);
         var offset = (long)(page - 1) * pageSize;

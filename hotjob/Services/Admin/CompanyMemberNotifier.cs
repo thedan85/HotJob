@@ -10,7 +10,63 @@ namespace hotjob.Services.Admin;
 internal static class CompanyMemberNotifier
 {
     /// <summary>
-    /// Stages one notification per Active, non-deactivated membership (pending/rejected members are not told).
+    /// The one company-audience definition: employer rows that are still active, whose
+    /// user account is active, and whose membership is Active. Pending/Rejected members
+    /// and deactivated rows or accounts never receive company-audience notices.
+    /// Owner exception, deliberately narrow: when <paramref name="includeLimboOwners"/>
+    /// is set — company decisions only (CompanyAdminService approve/reject/suspend/
+    /// reactivate) — an owner row (IsOwner) also receives the notice while its membership
+    /// is still limbo (Pending/Rejected), because the owner is accountable for the
+    /// company decision itself. Every other audience (application notices carrying
+    /// candidate name/resume title, job notices, broadcasts, erasure notices) passes
+    /// <c>false</c>: a Pending owner is barred from employer actions and must not
+    /// receive candidate PII or general announcements.
+    /// </summary>
+    public static IQueryable<string> CompanyRecipientQuery(
+        ApplicationDbContext dbContext, int companyId, bool includeLimboOwners = false) =>
+        dbContext.Employers
+            .Where(employer => employer.CompanyProfileId == companyId
+                && employer.IsActive
+                && (employer.MembershipStatus == MembershipStatus.Active
+                    || (includeLimboOwners && employer.IsOwner))
+                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
+            .Select(employer => employer.UserId);
+
+    /// <summary>Distinct recipient user ids for <paramref name="companyId"/>, per <see cref="CompanyRecipientQuery"/>.</summary>
+    public static async Task<List<string>> ResolveCompanyRecipientIdsAsync(
+        ApplicationDbContext dbContext,
+        int companyId,
+        CancellationToken cancellationToken,
+        bool includeLimboOwners = false) =>
+        (await CompanyRecipientQuery(dbContext, companyId, includeLimboOwners)
+            .ToListAsync(cancellationToken))
+        .Distinct(StringComparer.Ordinal)
+        .ToList();
+
+    /// <summary>Stages one notification for a single known recipient; the caller saves.</summary>
+    public static void StageForUser(
+        ApplicationDbContext dbContext,
+        string userId,
+        string kind,
+        string title,
+        string content,
+        int? relatedJobId,
+        DateTime now)
+    {
+        dbContext.Notifications.Add(new Notification
+        {
+            UserId = userId,
+            Title = NotificationText.Title(title),
+            Content = NotificationText.Content(content),
+            Kind = kind,
+            RelatedJobPostingId = relatedJobId,
+            IsRead = false,
+            CreatedAt = now
+        });
+    }
+
+    /// <summary>
+    /// Stages one notification per company recipient (see <see cref="CompanyRecipientQuery"/>).
     /// Changes are only staged; the caller saves.
     /// </summary>
     public static async Task<int> StageForActiveMembersAsync(
@@ -46,30 +102,10 @@ internal static class CompanyMemberNotifier
         DateTime now,
         CancellationToken cancellationToken)
     {
-        var recipientIds = await dbContext.Employers
-            .Where(employer => employer.CompanyProfileId == companyId
-                && employer.MembershipStatus == MembershipStatus.Active
-                && employer.IsActive
-                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
-            .Select(employer => employer.UserId)
-            .Distinct()
-            .ToListAsync(cancellationToken);
-
-        content = NotificationText.Content(content);
+        var recipientIds = await ResolveCompanyRecipientIdsAsync(dbContext, companyId, cancellationToken);
 
         foreach (var recipientId in recipientIds)
-        {
-            dbContext.Notifications.Add(new Notification
-            {
-                UserId = recipientId,
-                Title = title,
-                Content = content,
-                Kind = kind,
-                RelatedJobPostingId = relatedJobId,
-                IsRead = false,
-                CreatedAt = now
-            });
-        }
+            StageForUser(dbContext, recipientId, kind, title, content, relatedJobId, now);
 
         return (recipientIds.Count, recipientIds);
     }

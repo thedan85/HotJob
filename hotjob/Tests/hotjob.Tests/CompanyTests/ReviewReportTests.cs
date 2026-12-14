@@ -77,6 +77,23 @@ public sealed class ReviewReportTests
     }
 
     [Fact]
+    public async Task LockedAuthorsReview_CannotBeReported()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seeded = await SeedReviewAsync(fx);
+        var author = await fx.Db.Users.SingleAsync(u => u.Id == seeded.Author.UserId);
+        author.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var reporter = await fx.SeedUserAsync("reporter@example.com");
+
+        var result = await CompanyService(fx).ReportReviewAsync(reporter.Id, seeded.Review.Id, Spam());
+
+        Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+        Assert.Empty(await fx.Db.ReviewReports.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
     public async Task HiddenReview_CannotBeReported()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -140,6 +157,57 @@ public sealed class ReviewReportTests
             Assert.NotNull(report.ResolvedAt);
         });
         Assert.Empty((await fx.CreateReviewAdminService().ListAsync(reportedOnly: true)).Data!.Items);
+    }
+
+    [Fact]
+    public async Task HidingAReview_RequiresANonEmptyReason()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var seeded = await SeedReviewAsync(fx);
+
+        var blank = await fx.CreateReviewAdminService().DeleteAsync(seeded.Review.Id, adminId, "   ");
+        var missing = await fx.CreateReviewAdminService().DeleteAsync(seeded.Review.Id, adminId);
+        var tooLong = await fx.CreateReviewAdminService().DeleteAsync(seeded.Review.Id, adminId, new string('a', 501));
+
+        Assert.Equal(ServiceErrorType.Validation, blank.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, missing.ErrorType);
+        Assert.Equal(ServiceErrorType.Validation, tooLong.ErrorType);
+        Assert.False((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
+        Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+
+        // Blank reason is Validation even when the review is already hidden.
+        Assert.True((await fx.CreateReviewAdminService().DeleteAsync(seeded.Review.Id, adminId, "Spam")).Success);
+        fx.Db.ChangeTracker.Clear();
+        var blankOnHidden = await fx.CreateReviewAdminService().DeleteAsync(seeded.Review.Id, adminId, "  ");
+        Assert.Equal(ServiceErrorType.Validation, blankOnHidden.ErrorType);
+    }
+
+    [Fact]
+    public async Task HidingAReview_NotifiesAuthorWithReasonInSameWriteAndPushesAfterCommit()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var seeded = await SeedReviewAsync(fx);
+        var push = new RecordingBroadcaster();
+        var service = new hotjob.Services.Admin.ReviewAdminService(
+            fx.Db, fx.CreateAuditService(), Microsoft.Extensions.Logging.Abstractions.NullLogger<hotjob.Services.Admin.ReviewAdminService>.Instance, push);
+
+        var hidden = await service.DeleteAsync(seeded.Review.Id, adminId, "  Spam links  ");
+
+        Assert.True(hidden.Success, string.Join("; ", hidden.Errors));
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync();
+        Assert.True(stored.IsDeleted);
+        Assert.Equal("Spam links", stored.DeletionReason);
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(seeded.Author.UserId, note.UserId);
+        Assert.Equal(NotificationKinds.ReviewHidden, note.Kind);
+        Assert.Contains("Spam links", note.Content);
+        Assert.Equal(new[] { seeded.Author.UserId }, push.UserIds);
+        // The author also sees the reason on their own review list.
+        var mine = Assert.Single((await CompanyService(fx).GetMyReviewsAsync(seeded.Author.UserId)).Data!);
+        Assert.True(mine.IsHidden);
+        Assert.Equal("Spam links", mine.DeletionReason);
     }
 
     [Fact]

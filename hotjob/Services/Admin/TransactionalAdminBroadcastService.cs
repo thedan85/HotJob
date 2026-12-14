@@ -350,12 +350,8 @@ public sealed class TransactionalAdminBroadcastService(
         IQueryable<string> query;
         if (TryParseCompanyAudience(audience, out var companyId))
         {
-            query = db.Employers
-                .Where(employer => employer.CompanyProfileId == companyId
-                    && employer.MembershipStatus == MembershipStatus.Active
-                    && employer.IsActive
-                    && db.Users.Any(user => user.Id == employer.UserId && user.IsActive))
-                .Select(employer => employer.UserId);
+            // Shared company-audience definition, strict audience: no owner-limbo exception.
+            query = CompanyMemberNotifier.CompanyRecipientQuery(db, companyId, includeLimboOwners: false);
         }
         else
         {

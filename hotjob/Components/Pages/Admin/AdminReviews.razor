@@ -126,7 +126,7 @@
                                                 <td colspan="6">
                                                     <div class="admin-reject-form">
                                                         <label class="workspace-field">
-                                                            <span>@(decision == Decision.Hide ? "Reason for hiding (optional, shown to moderators)" : "Note on why the review stays (optional)")</span>
+                                                            <span>@(decision == Decision.Hide ? "Reason for hiding (required, shown to the author)" : "Note on why the review stays (optional)")</span>
                                                             <textarea @bind="note" maxlength="500" rows="2"></textarea>
                                                         </label>
                                                         <div class="workspace-toolbar-actions">
@@ -310,6 +310,11 @@
             }
 
             var text = string.IsNullOrWhiteSpace(note) ? null : note.Trim();
+            if (decision == Decision.Hide && text is null)
+            {
+                actionMessage = "A reason is required to hide a review.";
+                return;
+            }
             var result = decision == Decision.Hide
                 ? await ReviewAdminService.DeleteAsync(reviewId, adminId, text)
                 : await ReviewAdminService.DismissReportsAsync(reviewId, adminId, text);
