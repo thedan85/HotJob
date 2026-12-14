@@ -150,7 +150,8 @@ public sealed class CompanyAdminService(
             .ToListAsync(cancellationToken);
 
         var reviews = dbContext.Reviews.AsNoTracking()
-            .Where(review => review.CompanyProfileId == companyId && !review.IsDeleted);
+            .Where(review => review.CompanyProfileId == companyId)
+            .Where(ReviewVisibility.IsPublic);
         var reviewCount = await reviews.CountAsync(cancellationToken);
         double? averageRating = reviewCount == 0
             ? null
@@ -394,17 +395,10 @@ public sealed class CompanyAdminService(
         CancellationToken cancellationToken)
     {
         // Resolve the audience before the write: suspension and rejection must not
-        // filter out the very members the decision affects. Dedupe by ordinal id.
-        var recipients = (await dbContext.Employers
-                .AsNoTracking()
-                .Where(employer => employer.CompanyProfileId == original.Id
-                    && employer.IsActive
-                    && (employer.IsOwner || employer.MembershipStatus == MembershipStatus.Active)
-                    && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
-                .Select(employer => employer.UserId)
-                .ToListAsync(cancellationToken))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        // filter out the very members the decision affects. Shared company-audience
+        // definition (with the owner-limbo exception) lives in CompanyMemberNotifier.
+        var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+            dbContext, original.Id, cancellationToken);
 
         var lostRace = false;
         try
@@ -429,15 +423,7 @@ public sealed class CompanyAdminService(
 
                 foreach (var userId in recipients)
                 {
-                    dbContext.Notifications.Add(new Notification
-                    {
-                        UserId = userId,
-                        Title = title,
-                        Content = content,
-                        Kind = kind,
-                        IsRead = false,
-                        CreatedAt = now
-                    });
+                    CompanyMemberNotifier.StageForUser(dbContext, userId, kind, title, content, relatedJobId: null, now);
                 }
                 await dbContext.SaveChangesAsync(cancellationToken);
 

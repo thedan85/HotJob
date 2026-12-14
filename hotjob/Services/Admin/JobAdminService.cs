@@ -185,15 +185,14 @@ public sealed class JobAdminService(
                 throw new DbUpdateConcurrencyException("Job changed concurrently.");
             }
             await ReloadTrackedJobAsync(jobId, cancellationToken);
-            // Approval does not publish: tell the employers so the job does not sit idle (it can be
-            // reviewed again after edits, so no job id here: Kind + job id must stay unique).
+            // Approval does not publish: tell the employers so the job does not sit idle.
             recipients = (await CompanyMemberNotifier.StageForActiveMembersWithRecipientsAsync(
                 dbContext,
                 job.CompanyProfileId,
                 NotificationKinds.JobReview,
                 "Job approved",
                 $"\"{job.Title}\" was approved. Publish it from My jobs to show it to candidates.",
-                relatedJobId: null,
+                relatedJobId: job.Id,
                 now,
                 cancellationToken)).Recipients;
             await dbContext.SaveChangesAsync(cancellationToken);
@@ -261,7 +260,7 @@ public sealed class JobAdminService(
                 NotificationKinds.JobReview,
                 "Job rejected",
                 $"\"{job.Title}\" was rejected by an administrator. Reason: {trimmed}",
-                relatedJobId: null,
+                relatedJobId: job.Id,
                 now,
                 cancellationToken)).Recipients;
             await dbContext.SaveChangesAsync(cancellationToken);

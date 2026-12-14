@@ -145,7 +145,7 @@ public sealed class InterviewService(
                     Content = NotificationText.InterviewContent(
                         NotificationKinds.InterviewScheduled, jobTitle, addedInterview),
                     Kind = NotificationKinds.InterviewScheduled,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = app.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -373,7 +373,7 @@ public sealed class InterviewService(
                     Title = title,
                     Content = NotificationText.InterviewContent(kind, jobTitle, replacement),
                     Kind = kind,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = current.Application.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };

@@ -191,7 +191,7 @@ public sealed class ApplicationStatusNotificationTests
         var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
         Assert.Equal(candidateUserId, note.UserId);
         Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
-        Assert.Null(note.RelatedJobPostingId);
+        Assert.Equal(job.Id, note.RelatedJobPostingId);
         Assert.Equal(Clock.UtcDateTime, note.CreatedAt);
         Assert.False(note.IsRead);
         Assert.InRange(note.Title.Length, 1, 200);

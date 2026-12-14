@@ -206,7 +206,9 @@ public sealed class InterviewNotificationTests
             note => note.Kind == NotificationKinds.InterviewScheduled);
         Assert.Equal(candidateUserId, scheduled.UserId);
         Assert.Equal("Interview scheduled", scheduled.Title);
-        Assert.Null(scheduled.RelatedJobPostingId);
+        Assert.Equal(
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == applicationId).Select(a => a.JobPostingId).SingleAsync(),
+            scheduled.RelatedJobPostingId);
         Assert.Equal(Clock.UtcDateTime, scheduled.CreatedAt);
         Assert.False(scheduled.IsRead);
         Assert.Contains("Round 4", scheduled.Content!);

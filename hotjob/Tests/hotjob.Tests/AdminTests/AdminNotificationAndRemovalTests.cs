@@ -482,6 +482,24 @@ public sealed class AdminNotificationAndRemovalTests
         }
     }
 
+    [Fact]
+    public async Task CompanyRecipientResolver_OwnerInLimboReceivesCompanyNotices_PendingNonOwnerDoesNot()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (company, owner, pending, _) = await SeedPendingCompanyAsync(fx);
+        // Owner exception: the owner still receives company decisions while the
+        // membership row is limbo (Pending); a pending non-owner does not.
+        owner.MembershipStatus = MembershipStatus.Pending;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var recipients = await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+            fx.Db, company.Id, default);
+
+        Assert.Equal(new[] { owner.UserId }, recipients);
+        Assert.DoesNotContain(pending.UserId, recipients);
+    }
+
     private sealed class RecordingBroadcaster : hotjob.Services.Notifications.INotificationBroadcaster
     {
         private readonly List<(string UserId, string Title)> entries = [];

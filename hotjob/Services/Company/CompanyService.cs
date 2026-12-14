@@ -3,6 +3,7 @@ using hotjob.Data;
 using hotjob.DTOs.Company;
 using hotjob.DTOs.Job;
 using hotjob.Models;
+using hotjob.Models.Application;
 using hotjob.Models.Users;
 using hotjob.Repositories.Company;
 using hotjob.Services.Common;
@@ -78,7 +79,8 @@ public sealed class CompanyService(
         var ownerName = await repository.GetOwnerNameAsync(id, cancellationToken);
         var rating = await dbContext.Reviews
             .AsNoTracking()
-            .Where(review => review.CompanyProfileId == id && !review.IsDeleted)
+            .Where(review => review.CompanyProfileId == id)
+            .Where(ReviewVisibility.IsPublic)
             .GroupBy(review => review.CompanyProfileId)
             .Select(group => new
             {
@@ -154,6 +156,38 @@ public sealed class CompanyService(
         if (!companyExists)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Company not found.");
 
+        // A hidden review does not permanently consume the one-review slot: resubmitting
+        // revises that same row (audit trail kept) and makes it public again. Checked
+        // before the fresh-write gates below, mirroring the edit path.
+        var existingReview = await dbContext.Reviews
+            .FirstOrDefaultAsync(
+                review => review.CompanyProfileId == companyId && review.CandidateId == candidate.Id,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        if (existingReview is { IsDeleted: false })
+            return ServiceResult<CompanyReviewDto>.Fail(
+                ServiceErrorType.Conflict, "You already reviewed this company.");
+
+        if (existingReview is not null)
+        {
+            existingReview.RatingScore = request.RatingScore;
+            existingReview.ReviewText = reviewText;
+            existingReview.IsDeleted = false;
+            existingReview.DeletedAt = null;
+            existingReview.DeletedByAdminId = null;
+            existingReview.DeletionReason = null;
+            await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            logger.LogInformation("Candidate {CandidateId} resubmitted hidden review {ReviewId} for company {CompanyId}.", candidate.Id, existingReview.Id, companyId);
+            return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
+                existingReview.Id,
+                existingReview.RatingScore,
+                existingReview.ReviewText,
+                candidate.FullName,
+                existingReview.CreatedAt));
+        }
+
         // A dual-profile user must not review (or boost) their own company.
         var isOwnCompany = await dbContext.Employers
             .AsNoTracking()
@@ -162,19 +196,8 @@ public sealed class CompanyService(
         if (isOwnCompany)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, "You cannot review your own company.");
 
-        if (!await HasAppliedToCompanyAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
+        if (!await HasQualifyingApplicationAsync(candidate.Id, companyId, cancellationToken).ConfigureAwait(false))
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Validation, NeverAppliedMessage);
-
-        var alreadyReviewed = await dbContext.Reviews
-            .AsNoTracking()
-            .AnyAsync(
-                review => review.CompanyProfileId == companyId && review.CandidateId == candidate.Id,
-                cancellationToken)
-            .ConfigureAwait(false);
-
-        if (alreadyReviewed)
-            return ServiceResult<CompanyReviewDto>.Fail(
-                ServiceErrorType.Conflict, "You already reviewed this company.");
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
         var review = new Review
@@ -288,6 +311,8 @@ public sealed class CompanyService(
     }
 
     private const string HiddenReviewMessage = "A moderator hid this review, so it cannot be changed.";
+    private const string PendingReportMessage =
+        "This review has pending reports and cannot be edited until a moderator resolves them.";
 
     public async Task<ServiceResult<CompanyReviewDto>> UpdateMyReviewAsync(
         string? userId,
@@ -315,11 +340,30 @@ public sealed class CompanyService(
             .ConfigureAwait(false);
         if (review is null)
             return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.NotFound, "Review not found.");
-        if (review.IsDeleted)
-            return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, HiddenReviewMessage);
+
+        // Hidden reviews can be revised and resubmitted on the same row. The pending-report
+        // freeze below must not block that resubmit itself: reports on a hidden review were
+        // already decided when it was hidden.
+        if (!review.IsDeleted)
+        {
+            var hasPendingReport = await dbContext.ReviewReports
+                .AsNoTracking()
+                .AnyAsync(
+                    report => report.ReviewId == review.Id && report.Status == ReviewReportStatus.Pending,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (hasPendingReport)
+                return ServiceResult<CompanyReviewDto>.Fail(ServiceErrorType.Conflict, PendingReportMessage);
+        }
 
         review.RatingScore = request.RatingScore;
         review.ReviewText = reviewText;
+        // Resubmitting a hidden review makes it public again on the same row; the
+        // moderator's hide entry stays in the audit log. No-op for visible reviews.
+        review.IsDeleted = false;
+        review.DeletedAt = null;
+        review.DeletedByAdminId = null;
+        review.DeletionReason = null;
         await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, review.Id);
@@ -379,15 +423,22 @@ public sealed class CompanyService(
         "You can review a company only after applying to one of its jobs.";
 
     /// <summary>
-    /// Only candidates who applied to one of the company's jobs (any status, withdrawn included)
-    /// may review it, so reviews come from people who actually went through its hiring process.
+    /// Only candidates whose application to one of the company's jobs reached a meaningful
+    /// state may review it: the employer saw it (Viewed), advanced it (Shortlisted,
+    /// Interviewing, Offered) or rejected it. A bare Pending application and a Withdrawn
+    /// one never reached the company, so they do not qualify. Shared by create and eligibility.
     /// </summary>
-    private Task<bool> HasAppliedToCompanyAsync(int candidateId, int companyId, CancellationToken cancellationToken) =>
+    private Task<bool> HasQualifyingApplicationAsync(int candidateId, int companyId, CancellationToken cancellationToken) =>
         dbContext.Applications
             .AsNoTracking()
             .AnyAsync(
                 application => application.CandidateId == candidateId
-                    && application.JobPosting.CompanyProfileId == companyId,
+                    && application.JobPosting.CompanyProfileId == companyId
+                    && (application.CurrentStatus == ApplicationStatus.Viewed
+                        || application.CurrentStatus == ApplicationStatus.Shortlisted
+                        || application.CurrentStatus == ApplicationStatus.Interviewing
+                        || application.CurrentStatus == ApplicationStatus.Offered
+                        || application.CurrentStatus == ApplicationStatus.Rejected),
                 cancellationToken);
 
     public async Task<ServiceResult<ReviewEligibilityDto>> GetReviewEligibilityAsync(
@@ -400,13 +451,19 @@ public sealed class CompanyService(
             return ServiceResult<ReviewEligibilityDto>.Fail(mine.ErrorType!.Value, mine.Errors);
 
         var existing = mine.Data!.FirstOrDefault();
+        if (existing is not null && !existing.IsHidden)
+        {
+            return ServiceResult<ReviewEligibilityDto>.Ok(
+                new ReviewEligibilityDto(false, "You already reviewed this company.", existing));
+        }
         if (existing is not null)
         {
-            var reason = existing.IsHidden
-                ? "Your review was hidden by a moderator and cannot be changed."
-                : "You already reviewed this company.";
+            // Hidden reviews can be revised and resubmitted on the same row (see UpdateMyReviewAsync).
             return ServiceResult<ReviewEligibilityDto>.Ok(
-                new ReviewEligibilityDto(false, reason, existing));
+                new ReviewEligibilityDto(
+                    true,
+                    "Your review was hidden by a moderator. You can revise and resubmit it.",
+                    existing));
         }
 
         var companyIsPublic = await dbContext.CompanyProfiles
@@ -423,7 +480,19 @@ public sealed class CompanyService(
             .Select(row => row.Id)
             .FirstAsync(cancellationToken)
             .ConfigureAwait(false);
-        var hasApplied = await HasAppliedToCompanyAsync(candidateId, companyId, cancellationToken).ConfigureAwait(false);
+
+        // Mirrors the create-time own-company rejection: insiders cannot review their own company.
+        var isOwnCompany = await dbContext.Employers
+            .AsNoTracking()
+            .AnyAsync(employer => employer.UserId == userId && employer.CompanyProfileId == companyId, cancellationToken)
+            .ConfigureAwait(false);
+        if (isOwnCompany)
+        {
+            return ServiceResult<ReviewEligibilityDto>.Ok(
+                new ReviewEligibilityDto(false, "You cannot review your own company.", null));
+        }
+
+        var hasApplied = await HasQualifyingApplicationAsync(candidateId, companyId, cancellationToken).ConfigureAwait(false);
 
         return ServiceResult<ReviewEligibilityDto>.Ok(hasApplied
             ? new ReviewEligibilityDto(true, null, null)
@@ -464,7 +533,8 @@ public sealed class CompanyService(
                 review.RatingScore,
                 review.ReviewText,
                 review.CreatedAt,
-                review.IsDeleted))
+                review.IsDeleted,
+                review.IsDeleted ? review.DeletionReason : null))
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
@@ -482,7 +552,8 @@ public sealed class CompanyService(
 
         var rows = await dbContext.Reviews
             .AsNoTracking()
-            .Where(review => companyIds.Contains(review.CompanyProfileId) && !review.IsDeleted)
+            .Where(review => companyIds.Contains(review.CompanyProfileId))
+            .Where(ReviewVisibility.IsPublic)
             .GroupBy(review => review.CompanyProfileId)
             .Select(group => new
             {

@@ -203,7 +203,7 @@ public sealed class AccountLockSafetyTests
     }
 
     [Fact]
-    public async Task Circuit_SignsOutEmployerWhoseMembershipWasRejected()
+    public async Task Circuit_KeepsEmployerWhoseMembershipWasRejectedSignedInAsCandidate()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await fx.SeedUserAsync("boss@example.com", role: AppRoles.Employer);
@@ -228,8 +228,10 @@ public sealed class AccountLockSafetyTests
         employer.MembershipStatus = MembershipStatus.Rejected;
         await fx.Db.SaveChangesAsync();
 
-        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
-        Assert.False(session.IsAuthenticated);
+        // Rejected employers stay signed in as candidates so they can reach
+        // BecomeEmployer and reapply; employer pages stay guard-gated.
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
     }
 
     [Fact]
@@ -304,15 +306,15 @@ public sealed class AccountLockSafetyTests
     }
 
     [Fact]
-    public async Task Circuit_SignsOutSuspendedEmployer()
+    public async Task Circuit_KeepsSuspendedEmployerSignedInAsCandidate()
     {
         await using var fx = await TestFixture.CreateAsync();
         var user = await SeedEmployerUserAsync(fx, "suspended-boss@example.com", MembershipStatus.Active, employerActive: false);
         var (handler, session, provider) = CreateCircuit(fx);
         Assert.True(provider.SignIn(Tokens(fx, user)));
 
-        Assert.False(await handler.RevalidateAsync(CancellationToken.None));
-        Assert.False(session.IsAuthenticated);
+        Assert.True(await handler.RevalidateAsync(CancellationToken.None));
+        Assert.True(session.IsAuthenticated);
     }
 
     [Fact]

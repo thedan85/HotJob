@@ -248,7 +248,7 @@ public sealed class ApplicantService(
                     Title = title,
                     Content = content,
                     Kind = NotificationKinds.ApplicationStatusChanged,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = app.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };

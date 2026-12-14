@@ -49,7 +49,8 @@ public sealed record MyReviewDto(
     int RatingScore,
     string? ReviewText,
     DateTime CreatedAt,
-    bool IsHidden);
+    bool IsHidden,
+    string? DeletionReason = null);
 
 /// <summary>A signed-in user's report that a review breaks the rules.</summary>
 public sealed class ReportReviewRequest

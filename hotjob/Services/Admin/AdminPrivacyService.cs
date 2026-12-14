@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
+using hotjob.Models;
 using hotjob.Models.Admin;
 using hotjob.Models.Application;
 using hotjob.Models.Users;
@@ -9,6 +10,7 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
 using hotjob.Services.ML;
+using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -36,7 +38,8 @@ public sealed class AdminPrivacyService(
     ICvFileStorage cvFileStorage,
     ILogger<AdminPrivacyService> logger,
     TimeProvider? timeProvider = null,
-    IMatchScoreService? matchScoreService = null) : IAdminPrivacyService
+    IMatchScoreService? matchScoreService = null,
+    INotificationBroadcaster? broadcaster = null) : IAdminPrivacyService
 {
     public const string AnonymizedName = "Deleted user";
     public const string RemovedResumeTitle = "Removed resume";
@@ -127,6 +130,7 @@ public sealed class AdminPrivacyService(
             .ToList();
 
         var becameActiveMember = false;
+        var erasurePushes = new List<(string UserId, string Title)>();
         var filesToDelete = new List<string>(files);
         var applicationsScrubbed = 0;
         var applicationsWithdrawn = 0;
@@ -229,6 +233,36 @@ public sealed class AdminPrivacyService(
                         && notification.Content.StartsWith(namedPrefix)
                         && (notification.RelatedJobPostingId == null || notification.RelatedJobPostingId == jobId))
                     .ExecuteUpdateAsync(setters => setters.SetProperty(notification => notification.Content, neutral), cancellationToken);
+            }
+
+            // Fresh withdrawal/erasure notices for every employer whose open application
+            // was just withdrawn here, in addition to scrubbing the old "applied" text above.
+            // Company audience comes from the shared resolver; staged in this transaction.
+            if (openApplications.Count > 0)
+            {
+                var withdrawnJobIds = openApplications.Select(application => application.JobPostingId).Distinct().ToList();
+                var withdrawnJobs = await dbContext.JobPostings
+                    .AsNoTracking()
+                    .Where(job => withdrawnJobIds.Contains(job.Id))
+                    .Select(job => new { job.Id, job.Title, job.CompanyProfileId })
+                    .ToListAsync(cancellationToken);
+                foreach (var withdrawnJob in withdrawnJobs)
+                {
+                    var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+                        dbContext, withdrawnJob.CompanyProfileId, cancellationToken);
+                    foreach (var recipientId in recipients)
+                    {
+                        CompanyMemberNotifier.StageForUser(
+                            dbContext,
+                            recipientId,
+                            NotificationKinds.ApplicationWithdrawn,
+                            "Application withdrawn",
+                            $"A candidate withdrew their application for \"{withdrawnJob.Title}\" because their personal data was erased.",
+                            withdrawnJob.Id,
+                            now);
+                        erasurePushes.Add((recipientId, "Application withdrawn"));
+                    }
+                }
             }
 
             // Re-read every employer row for this user in-tx: rows created or approved in the
@@ -369,6 +403,22 @@ public sealed class AdminPrivacyService(
         catch (DbUpdateConcurrencyException) when (becameActiveMember)
         {
             return Fail(ServiceErrorType.Conflict, "This account became an active member of a company, so it cannot be erased here.");
+        }
+
+        // Push the erasure notices only after the commit; best-effort like every other notice.
+        if (broadcaster is not null)
+        {
+            foreach (var (recipientId, title) in erasurePushes.Distinct())
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(recipientId, title, cancellationToken);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not push an erasure notice to user {UserId}.", recipientId);
+                }
+            }
         }
 
         // Files go only after the database commit, so a rollback never leaves rows pointing at deleted files.

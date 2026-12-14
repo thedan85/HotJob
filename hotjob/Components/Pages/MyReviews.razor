@@ -71,10 +71,21 @@
                                 {
                                     <p><span class="workspace-badge is-muted">Hidden by moderator</span>
                                         <span class="workspace-sub">No longer public and not counted in the company rating.</span></p>
+                                    @if (!string.IsNullOrWhiteSpace(review.DeletionReason))
+                                    {
+                                        <p class="workspace-sub"><strong>Reason:</strong> @review.DeletionReason</p>
+                                    }
+                                    <p class="workspace-sub">You can revise and resubmit this review.</p>
                                 }
                                 @if (!string.IsNullOrWhiteSpace(review.ReviewText))
                                 {
                                     <p class="review-text">@review.ReviewText</p>
+                                }
+                                @if (review.IsHidden)
+                                {
+                                    <div class="review-actions">
+                                        <a class="workspace-btn workspace-btn-secondary workspace-btn-small" href="/companies/@review.CompanyId/review">Revise and resubmit</a>
+                                    </div>
                                 }
                                 @if (!review.IsHidden)
                                 {

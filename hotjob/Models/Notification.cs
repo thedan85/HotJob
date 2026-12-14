@@ -36,6 +36,9 @@ public static class NotificationKinds
 
     /// <summary>An administrator announcement sent to a group of users.</summary>
     public const string Broadcast = "Broadcast";
+
+    /// <summary>An administrator hid the recipient's own company review.</summary>
+    public const string ReviewHidden = "ReviewHidden";
 }
 
 /// <summary>In-app notification for a user.</summary>

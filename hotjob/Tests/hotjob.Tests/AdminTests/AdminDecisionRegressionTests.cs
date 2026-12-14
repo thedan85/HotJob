@@ -301,13 +301,18 @@ public sealed class AdminDecisionRegressionTests
             .OrderBy(n => n.Id)
             .Select(n => n.Content!)
             .ToListAsync();
-        Assert.Equal(3, contents.Count);
+        // Two scrubbed legacy notices, Carol's untouched notice, plus the fresh
+        // withdrawal/erasure notice for Alice's just-withdrawn application.
+        Assert.Equal(4, contents.Count);
         Assert.All(contents.Take(2), content =>
         {
             Assert.DoesNotContain("Alice", content);
             Assert.Contains("personal data has since been erased", content);
         });
         Assert.StartsWith("Carol Le applied", contents[2]);
+        Assert.Contains("Backend dev", contents[3]);
+        Assert.Contains("erased", contents[3], StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Alice", contents[3], StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

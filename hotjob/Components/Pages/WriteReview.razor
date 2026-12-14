@@ -41,28 +41,20 @@
                     <a class="workspace-btn workspace-btn-secondary" href="/jobs?companyId=@Id">See this company's jobs</a>
                 </section>
             }
-            else if (existingReview is { IsHidden: true })
-            {
-                <section class="workspace-card" aria-label="Your existing review">
-                    <h2>A moderator hid your review</h2>
-                    <p class="workspace-sub">
-                        Each candidate can review a company once. You rated it @existingReview.RatingScore / 5
-                        on @existingReview.CreatedAt.ToString("dd MMM yyyy").
-                        @if (existingReview.IsHidden)
-                        {
-                            <span> A moderator has hidden this review, so it is not public.</span>
-                        }
-                    </p>
-                    @if (!string.IsNullOrWhiteSpace(existingReview.ReviewText))
-                    {
-                        <p class="review-text">@existingReview.ReviewText</p>
-                    }
-                    <a class="workspace-btn workspace-btn-secondary" href="/my-reviews">See all my reviews</a>
-                </section>
-            }
             else
             {
                 <section class="workspace-card">
+                    @if (existingReview is { IsHidden: true })
+                    {
+                        <div class="workspace-alert" role="alert">
+                            <strong>A moderator hid your review.</strong>
+                            @if (!string.IsNullOrWhiteSpace(existingReview.DeletionReason))
+                            {
+                                <span>Reason: @existingReview.DeletionReason</span>
+                            }
+                            <span>Revise it below and submit again to make it public.</span>
+                        </div>
+                    }
                     @if (!string.IsNullOrWhiteSpace(submitError))
                     {
                         <div class="workspace-alert" role="alert">@submitError</div>
@@ -133,7 +125,7 @@
                 var check = await CompanyService.GetReviewEligibilityAsync(userId, Id);
                 eligibility = check.Success ? check.Data : null;
                 existingReview = eligibility?.ExistingReview;
-                if (existingReview is { IsHidden: false })
+                if (existingReview is not null)
                 {
                     form = new CreateReviewRequest
                     {
@@ -164,7 +156,7 @@
                 return;
             }
 
-            var result = existingReview is { IsHidden: false } existing
+            var result = existingReview is { } existing
                 ? await CompanyService.UpdateMyReviewAsync(userId, existing.Id, form)
                 : await CompanyService.CreateReviewAsync(userId, Id, form);
             if (!result.Success)

@@ -42,8 +42,11 @@ public sealed class CandidateReviewTests
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
         var first = await MatchTestData.CreateCompanyAsync(fx);
         var second = await MatchTestData.CreateCompanyAsync(fx);
-        await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, first.Id);
-        await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, second.Id);
+        var firstApplication = await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, first.Id);
+        var secondApplication = await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, second.Id);
+        firstApplication.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Viewed;
+        secondApplication.CurrentStatus = hotjob.Models.Application.ApplicationStatus.Viewed;
+        await fx.Db.SaveChangesAsync();
         var service = CreateService(fx);
 
         var tooLong = await service.CreateReviewAsync(
@@ -94,9 +97,12 @@ public sealed class CandidateReviewTests
     }
 
     [Theory]
-    [InlineData(hotjob.Models.Application.ApplicationStatus.Withdrawn)]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Viewed)]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Shortlisted)]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Interviewing)]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Offered)]
     [InlineData(hotjob.Models.Application.ApplicationStatus.Rejected)]
-    public async Task AnyPastApplication_MakesTheCandidateEligible(hotjob.Models.Application.ApplicationStatus status)
+    public async Task MeaningfulApplication_MakesTheCandidateEligible(hotjob.Models.Application.ApplicationStatus status)
     {
         await using var fx = await TestFixture.CreateAsync();
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
@@ -111,6 +117,57 @@ public sealed class CandidateReviewTests
         var after = await service.GetReviewEligibilityAsync(candidate.UserId, company.Id);
         Assert.False(after.Data!.CanReview);
         Assert.NotNull(after.Data.ExistingReview);
+    }
+
+    [Theory]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Pending)]
+    [InlineData(hotjob.Models.Application.ApplicationStatus.Withdrawn)]
+    public async Task PendingOrWithdrawnApplication_DoesNotMakeTheCandidateEligible(hotjob.Models.Application.ApplicationStatus status)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        await MatchTestData.CreateApplicationAsync(fx, job, resume, candidate, status);
+        var service = CreateService(fx);
+
+        var eligibility = await service.GetReviewEligibilityAsync(candidate.UserId, company.Id);
+        var created = await service.CreateReviewAsync(
+            candidate.UserId, company.Id, new CreateReviewRequest { RatingScore = 4 });
+
+        Assert.False(eligibility.Data!.CanReview);
+        Assert.Contains("applying", eligibility.Data.Reason);
+        Assert.Equal(ServiceErrorType.Validation, created.ErrorType);
+        Assert.Empty(await fx.Db.Reviews.ToListAsync());
+    }
+
+    [Fact]
+    public async Task InsiderEmployer_IsNotEligibleToReviewOwnCompany()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        await MatchTestData.CreateApplicationAsync(fx, job, resume, candidate, hotjob.Models.Application.ApplicationStatus.Viewed);
+        fx.Db.Employers.Add(new Employer
+        {
+            UserId = candidate.UserId,
+            CompanyProfileId = company.Id,
+            FullName = candidate.FullName,
+            MembershipStatus = MembershipStatus.Active
+        });
+        await fx.Db.SaveChangesAsync();
+        var service = CreateService(fx);
+
+        var eligibility = await service.GetReviewEligibilityAsync(candidate.UserId, company.Id);
+        var created = await service.CreateReviewAsync(
+            candidate.UserId, company.Id, new CreateReviewRequest { RatingScore = 5 });
+
+        Assert.False(eligibility.Data!.CanReview);
+        Assert.Contains("own company", eligibility.Data.Reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(ServiceErrorType.Validation, created.ErrorType);
+        Assert.Contains("own company", Assert.Single(created.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.Empty(await fx.Db.Reviews.ToListAsync());
     }
 
     [Fact]
@@ -157,7 +214,7 @@ public sealed class CandidateReviewTests
         var older = await MatchTestData.CreateCompanyAsync(fx);
         var newer = await MatchTestData.CreateCompanyAsync(fx);
         fx.Db.Reviews.AddRange(
-            new Review { CompanyProfileId = older.Id, CandidateId = lan.Id, RatingScore = 2, CreatedAt = DateTime.UtcNow.AddDays(-3), IsDeleted = true },
+            new Review { CompanyProfileId = older.Id, CandidateId = lan.Id, RatingScore = 2, CreatedAt = DateTime.UtcNow.AddDays(-3), IsDeleted = true, DeletionReason = "Abusive language" },
             new Review { CompanyProfileId = newer.Id, CandidateId = lan.Id, RatingScore = 5, ReviewText = "Great", CreatedAt = DateTime.UtcNow },
             new Review { CompanyProfileId = newer.Id, CandidateId = minh.Id, RatingScore = 1, ReviewText = "Not mine" });
         await fx.Db.SaveChangesAsync();
@@ -169,24 +226,41 @@ public sealed class CandidateReviewTests
         Assert.True(mine.Success);
         Assert.Equal(new[] { newer.Id, older.Id }, mine.Data!.Select(review => review.CompanyId));
         Assert.Equal(new[] { false, true }, mine.Data.Select(review => review.IsHidden));
+        Assert.Equal(new string?[] { null, "Abusive language" }, mine.Data.Select(review => review.DeletionReason));
         Assert.DoesNotContain(mine.Data, review => review.ReviewText == "Not mine");
         Assert.Equal(older.CompanyName, Assert.Single(forOneCompany.Data!).CompanyName);
     }
 
     [Fact]
-    public async Task ReviewHiddenByAModerator_StillCountsAsTheCandidatesOneReview()
+    public async Task ReviewHiddenByAModerator_CanBeResubmittedOnTheSameRow()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "lan@example.com");
         var company = await MatchTestData.CreateCompanyAsync(fx);
         await MatchTestData.ApplyToCompanyAsync(fx, candidate, resume, company.Id);
-        fx.Db.Reviews.Add(new Review { CompanyProfileId = company.Id, CandidateId = candidate.Id, RatingScore = 1, IsDeleted = true });
+        var hidden = new Review
+        {
+            CompanyProfileId = company.Id,
+            CandidateId = candidate.Id,
+            RatingScore = 1,
+            IsDeleted = true,
+            DeletedAt = DateTime.UtcNow,
+            DeletionReason = "Spam"
+        };
+        fx.Db.Reviews.Add(hidden);
         await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
 
         var again = await CreateService(fx).CreateReviewAsync(
-            candidate.UserId, company.Id, new CreateReviewRequest { RatingScore = 5 });
+            candidate.UserId, company.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "Revised" });
 
-        Assert.Equal(ServiceErrorType.Conflict, again.ErrorType);
+        Assert.True(again.Success, string.Join("; ", again.Errors));
+        var stored = Assert.Single(await fx.Db.Reviews.AsNoTracking().ToListAsync());
+        Assert.Equal(hidden.Id, stored.Id);
+        Assert.False(stored.IsDeleted);
+        Assert.Null(stored.DeletedAt);
+        Assert.Null(stored.DeletionReason);
+        Assert.Equal((5, "Revised"), (stored.RatingScore, stored.ReviewText));
     }
 
     private static async Task<(string OwnerUserId, string OtherUserId, Review Review)> SeedReviewAsync(TestFixture fx, bool hidden = false)
@@ -256,16 +330,79 @@ public sealed class CandidateReviewTests
     }
 
     [Fact]
-    public async Task UpdateMyReview_HiddenReview_Conflict()
+    public async Task UpdateMyReview_HiddenReview_CanBeRevisedAndResubmitted()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (ownerId, _, review) = await SeedReviewAsync(fx, hidden: true);
+        var tracked = await fx.Db.Reviews.SingleAsync(row => row.Id == review.Id);
+        tracked.DeletedAt = DateTime.UtcNow;
+        tracked.DeletionReason = "Spam";
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
 
         var result = await CreateService(fx).UpdateMyReviewAsync(
-            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5, ReviewText = "Fixed" });
 
-        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
-        Assert.Contains("hid this review", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id);
+        Assert.False(stored.IsDeleted);
+        Assert.Null(stored.DeletedAt);
+        Assert.Null(stored.DeletionReason);
+        Assert.Equal((5, "Fixed"), (stored.RatingScore, stored.ReviewText));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_WithPendingReport_IsFrozenUntilReportResolved()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx);
+        var report = new ReviewReport
+        {
+            ReviewId = review.Id,
+            ReporterUserId = otherId,
+            Reason = ReviewReportReason.Spam,
+            Status = ReviewReportStatus.Pending
+        };
+        fx.Db.ReviewReports.Add(report);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var service = CreateService(fx);
+
+        var frozen = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+        Assert.Equal(ServiceErrorType.Conflict, frozen.ErrorType);
+        Assert.Contains("pending reports", Assert.Single(frozen.Errors), StringComparison.OrdinalIgnoreCase);
+
+        var trackedReport = await fx.Db.ReviewReports.SingleAsync(row => row.Id == report.Id);
+        trackedReport.Status = ReviewReportStatus.Dismissed;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var allowed = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 5 });
+        Assert.True(allowed.Success, string.Join("; ", allowed.Errors));
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_HiddenReviewWithPendingReport_CanStillResubmit()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx, hidden: true);
+        fx.Db.ReviewReports.Add(new ReviewReport
+        {
+            ReviewId = review.Id,
+            ReporterUserId = otherId,
+            Reason = ReviewReportReason.Spam,
+            Status = ReviewReportStatus.Pending
+        });
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var result = await CreateService(fx).UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 4, ReviewText = "Cleaned up" });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False((await fx.Db.Reviews.AsNoTracking().SingleAsync()).IsDeleted);
     }
 
     [Fact]
@@ -343,8 +480,40 @@ public sealed class CandidateReviewTests
         var eligibility = await CreateService(fx).GetReviewEligibilityAsync(ownerId, review.CompanyProfileId);
 
         Assert.True(eligibility.Success, string.Join("; ", eligibility.Errors));
-        Assert.False(eligibility.Data!.CanReview);
+        Assert.True(eligibility.Data!.CanReview);
         Assert.Contains("hidden by a moderator", eligibility.Data.Reason, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull(eligibility.Data.ExistingReview);
+    }
+
+    [Fact]
+    public async Task LockedAuthorsReview_ExcludedFromPublicRatingListAndEmployerStats()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (active, _) = await MatchTestData.CreateCandidateAsync(fx, "active@example.com");
+        var (locked, _) = await MatchTestData.CreateCandidateAsync(fx, "locked@example.com");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var boss = await MatchTestData.CreateEmployerAsync(fx, company.Id, "boss@example.com");
+        fx.Db.Reviews.AddRange(
+            new Review { CompanyProfileId = company.Id, CandidateId = active.Id, RatingScore = 5 },
+            new Review { CompanyProfileId = company.Id, CandidateId = locked.Id, RatingScore = 1 });
+        var lockedUser = await fx.Db.Users.SingleAsync(user => user.Id == locked.UserId);
+        lockedUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var service = CreateService(fx);
+        var detail = await service.GetDetailAsync(company.Id);
+        var reviews = await service.GetReviewsAsync(company.Id, 1);
+        var list = await service.ListAsync(new CompanyListQuery());
+        var stats = await new hotjob.Services.Employer.ReviewService(
+            fx.Db, NullLogger<hotjob.Services.Employer.ReviewService>.Instance)
+            .GetCompanyRatingStatsAsync(boss.UserId);
+
+        Assert.Equal((5.0, 1), (detail.Data!.AverageRating, detail.Data.ReviewCount));
+        Assert.Single(reviews.Data!.Items);
+        var listed = Assert.Single(list.Data!.Items, item => item.Id == company.Id);
+        Assert.Equal((5.0, 1), (listed.AverageRating, listed.ReviewCount));
+        Assert.Equal(1, stats.Data!.TotalReviews);
+        Assert.Equal(5.0, stats.Data.AverageRating);
     }
 }

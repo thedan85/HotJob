@@ -19,7 +19,7 @@ public sealed class ReviewRepository(ApplicationDbContext dbContext) : IReviewRe
 
         if (!includeDeleted)
         {
-            query = query.Where(review => !review.IsDeleted);
+            query = query.Where(Models.ReviewVisibility.IsPublic);
         }
 
         var total = await query.CountAsync(cancellationToken);
@@ -54,7 +54,8 @@ public sealed class ReviewRepository(ApplicationDbContext dbContext) : IReviewRe
     {
         var groups = await dbContext.Reviews
             .AsNoTracking()
-            .Where(review => review.CompanyProfileId == companyId && !review.IsDeleted)
+            .Where(review => review.CompanyProfileId == companyId)
+            .Where(Models.ReviewVisibility.IsPublic)
             .GroupBy(review => review.RatingScore)
             .Select(group => new { Score = group.Key, Count = group.Count() })
             .ToListAsync(cancellationToken);

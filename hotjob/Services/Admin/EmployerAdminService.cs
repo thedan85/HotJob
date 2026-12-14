@@ -224,20 +224,18 @@ public sealed class EmployerAdminService(
             employer.DeactivatedAt = now;
             employer.DeactivatedByAdminId = adminUserId;
             employer.DeactivationReason = trimmed;
-            if (recipientActive)
-            {
-                dbContext.Notifications.Add(new Notification
-                {
-                    UserId = employer.UserId,
-                    Title = "Account deactivated",
-                    Content = trimmed is null
-                        ? "Your employer account was deactivated by an administrator."
-                        : $"Your employer account was deactivated by an administrator. Reason: {trimmed}",
-                    Kind = NotificationKinds.EmployerDeactivated,
-                    IsRead = false,
-                    CreatedAt = now
-                });
-            }
+            // Staged even when the account is currently locked, so the notice is
+            // waiting in the inbox when the user is unlocked again.
+            CompanyMemberNotifier.StageForUser(
+                dbContext,
+                employer.UserId,
+                NotificationKinds.EmployerDeactivated,
+                "Account deactivated",
+                trimmed is null
+                    ? "Your employer account was deactivated by an administrator."
+                    : $"Your employer account was deactivated by an administrator. Reason: {trimmed}",
+                relatedJobId: null,
+                now);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -281,18 +279,15 @@ public sealed class EmployerAdminService(
             employer.DeactivatedAt = null;
             employer.DeactivatedByAdminId = null;
             employer.DeactivationReason = null;
-            if (recipientActive)
-            {
-                dbContext.Notifications.Add(new Notification
-                {
-                    UserId = employer.UserId,
-                    Title = "Account reactivated",
-                    Content = "Your employer account was reactivated by an administrator.",
-                    Kind = NotificationKinds.EmployerReactivated,
-                    IsRead = false,
-                    CreatedAt = now
-                });
-            }
+            // Staged even when the account is currently locked (see DeactivateAsync).
+            CompanyMemberNotifier.StageForUser(
+                dbContext,
+                employer.UserId,
+                NotificationKinds.EmployerReactivated,
+                "Account reactivated",
+                "Your employer account was reactivated by an administrator.",
+                relatedJobId: null,
+                now);
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -346,15 +341,7 @@ public sealed class EmployerAdminService(
 
                 if (recipientActive)
                 {
-                    dbContext.Notifications.Add(new Notification
-                    {
-                        UserId = original.UserId,
-                        Title = title,
-                        Content = content,
-                        Kind = kind,
-                        IsRead = false,
-                        CreatedAt = now
-                    });
+                    CompanyMemberNotifier.StageForUser(dbContext, original.UserId, kind, title, content, relatedJobId: null, now);
                 }
                 await dbContext.SaveChangesAsync(cancellationToken);
 

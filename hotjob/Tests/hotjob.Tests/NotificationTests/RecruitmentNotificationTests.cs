@@ -166,7 +166,7 @@ public sealed class RecruitmentNotificationTests
         Assert.All(notes, note =>
         {
             Assert.Equal(NotificationKinds.ApplicationSubmitted, note.Kind);
-            Assert.Null(note.RelatedJobPostingId);
+            Assert.Equal(job.Id, note.RelatedJobPostingId);
             Assert.Equal(Clock.UtcDateTime, note.CreatedAt);
             Assert.False(note.IsRead);
             Assert.Equal("New application for Backend Engineer", note.Title);

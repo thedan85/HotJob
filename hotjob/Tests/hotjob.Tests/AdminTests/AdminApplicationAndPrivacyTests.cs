@@ -289,6 +289,15 @@ public sealed class AdminApplicationAndPrivacyTests
 
         Assert.False(await fx.Db.SavedJobs.AnyAsync());
         Assert.False(await fx.Db.Notifications.AnyAsync(n => n.UserId == seed.Candidate.UserId));
+        // The affected employer gets a fresh withdrawal/erasure notice for the withdrawn
+        // application, linked to its job and carrying none of the erased identity.
+        var erasureNote = Assert.Single(await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == seed.Owner.UserId).ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationWithdrawn, erasureNote.Kind);
+        Assert.Equal(seed.Job.Id, erasureNote.RelatedJobPostingId);
+        Assert.Contains("Backend dev", erasureNote.Content);
+        Assert.Contains("erased", erasureNote.Content, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Alice", erasureNote.Content, StringComparison.OrdinalIgnoreCase);
         Assert.NotNull((await fx.Db.RefreshTokens.AsNoTracking().SingleAsync()).RevokedAtUtc);
         Assert.Equal(4, (await fx.Db.Reviews.AsNoTracking().SingleAsync()).RatingScore);
 

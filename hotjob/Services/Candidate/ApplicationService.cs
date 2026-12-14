@@ -162,16 +162,8 @@ public sealed class ApplicationService(
 
         // Resolve the audience server-side and dedupe by ordinal user id. Inactive
         // employers and disabled accounts are excluded from generated messages.
-        var employerUserIds = (await dbContext.Employers
-            .AsNoTracking()
-            .Where(employer => employer.CompanyProfileId == job.CompanyProfileId
-                && employer.MembershipStatus == MembershipStatus.Active
-                && employer.IsActive
-                && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
-            .Select(employer => employer.UserId)
-            .ToListAsync(cancellationToken))
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+        var employerUserIds = await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+            dbContext, job.CompanyProfileId, cancellationToken);
         var notificationTitle = NotificationText.Title($"New application for {job.Title}");
         var notificationContent = NotificationText.Content(
             $"{candidate.Data.FullName} applied for \"{job.Title}\" with the resume \"{resume.Title}\".");
@@ -324,6 +316,7 @@ public sealed class ApplicationService(
                     Title = notificationTitle,
                     Content = notificationContent,
                     Kind = NotificationKinds.ApplicationSubmitted,
+                    RelatedJobPostingId = job.Id,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -423,16 +416,8 @@ public sealed class ApplicationService(
             .FirstOrDefaultAsync(cancellationToken);
         var employerUserIds = jobInfo is null
             ? new List<string>()
-            : (await dbContext.Employers
-                .AsNoTracking()
-                .Where(employer => employer.CompanyProfileId == jobInfo.CompanyProfileId
-                    && employer.MembershipStatus == MembershipStatus.Active
-                    && employer.IsActive
-                    && dbContext.Users.Any(user => user.Id == employer.UserId && user.IsActive))
-                .Select(employer => employer.UserId)
-                .ToListAsync(cancellationToken))
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
+            : await hotjob.Services.Admin.CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+                dbContext, jobInfo.CompanyProfileId, cancellationToken);
         var withdrawnTitle = NotificationText.Title("Application withdrawn");
         var withdrawnContent = NotificationText.Content(
             $"{candidate.Data.FullName} withdrew their application for \"{jobInfo?.Title}\".");
@@ -534,6 +519,7 @@ public sealed class ApplicationService(
                     Title = withdrawnTitle,
                     Content = withdrawnContent,
                     Kind = NotificationKinds.ApplicationWithdrawn,
+                    RelatedJobPostingId = application.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };
