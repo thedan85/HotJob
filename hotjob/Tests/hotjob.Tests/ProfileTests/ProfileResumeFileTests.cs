@@ -9,8 +9,11 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Employer;
 using hotjob.Tests.Support;
+using hotjob.Tests.Support.ResumeParsing;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
+using Microsoft.AspNetCore.Components.Forms;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -117,15 +120,62 @@ public sealed partial class ProfilePremiumBadgeTests
         Assert.Contains("Attached file removed.", await page.HtmlAsync());
     }
 
+    [Fact]
+    public async Task Profile_ReplaceFileReparsesAndUpdatesResume()
+    {
+        await using var page = await ResumePage.CreateAsync();
+        var skillId = await page.Fixture.Db.Skills.AsNoTracking()
+            .Where(skill => skill.Name == "C#").Select(skill => skill.Id).FirstAsync();
+        page.Parser.Result = ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Summary = "Replaced summary",
+            Skills = [new(new() { SkillId = skillId, YearsOfExperience = 5 }, "C#", ResumeParseConfidence.High)]
+        });
+        var before = await page.Fixture.Db.Resumes.AsNoTracking().SingleAsync(row => row.Id == page.ResumeId);
+        var file = new FakeBrowserFile("new.pdf", ResumeDocumentFactory.Pdf("profile-replacement"));
+
+        await page.EventAsync("UploadAsync", page.ResumeId, new InputFileChangeEventArgs(new IBrowserFile[] { file }));
+
+        Assert.Contains("CV file replaced", await page.HtmlAsync());
+        var stored = await page.Fixture.Db.Resumes.AsNoTracking().SingleAsync(row => row.Id == page.ResumeId);
+        Assert.NotEqual(before.FileUrl, stored.FileUrl);
+        Assert.Equal("Replaced summary", stored.Summary);
+        var skill = Assert.Single(await page.Fixture.Db.ResumeSkills.AsNoTracking()
+            .Where(row => row.ResumeId == page.ResumeId).ToListAsync());
+        Assert.Equal(5, skill.YearsOfExperience);
+    }
+
+    [Fact]
+    public async Task Profile_ReplaceFileParseFailureKeepsResume()
+    {
+        await using var page = await ResumePage.CreateAsync();
+        page.Parser.Result = ServiceResult<ParsedResumeDto>.Fail(ServiceErrorType.Validation, "Unreadable CV.");
+        var before = await page.Fixture.Db.Resumes.AsNoTracking().SingleAsync(row => row.Id == page.ResumeId);
+        var beforeSkill = Assert.Single(await page.Fixture.Db.ResumeSkills.AsNoTracking()
+            .Where(row => row.ResumeId == page.ResumeId).ToListAsync());
+        var file = new FakeBrowserFile("new.pdf", ResumeDocumentFactory.Pdf("profile-garbage"));
+
+        await page.EventAsync("UploadAsync", page.ResumeId, new InputFileChangeEventArgs(new IBrowserFile[] { file }));
+
+        Assert.Contains("existing resume was not changed", await page.HtmlAsync());
+        var stored = await page.Fixture.Db.Resumes.AsNoTracking().SingleAsync(row => row.Id == page.ResumeId);
+        Assert.Equal(before.FileUrl, stored.FileUrl);
+        Assert.Equal(before.Summary, stored.Summary);
+        var skill = Assert.Single(await page.Fixture.Db.ResumeSkills.AsNoTracking()
+            .Where(row => row.ResumeId == page.ResumeId).ToListAsync());
+        Assert.Equal(beforeSkill.YearsOfExperience, skill.YearsOfExperience);
+    }
+
     // Use the project's existing static renderer, with the real Profile and ResumeService.
     // Events run through ComponentBase's EventCallback handling; private handlers are located by name.
     private sealed class ResumePage(
         TestFixture fixture, ServiceProvider services, ProfileHtmlRenderer renderer,
-        CapturingProfileActivator activator, int resumeId) : IAsyncDisposable
+        CapturingProfileActivator activator, int resumeId, FakeResumeParserService parser) : IAsyncDisposable
     {
         public TestFixture Fixture => fixture;
         public ProfileHtmlRenderer Renderer => renderer;
         public int ResumeId => resumeId;
+        public FakeResumeParserService Parser => parser;
         public CircuitDbGate Gate => services.GetRequiredService<CircuitDbGate>();
         public ResumeInput Form => (ResumeInput)typeof(Profile)
             .GetField("resumeForm", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(activator.Profile)!;
@@ -171,18 +221,20 @@ public sealed partial class ProfilePremiumBadgeTests
                 hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CreateService(fx, new hotjob.Tests.EmailChangeTests.EmailChangeServiceTests.CaptureSender()));
             collection.AddSingleton<ICandidatePremiumService>(new CandidatePremiumService(fx.Db, clock));
             collection.AddSingleton(new CircuitDbGate());
+            var parser = new FakeResumeParserService();
+            collection.AddSingleton<IResumeParserService>(parser);
             collection.AddSingleton<IResumeService>(new ResumeService(
                 fx.Db, new CvFileStorage(Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Temp", "opencode", $"hotjob-ui-{Guid.NewGuid():N}"), NullLogger<CvFileStorage>.Instance),
-                clock, NullLogger<ResumeService>.Instance));
+                clock, NullLogger<ResumeService>.Instance, parser));
             collection.AddSingleton<ICandidateSearchService>(new CandidateSearchService(
                 fx.Db, new ApplicantRepository(fx.Db), clock));
             collection.AddSingleton<NavigationManager>(new ProfileNavigation());
             collection.AddSingleton<IJSRuntime>(new NoJavaScript());
             var provider = collection.BuildServiceProvider();
             var renderer = new ProfileHtmlRenderer(provider, provider.GetRequiredService<ILoggerFactory>());
-            var page = new ResumePage(fx, provider, renderer, activator, resume.Id);
+            var page = new ResumePage(fx, provider, renderer, activator, resume.Id, parser);
             await renderer.Dispatcher.InvokeAsync(async () =>
             {
                 page.root = renderer.BeginRenderingComponent(typeof(Profile), ParameterView.Empty);

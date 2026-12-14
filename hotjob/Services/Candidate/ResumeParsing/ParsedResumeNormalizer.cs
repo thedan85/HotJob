@@ -60,8 +60,20 @@ internal sealed class ParsedResumeNormalizer
                     unknown.Add(row.SkillName);
                 continue;
             }
-            if (skills.Count < 100) skills.TryAdd(resolved.Skill.Id,
-                new(new() { SkillId = resolved.Skill.Id, YearsOfExperience = Math.Clamp(row.Value.YearsOfExperience, 0, 50) }, resolved.Skill.Name, Confidence(row.Confidence)));
+            var years = Math.Clamp(row.Value.YearsOfExperience, 0, 50);
+            if (skills.TryGetValue(resolved.Skill.Id, out var existingSkill))
+            {
+                if (years > existingSkill.Value.YearsOfExperience)
+                    skills[resolved.Skill.Id] = existingSkill with
+                    {
+                        Value = new ResumeSkillInput { SkillId = resolved.Skill.Id, YearsOfExperience = years }
+                    };
+            }
+            else if (skills.Count < 100)
+            {
+                skills.Add(resolved.Skill.Id,
+                    new(new() { SkillId = resolved.Skill.Id, YearsOfExperience = years }, resolved.Skill.Name, Confidence(row.Confidence)));
+            }
         }
         if (draft.Educations.Count > 20 || draft.WorkExperiences.Count > 20 || draft.Skills.Count > 100 || unknown.Count > 100)
             warnings.Add("Some suggestions were omitted because item limits were reached.");

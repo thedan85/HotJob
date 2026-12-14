@@ -275,6 +275,22 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
             // Default is create; choosing an existing resume updates it in
             // place, so the resume cap is never a dead end for a fresh CV.
             var updating = updateId > 0;
+            if (updating)
+            {
+                // Parsers emit 0 years; keep the target resume's saved years
+                // for skills the reviewed draft still lists with no years.
+                var existing = await Gate.RunAsync(() => ResumeService.GetAsync(userId, updateId, CancellationToken.None));
+                if (existing.Success && existing.Data is not null)
+                {
+                    var savedYears = existing.Data.Skills.ToDictionary(
+                        skill => skill.SkillId, skill => skill.YearsOfExperience);
+                    foreach (var skill in snapshot.Skills.Where(skill => skill.YearsOfExperience == 0))
+                    {
+                        if (savedYears.TryGetValue(skill.SkillId, out var years))
+                            skill.YearsOfExperience = years;
+                    }
+                }
+            }
             var saved = updating
                 ? await Gate.RunAsync(() => ResumeService.UpdateAsync(userId, updateId, snapshot, CancellationToken.None))
                 : await Gate.RunAsync(() => ResumeService.CreateAsync(userId, snapshot, CancellationToken.None));
@@ -293,7 +309,12 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
             createdResumeId = saved.Data.Id;
             if (!attach)
             {
-                statusMessage = updating ? "Resume updated." : "Resume saved.";
+                var targetFileUrl = updating
+                    ? ExistingResumes.FirstOrDefault(resume => resume.Id == updateId)?.FileUrl
+                    : null;
+                statusMessage = !string.IsNullOrWhiteSpace(targetFileUrl)
+                    ? "Resume updated. The previously attached file was kept — replace or remove it from the resume card if it no longer matches."
+                    : updating ? "Resume updated." : "Resume saved.";
                 if (await SignalSavedAsync(new CvReviewSaveResult(statusMessage, false)))
                 {
                     ResetReview();

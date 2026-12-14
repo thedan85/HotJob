@@ -264,7 +264,8 @@ internal sealed class ReviewPage : IAsyncDisposable
         collection.AddSingleton<FakeCvFileStorage>();
         collection.AddSingleton<ICvFileStorage>(s => s.GetRequiredService<FakeCvFileStorage>());
         collection.AddSingleton<IResumeService>(s => new ResumeService(
-            fx.Db, s.GetRequiredService<FakeCvFileStorage>(), TimeProvider.System, NullLogger<ResumeService>.Instance));
+            fx.Db, s.GetRequiredService<FakeCvFileStorage>(), TimeProvider.System, NullLogger<ResumeService>.Instance,
+            s.GetRequiredService<IResumeParserService>()));
         collection.AddSingleton<ICandidateSearchService>(new CandidateSearchService(
             fx.Db, new ApplicantRepository(fx.Db), TimeProvider.System));
         collection.AddSingleton<NavigationManager>(new ReviewNavigation());

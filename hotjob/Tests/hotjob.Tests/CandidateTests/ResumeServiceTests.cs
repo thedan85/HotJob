@@ -32,7 +32,8 @@ public sealed partial class ResumeServiceTests
                 NullLogger<CvFileStorage>.Instance),
             TimeProvider.System,
             NullLogger<ResumeService>.Instance,
-            parser);
+            parser ?? new StubResumeParserService(ServiceResult<ParsedResumeDto>.Fail(
+                ServiceErrorType.Validation, "No parser configured for this test.")));
 
     private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(
         TestFixture fx, string email)

@@ -1,10 +1,12 @@
 using hotjob.DTOs.Candidate;
 using hotjob.Models.Application;
+using hotjob.Models.ML;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using hotjob.Tests.Support.ResumeParsing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.CandidateTests;
 
@@ -18,10 +20,29 @@ public sealed partial class ResumeServiceTests
     private sealed class StubResumeParserService(ServiceResult<ParsedResumeDto> result) : IResumeParserService
     {
         public bool IsAiAvailable => false;
+        public int Calls { get; private set; }
 
         public Task<ServiceResult<ParsedResumeDto>> ParseAsync(string? userId, Stream file, string fileName,
-            ResumeParseMode mode = ResumeParseMode.Rules, CancellationToken ct = default) =>
-            Task.FromResult(result);
+            ResumeParseMode mode = ResumeParseMode.Rules, CancellationToken ct = default)
+        {
+            Calls++;
+            return Task.FromResult(result);
+        }
+    }
+
+    private sealed class FailingSaveStorage(ICvFileStorage inner, bool throws) : ICvFileStorage
+    {
+        public Task<ServiceResult<string>> SaveAsync(
+            int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
+            throws
+                ? throw new IOException("storage down")
+                : Task.FromResult(ServiceResult<string>.Fail(ServiceErrorType.Conflict, "storage full"));
+
+        public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
+            inner.DeleteAsync(relativeUrl, cancellationToken);
+
+        public bool TryResolvePath(string? relativeUrl, out string fullPath) =>
+            inner.TryResolvePath(relativeUrl, out fullPath);
     }
 
     [Fact]
@@ -202,5 +223,178 @@ public sealed partial class ResumeServiceTests
         Assert.Contains("Update this resume in place", message);
         Assert.True(await fx.Db.Resumes.AnyAsync(row => row.Id == resume.Data.Id));
         Assert.True(await fx.Db.Applications.AnyAsync(row => row.ResumeId == resume.Data.Id));
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_PartialParsePreservesExistingSections()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-partial@example.test");
+        var skill = await SeedSkillAsync(fx, "PartialSkill");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+
+        // Parser found skills only: summary, education and experience stay.
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills =
+            [
+                new(new() { SkillId = skill.Id, YearsOfExperience = 6 },
+                    skill.Name, ResumeParseConfidence.High)
+            ]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal("Five years building APIs.", result.Data!.Summary);
+        Assert.Equal("University of Technology", Assert.Single(result.Data.Educations).SchoolName);
+        Assert.Equal("Acme", Assert.Single(result.Data.WorkExperiences).CompanyName);
+        Assert.Equal(6, Assert.Single(result.Data.Skills).YearsOfExperience);
+        Assert.NotEqual(oldUrl, result.Data.FileUrl);
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_OversizedContentBeyondReportedLengthPreservesResume()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-oversize@example.test");
+        var skill = await SeedSkillAsync(fx, "KeptSkill3");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 9 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        var oversized = new byte[CvFileStorage.MaxFileSizeBytes + 1];
+        "%PDF-1.4 oversized"u8.CopyTo(oversized);
+        await using var content = new MemoryStream(oversized);
+
+        // Reported length lies; the bounded read must still reject the file
+        // before the parser or storage is touched.
+        var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", 10, content);
+
+        Assert.False(result.Success);
+        Assert.Contains("not changed", result.Errors[0]);
+        Assert.Contains("5 MB", string.Join(" ", result.Errors));
+        Assert.Equal(0, parser.Calls);
+        var detail = await attachOnly.GetAsync(userId, created.Data.Id);
+        Assert.Equal(oldUrl, detail.Data!.FileUrl);
+        Assert.Equal(3, Assert.Single(detail.Data.Skills).YearsOfExperience);
+        Assert.True(File.Exists(files.PathFor(oldUrl)));
+    }
+
+    private async Task SeedMatchScoreAsync(TestFixture fx, int resumeId)
+    {
+        fx.Db.MatchScores.Add(new MatchScore
+        {
+            ResumeId = resumeId,
+            JobPostingId = await SeedJobAsync(fx),
+            MatchPercentage = 80,
+            AlgorithmUsed = MatchScore.CoverageAlgorithm
+        });
+        await fx.Db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_SkillChangeDeletesMatchScores()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-score-drop@example.test");
+        var skill = await SeedSkillAsync(fx, "ScoredSkill");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        await SeedMatchScoreAsync(fx, created.Data!.Id);
+
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 9 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False(await fx.Db.MatchScores.AnyAsync(score => score.ResumeId == created.Data.Id));
+    }
+
+    [Fact]
+    public async Task ReplaceFileAsync_UnchangedSkillsKeepMatchScores()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "replace-score-keep@example.test");
+        var skill = await SeedSkillAsync(fx, "StableSkill");
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        await SeedMatchScoreAsync(fx, created.Data!.Id);
+
+        // Parser reports no years, so the retained 3 years keep skills unchanged.
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 0 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = NewService(fx, files.Root, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(await fx.Db.MatchScores.AnyAsync(score => score.ResumeId == created.Data.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplaceFileAsync_StorageSaveFailurePreservesResume(bool throws)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, throws ? "replace-save-throw@example.test" : "replace-save-fail@example.test");
+        var skill = await SeedSkillAsync(fx, "StoredSkill");
+        var real = new CvFileStorage(files.Root, NullLogger<CvFileStorage>.Instance);
+        var attachOnly = NewService(fx, files.Root);
+        var created = await attachOnly.CreateAsync(userId, FullInput(skill.Id));
+        var oldUrl = await UploadPdfAsync(attachOnly, userId, created.Data!.Id);
+
+        var parser = new StubResumeParserService(ServiceResult<ParsedResumeDto>.Ok(new ParsedResumeDto
+        {
+            Summary = "Lost summary",
+            Skills = [new(new() { SkillId = skill.Id, YearsOfExperience = 8 }, skill.Name, ResumeParseConfidence.High)]
+        }));
+        var service = new ResumeService(fx.Db, new FailingSaveStorage(real, throws),
+            TimeProvider.System, NullLogger<ResumeService>.Instance, parser);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+
+        if (throws)
+        {
+            await Assert.ThrowsAnyAsync<IOException>(() =>
+                service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content));
+        }
+        else
+        {
+            var result = await service.ReplaceFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
+            Assert.False(result.Success);
+            Assert.Contains("not changed", result.Errors[0]);
+            Assert.Contains("storage full", result.Errors);
+        }
+
+        var detail = await attachOnly.GetAsync(userId, created.Data.Id);
+        Assert.Equal(oldUrl, detail.Data!.FileUrl);
+        Assert.Equal("Five years building APIs.", detail.Data.Summary);
+        Assert.Equal(3, Assert.Single(detail.Data.Skills).YearsOfExperience);
+        Assert.Single(detail.Data.Educations);
+        Assert.Single(detail.Data.WorkExperiences);
+        Assert.True(File.Exists(files.PathFor(oldUrl)));
     }
 }

@@ -687,8 +687,8 @@ public sealed class AdminAuditFixesTests
 
         await using var dbA = NamedCtx(cs);
         await using var dbB = NamedCtx(cs);
-        var svcA = new ResumeService(dbA, new StubStorage(), TimeProvider.System, NullLogger<ResumeService>.Instance);
-        var svcB = new ResumeService(dbB, new StubStorage(), TimeProvider.System, NullLogger<ResumeService>.Instance);
+        var svcA = new ResumeService(dbA, new StubStorage(), TimeProvider.System, NullLogger<ResumeService>.Instance, new FakeResumeParserService());
+        var svcB = new ResumeService(dbB, new StubStorage(), TimeProvider.System, NullLogger<ResumeService>.Instance, new FakeResumeParserService());
         var skill = new Skill { Name = "ParallelSkill25" };
         fx.Db.Skills.Add(skill);
         await fx.Db.SaveChangesAsync();

@@ -20,6 +20,15 @@ public sealed class CandidateCvReviewUpdateExistingTests
         Assert.Equal(5, page.ResumeCount);
         var targetId = await page.Fixture.Db.Resumes.AsNoTracking()
             .OrderBy(row => row.Id).Select(row => row.Id).FirstAsync();
+        var targetSkillId = await page.Fixture.Db.Skills.AsNoTracking()
+            .Where(row => row.Name == "C#").Select(row => row.Id).FirstAsync();
+        page.Fixture.Db.ResumeSkills.Add(new hotjob.Models.Resume.ResumeSkill
+        {
+            ResumeId = targetId, SkillId = targetSkillId, YearsOfExperience = 7
+        });
+        await page.Fixture.Db.SaveChangesAsync();
+        var beforePrimary = await page.Fixture.Db.Resumes.AsNoTracking()
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.IsPrimary, row.CreatedAt }).ToListAsync();
 
         await page.SelectFileAsync("cv.pdf", PdfBytes);
         await page.EventAsync("ParseAsync", ResumeParseMode.Rules);
@@ -28,6 +37,7 @@ public sealed class CandidateCvReviewUpdateExistingTests
         Assert.Contains("limit reached", html);
 
         page.Draft!.Title = "Tailored CV";
+        page.Draft.Skills[0].YearsOfExperience = 0;
         await page.EventAsync("SaveAsync");
         Assert.Equal(5, page.ResumeCount);
         Assert.Contains("Choose a resume to update in place", await page.HtmlAsync());
@@ -38,6 +48,13 @@ public sealed class CandidateCvReviewUpdateExistingTests
         Assert.Equal(5, page.ResumeCount);
         var stored = await page.StoredAsync(targetId);
         Assert.Equal("Tailored CV", stored!.Title);
+        // Parser-year 0 in the draft must not reset the saved 7 years.
+        Assert.Equal(7, Assert.Single(stored.Skills).YearsOfExperience);
+        var afterPrimary = await page.Fixture.Db.Resumes.AsNoTracking()
+            .OrderBy(row => row.Id).Select(row => new { row.Id, row.IsPrimary, row.CreatedAt }).ToListAsync();
+        Assert.Equal(beforePrimary, afterPrimary);
+        Assert.True(afterPrimary.Single(row => row.Id == targetId).IsPrimary);
+        Assert.False(afterPrimary.First(row => row.Id != targetId).IsPrimary);
         Assert.Contains("updated", Assert.Single(page.SavedMessages), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -53,11 +70,14 @@ public sealed class CandidateCvReviewUpdateExistingTests
         Assert.Contains("Create new resume", await page.HtmlAsync());
 
         page.Draft!.Title = "Rewritten CV";
+        page.Child!.ExistingResumes = [page.Child.ExistingResumes[0] with { FileUrl = "/uploads/cv/1/old.pdf" }];
+        page.SetField("attachOriginal", false);
         page.SetField("updateResumeId", targetId);
         await page.EventAsync("SaveAsync");
 
         Assert.Equal(1, page.ResumeCount);
         var stored = await page.StoredAsync(targetId);
         Assert.Equal("Rewritten CV", stored!.Title);
+        Assert.Contains("previously attached file was kept", Assert.Single(page.SavedMessages));
     }
 }

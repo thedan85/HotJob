@@ -1,5 +1,6 @@
 using hotjob.Tests.Support.ResumeParsing;
 using System.Text.Json;
+using hotjob.DTOs.Candidate;
 using hotjob.Models.Application;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
@@ -271,7 +272,7 @@ public sealed partial class ResumeServiceTests
         var created = await originalService.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
         var url = await UploadPdfAsync(originalService, userId, created.Data!.Id);
         var logger = new CleanupLogger();
-        var service = new ResumeService(fx.Db, new FailingCleanupStorage(false, storage), TimeProvider.System, logger);
+        var service = new ResumeService(fx.Db, new FailingCleanupStorage(false, storage), TimeProvider.System, logger, new StubResumeParserService(ServiceResult<ParsedResumeDto>.Fail(ServiceErrorType.Validation, "unused")));
         await using var replacement = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
 
         var result = await service.UploadFileAsync(userId, created.Data.Id, "new.pdf", replacement.Length, replacement);
@@ -296,7 +297,7 @@ public sealed partial class ResumeServiceTests
         var created = await originalService.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
         var url = await UploadPdfAsync(originalService, userId, created.Data!.Id);
         var logger = new CleanupLogger();
-        var service = new ResumeService(fx.Db, new FailingCleanupStorage(canceled), TimeProvider.System, logger);
+        var service = new ResumeService(fx.Db, new FailingCleanupStorage(canceled), TimeProvider.System, logger, new StubResumeParserService(ServiceResult<ParsedResumeDto>.Fail(ServiceErrorType.Validation, "unused")));
 
         var result = await service.RemoveResumeFileAsync(userId, created.Data.Id);
 
@@ -366,7 +367,7 @@ public sealed partial class ResumeServiceTests
         var real = new CvFileStorage(files.Root, Microsoft.Extensions.Logging.Abstractions.NullLogger<CvFileStorage>.Instance);
         var storage = new DrainStorage(real, deleteSucceeds);
         var service = new ResumeService(fx.Db, storage, TimeProvider.System,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<ResumeService>.Instance);
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ResumeService>.Instance, new StubResumeParserService(ServiceResult<ParsedResumeDto>.Fail(ServiceErrorType.Validation, "unused")));
         var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
         var url = await UploadPdfAsync(service, userId, created.Data!.Id);
         var resume = await fx.Db.Resumes.FindAsync(created.Data.Id);

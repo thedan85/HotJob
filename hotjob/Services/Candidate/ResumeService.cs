@@ -20,7 +20,7 @@ public sealed class ResumeService(
     ICvFileStorage fileStorage,
     TimeProvider timeProvider,
     ILogger<ResumeService> logger,
-    IResumeParserService? resumeParser = null) : IResumeService
+    IResumeParserService resumeParser) : IResumeService
 {
     /// <summary>Maximum number of resumes one candidate may keep.</summary>
     public const int MaxResumes = 5;
@@ -163,6 +163,14 @@ public sealed class ResumeService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                return ServiceResult<ResumeDetailDto>.Fail(
+                    ServiceErrorType.Conflict, "This account can no longer make changes.");
+            }
+
+            await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
             var resume = await dbContext.Resumes
                 .Include(row => row.Educations)
                 .Include(row => row.WorkExperiences)
@@ -200,6 +208,7 @@ public sealed class ResumeService(
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await transaction.RollbackAsync(cancellationToken);
+            dbContext.ChangeTracker.Clear();
             logger.LogError(exception, "Update resume {ResumeId} failed.", resumeId);
             throw;
         }
@@ -404,7 +413,8 @@ public sealed class ResumeService(
     /// <summary>
     /// Replaces a resume's file from a fresh upload: the new file is parsed
     /// first and its summary, education, experience and skills replace the
-    /// stored structured data in the same transaction as the file swap. If
+    /// stored structured data in the same transaction as the file swap. A
+    /// section the parser found nothing for keeps its existing rows. If
     /// parsing or validation fails, the resume, its structured data and its
     /// current file are left unchanged and a clear error is returned.
     /// </summary>
@@ -427,41 +437,26 @@ public sealed class ResumeService(
                 ServiceErrorType.Validation, "CV files must be 5 MB or smaller.");
         }
 
-        if (resumeParser is null)
+        // Bounded, validated read first: the reported length is caller input,
+        // so never copy the raw stream unbounded into memory.
+        var validated = await CvFileValidation.ReadValidatedAsync(content, fileName, cancellationToken);
+        if (!validated.Success)
         {
+            var validationErrors = new List<string>
+            {
+                "We could not read the new CV file, so your existing resume was not changed."
+            };
+            validationErrors.AddRange(validated.Errors.Where(error => !string.IsNullOrWhiteSpace(error)));
             return ServiceResult<ResumeDetailDto>.Fail(
-                ServiceErrorType.Conflict,
-                "We could not read the new CV file, so your existing resume was not changed. Please try again later.");
+                validated.ErrorType ?? ServiceErrorType.Validation, validationErrors);
         }
-
-        var existingTitle = await dbContext.Resumes
-            .AsNoTracking()
-            .Where(row => row.Id == resumeId && row.CandidateId == candidate.Data)
-            .Select(row => row.Title)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (existingTitle is null)
-            return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+        var fileBytes = validated.Data!.Bytes;
 
         // Parse before touching storage or the row, so an unreadable file
         // cannot strand stale structured data behind a new FileUrl.
-        await using var buffer = new MemoryStream();
-        await content.CopyToAsync(buffer, cancellationToken);
-        if (buffer.Length == 0)
-        {
-            return ServiceResult<ResumeDetailDto>.Fail(
-                ServiceErrorType.Validation,
-                "The selected file is empty. Your existing resume was not changed.");
-        }
-        if (buffer.Length > CvFileStorage.MaxFileSizeBytes)
-        {
-            return ServiceResult<ResumeDetailDto>.Fail(
-                ServiceErrorType.Validation,
-                "CV files must be 5 MB or smaller. Your existing resume was not changed.");
-        }
-
-        buffer.Position = 0;
         var parsedResult = await resumeParser.ParseAsync(
-            userId, buffer, fileName ?? "cv.pdf", ResumeParseMode.Rules, cancellationToken);
+            userId, new MemoryStream(fileBytes, writable: false), fileName ?? "cv.pdf",
+            ResumeParseMode.Rules, cancellationToken);
         if (!parsedResult.Success || parsedResult.Data is null)
         {
             var parseErrors = new List<string>
@@ -474,115 +469,154 @@ public sealed class ResumeService(
         }
 
         var parsed = parsedResult.Data;
-        // Parsers usually report no years: keep the saved years for skills
-        // the new file still lists instead of resetting them to zero.
-        var existingYears = await dbContext.ResumeSkills
-            .AsNoTracking()
-            .Where(skill => skill.ResumeId == resumeId)
-            .Select(skill => new { skill.SkillId, skill.YearsOfExperience })
-            .ToDictionaryAsync(skill => skill.SkillId, skill => skill.YearsOfExperience, cancellationToken);
-        var input = new ResumeInput
-        {
-            Title = existingTitle,
-            Summary = parsed.Summary,
-            Educations = parsed.Educations.Select(entry => new ResumeEducationInput
-            {
-                SchoolName = entry.Value.SchoolName ?? string.Empty,
-                Major = entry.Value.Major ?? CombineMajor(entry.Degree, entry.FieldOfStudy),
-                StartDate = entry.Value.StartDate,
-                EndDate = entry.Value.EndDate,
-                Gpa = entry.Value.Gpa,
-                Description = entry.Value.Description
-            }).ToList(),
-            WorkExperiences = parsed.WorkExperiences.Select(entry => new ResumeWorkExperienceInput
-            {
-                CompanyName = entry.Value.CompanyName ?? string.Empty,
-                JobTitle = entry.Value.JobTitle,
-                StartDate = entry.Value.StartDate,
-                EndDate = entry.IsCurrent ? null : entry.Value.EndDate,
-                Description = entry.Value.Description
-            }).ToList(),
-            Skills = parsed.Skills.Select(skill => new ResumeSkillInput
-            {
-                SkillId = skill.Value.SkillId,
-                YearsOfExperience = skill.Value.YearsOfExperience > 0
-                    ? skill.Value.YearsOfExperience
-                    : existingYears.GetValueOrDefault(skill.Value.SkillId)
-            }).ToList()
-        };
 
-        var errors = await ValidateInputAsync(input, cancellationToken);
-        if (errors.Count > 0)
+        // Store the file before taking DB locks, so storage I/O does not run
+        // inside the transaction. AbortAsync deletes it again on any failure.
+        var stored = await fileStorage.SaveAsync(
+            candidate.Data, fileName, fileBytes.Length,
+            new MemoryStream(fileBytes, writable: false), cancellationToken);
+        if (!stored.Success)
         {
             return ServiceResult<ResumeDetailDto>.Fail(
-                ServiceErrorType.Validation,
-                ["We could not update your resume from the new file, so your existing resume was not changed.", .. errors]);
+                stored.ErrorType!.Value,
+                ["We could not update your resume from the new file, so your existing resume was not changed.", .. stored.Errors]);
         }
+        var storedUrl = stored.Data;
 
         string? previousUrl = null;
-        string? storedUrl = null;
-        await using (var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken))
+        var committed = false;
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+
+        // Rollback must never mask the cleanup: clear tracked changes so a
+        // later SaveChanges cannot flush partially applied children, and
+        // delete the newly stored file unless the swap committed.
+        async Task AbortAsync()
         {
-            try
+            try { await transaction.RollbackAsync(CancellationToken.None); }
+            catch (Exception) { /* already rolled back */ }
+            dbContext.ChangeTracker.Clear();
+            if (!committed)
             {
-                if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
+                try { await fileStorage.DeleteAsync(storedUrl, CancellationToken.None); }
+                catch (Exception)
                 {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return ServiceResult<ResumeDetailDto>.Fail(
-                        ServiceErrorType.Conflict, "This account can no longer make changes.");
+                    logger.LogWarning("CV cleanup for resume {ResumeId} could not be completed.", resumeId);
                 }
-
-                await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
-                var resume = await dbContext.Resumes
-                    .Include(row => row.Educations)
-                    .Include(row => row.WorkExperiences)
-                    .Include(row => row.ResumeSkills)
-                    .FirstOrDefaultAsync(
-                        row => row.Id == resumeId && row.CandidateId == candidate.Data,
-                        cancellationToken);
-                if (resume is null)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
-                }
-
-                var skillsChanged = SkillsChanged(resume.ResumeSkills, input.Skills);
-                dbContext.Educations.RemoveRange(resume.Educations);
-                dbContext.WorkExperiences.RemoveRange(resume.WorkExperiences);
-                dbContext.ResumeSkills.RemoveRange(resume.ResumeSkills);
-                await dbContext.SaveChangesAsync(cancellationToken);
-
-                buffer.Position = 0;
-                var stored = await fileStorage.SaveAsync(
-                    candidate.Data, fileName, buffer.Length, buffer, cancellationToken);
-                if (!stored.Success)
-                {
-                    await transaction.RollbackAsync(cancellationToken);
-                    return ServiceResult<ResumeDetailDto>.Fail(stored.ErrorType!.Value, stored.Errors);
-                }
-
-                storedUrl = stored.Data;
-                previousUrl = resume.FileUrl;
-                resume.FileUrl = stored.Data;
-                resume.Summary = Normalize(parsed.Summary);
-                ApplyChildren(resume, input);
-                if (skillsChanged)
-                {
-                    await dbContext.MatchScores
-                        .Where(score => score.ResumeId == resumeId)
-                        .ExecuteDeleteAsync(cancellationToken);
-                }
-
-                await dbContext.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
             }
-            catch
+        }
+
+        try
+        {
+            if (!await LockCandidateAndRecheckAsync(candidate.Data, userId!, cancellationToken))
             {
-                await transaction.RollbackAsync(CancellationToken.None);
-                if (storedUrl is not null)
-                    await fileStorage.DeleteAsync(storedUrl, CancellationToken.None);
-                throw;
+                await AbortAsync();
+                return ServiceResult<ResumeDetailDto>.Fail(
+                    ServiceErrorType.Conflict, "This account can no longer make changes.");
             }
+
+            await LockResumeRowAsync(resumeId, candidate.Data, cancellationToken);
+            var resume = await dbContext.Resumes
+                .Include(row => row.Educations)
+                .Include(row => row.WorkExperiences)
+                .Include(row => row.ResumeSkills)
+                .FirstOrDefaultAsync(
+                    row => row.Id == resumeId && row.CandidateId == candidate.Data,
+                    cancellationToken);
+            if (resume is null)
+            {
+                await AbortAsync();
+                return ServiceResult<ResumeDetailDto>.Fail(ServiceErrorType.NotFound, "Resume not found.");
+            }
+
+            // Merge inside the lock from the tracked resume: a section the
+            // parser found nothing for keeps its existing rows instead of
+            // being silently deleted by a partial parse, and retained skills
+            // keep their saved years when the parser reports none.
+            var existingYears = resume.ResumeSkills
+                .ToDictionary(skill => skill.SkillId, skill => skill.YearsOfExperience);
+            var input = new ResumeInput
+            {
+                Title = resume.Title,
+                Summary = Normalize(parsed.Summary) is not null ? parsed.Summary : resume.Summary,
+                Educations = parsed.Educations.Count > 0
+                    ? parsed.Educations.Select(entry => new ResumeEducationInput
+                    {
+                        SchoolName = entry.Value.SchoolName ?? string.Empty,
+                        Major = entry.Value.Major ?? CombineMajor(entry.Degree, entry.FieldOfStudy),
+                        StartDate = entry.Value.StartDate,
+                        EndDate = entry.Value.EndDate,
+                        Gpa = entry.Value.Gpa,
+                        Description = entry.Value.Description
+                    }).ToList()
+                    : resume.Educations.Select(entry => new ResumeEducationInput
+                    {
+                        SchoolName = entry.SchoolName,
+                        Major = entry.Major,
+                        StartDate = entry.StartDate,
+                        EndDate = entry.EndDate,
+                        Gpa = entry.Gpa,
+                        Description = entry.Description
+                    }).ToList(),
+                WorkExperiences = parsed.WorkExperiences.Count > 0
+                    ? parsed.WorkExperiences.Select(entry => new ResumeWorkExperienceInput
+                    {
+                        CompanyName = entry.Value.CompanyName ?? string.Empty,
+                        JobTitle = entry.Value.JobTitle,
+                        StartDate = entry.Value.StartDate,
+                        EndDate = entry.IsCurrent ? null : entry.Value.EndDate,
+                        Description = entry.Value.Description
+                    }).ToList()
+                    : resume.WorkExperiences.Select(entry => new ResumeWorkExperienceInput
+                    {
+                        CompanyName = entry.CompanyName,
+                        JobTitle = entry.JobTitle,
+                        StartDate = entry.StartDate,
+                        EndDate = entry.EndDate,
+                        Description = entry.Description
+                    }).ToList(),
+                Skills = parsed.Skills.Select(skill => new ResumeSkillInput
+                {
+                    SkillId = skill.Value.SkillId,
+                    YearsOfExperience = skill.Value.YearsOfExperience > 0
+                        ? skill.Value.YearsOfExperience
+                        : existingYears.GetValueOrDefault(skill.Value.SkillId)
+                }).ToList()
+            };
+
+            var errors = await ValidateInputAsync(input, cancellationToken);
+            if (errors.Count > 0)
+            {
+                await AbortAsync();
+                return ServiceResult<ResumeDetailDto>.Fail(
+                    ServiceErrorType.Validation,
+                    ["We could not update your resume from the new file, so your existing resume was not changed.", .. errors]);
+            }
+
+            var skillsChanged = SkillsChanged(resume.ResumeSkills, input.Skills);
+            dbContext.Educations.RemoveRange(resume.Educations);
+            dbContext.WorkExperiences.RemoveRange(resume.WorkExperiences);
+            dbContext.ResumeSkills.RemoveRange(resume.ResumeSkills);
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            previousUrl = resume.FileUrl;
+            resume.FileUrl = storedUrl;
+            resume.Summary = Normalize(input.Summary);
+            ApplyChildren(resume, input);
+            if (skillsChanged)
+            {
+                await dbContext.MatchScores
+                    .Where(score => score.ResumeId == resumeId)
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            committed = true;
+        }
+        catch
+        {
+            await AbortAsync();
+            throw;
         }
 
         var detail = await LoadDetailAsync(candidate.Data, resumeId, cancellationToken);
