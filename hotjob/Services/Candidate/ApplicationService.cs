@@ -380,7 +380,7 @@ public sealed class ApplicationService(
                 ApplicationId = application.Id,
                 Status = ApplicationStatus.Pending,
                 ChangedByUserId = candidate.Data.UserId,
-                Notes = isRevival ? "Application resubmitted" : "Application submitted",
+                Notes = isRevival ? ApplicationStatusHistory.ResubmittedNote : "Application submitted",
                 ChangedAt = now
             };
             dbContext.ApplicationStatusHistories.Add(history);
@@ -515,6 +515,7 @@ public sealed class ApplicationService(
         var committed = false;
         var casSucceeded = false;
         var expectedStatus = application.CurrentStatus;
+        var expectedAppliedAt = application.AppliedAt;
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -526,10 +527,13 @@ public sealed class ApplicationService(
             // application is detached so a later SaveChanges cannot replay it;
             // a Modified one keeps its other pending edits, with only the
             // status property synced to the database value below.
+            // AppliedAt is the cycle marker: a stale read from before a
+            // withdraw+reapply cycle must not withdraw the unseen new cycle.
             var affected = await dbContext.Applications
                 .Where(row => row.Id == application.Id
                     && row.CandidateId == candidate.Data.Id
-                    && row.CurrentStatus == expectedStatus)
+                    && row.CurrentStatus == expectedStatus
+                    && row.AppliedAt == expectedAppliedAt)
                 .ExecuteUpdateAsync(
                     setters => setters.SetProperty(row => row.CurrentStatus, ApplicationStatus.Withdrawn),
                     cancellationToken);

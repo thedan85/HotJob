@@ -85,9 +85,10 @@ public sealed class InterviewService(
                     $"Application changed from {expectedStatus} before the interview was scheduled.");
             }
 
-            // Recheck under the application lock: a deactivation landing
-            // after the pre-transaction check must still lose.
-            if (!await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
+            // Recheck under the application lock, holding the user-row lock:
+            // a deactivation landing after the pre-transaction check must
+            // still lose, whichever side commits first.
+            if (!await repo.IsUserActiveLockedAsync(candidateUserId, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<InterviewResponse>.Fail(
@@ -95,11 +96,12 @@ public sealed class InterviewService(
             }
 
             // Duplicate round/time only counts current-cycle interviews:
-            // prior-cycle rows (predating the revival AppliedAt marker)
+            // prior-cycle rows (created before the latest resubmit marker)
             // must not block scheduling in the fresh cycle.
+            var cycleStartInterviewId = await repo.GetCycleStartInterviewIdAsync(applicationId, cancellationToken);
             var existingInterviews = await repo.ListInterviewsAsync(applicationId, cancellationToken);
             var requestedDate = VietnamTime.NormalizeToUtc(request.InterviewDate);
-            if (existingInterviews.Any(existing => ApplicantService.IsInCurrentCycle(app, existing)
+            if (existingInterviews.Any(existing => ApplicantService.IsInCurrentCycle(cycleStartInterviewId, existing)
                 && existing.Status != InterviewStatus.Cancelled
                 && (existing.Round == request.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == requestedDate)))
             {
@@ -298,6 +300,10 @@ public sealed class InterviewService(
                 ServiceErrorType.Validation,
                 $"A {interview.Status} interview can no longer be edited.");
 
+        // An identical repeat is a silent no-op, even for a locked candidate.
+        if (SameVisibleValues(interview, replacement))
+            return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
+
         // Locked candidates cannot be rescheduled/completed. The only
         // exemption is a cancel that changes nothing but the status itself;
         // bundled field edits riding along with a cancel still lose
@@ -313,9 +319,6 @@ public sealed class InterviewService(
             && !await repo.IsUserActiveAsync(interview.Application.Candidate.UserId, cancellationToken))
             return ServiceResult<InterviewResponse>.Fail(
                 ServiceErrorType.Conflict, "Candidate account is unavailable.");
-
-        if (SameVisibleValues(interview, replacement))
-            return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
         // Reschedule/complete/edit: the guarded write also requires the
         // application to still be open in the database at write time, and
@@ -393,7 +396,7 @@ public sealed class InterviewService(
             // after the caller's pre-transaction check must still lose.
             // Pure cancellations pass requireActiveCandidate: false.
             if (requireActiveCandidate
-                && !await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
+                && !await repo.IsUserActiveLockedAsync(candidateUserId, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<InterviewResponse>.Fail(
@@ -402,9 +405,10 @@ public sealed class InterviewService(
 
             if (replacement.Status != InterviewStatus.Cancelled)
             {
+                var cycleStartInterviewId = await repo.GetCycleStartInterviewIdAsync(current.ApplicationId, cancellationToken);
                 var existingInterviews = await repo.ListInterviewsAsync(current.ApplicationId, cancellationToken);
                 if (existingInterviews.Any(existing => existing.Id != current.Id
-                    && ApplicantService.IsInCurrentCycle(current.Application, existing)
+                    && ApplicantService.IsInCurrentCycle(cycleStartInterviewId, existing)
                     && existing.Status != InterviewStatus.Cancelled
                     && (existing.Round == replacement.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == replacement.InterviewDate)))
                 {

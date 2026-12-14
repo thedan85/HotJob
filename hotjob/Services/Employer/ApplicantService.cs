@@ -200,7 +200,8 @@ public sealed class ApplicantService(
         // offer is allowed. Re-run under the CAS lock below as well.
         if (target == ApplicationStatus.Offered
             && OfferInterviewGateBlocked(
-                await repo.ListInterviewsAsync(applicationId, cancellationToken), app))
+                await repo.ListInterviewsAsync(applicationId, cancellationToken),
+                await repo.GetCycleStartInterviewIdAsync(applicationId, cancellationToken)))
             return ServiceResult<ApplicantDetailResponse>.Fail(
                 ServiceErrorType.Conflict,
                 "Complete at least one interview before making an offer.");
@@ -243,7 +244,7 @@ public sealed class ApplicantService(
             // Recheck under the CAS lock: a deactivation landing after the
             // pre-transaction check must still lose (Rejected cleanup exempt).
             if (target != ApplicationStatus.Rejected
-                && !await repo.IsUserActiveAsync(candidateUserId, cancellationToken))
+                && !await repo.IsUserActiveLockedAsync(candidateUserId, cancellationToken))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<ApplicantDetailResponse>.Fail(
@@ -254,7 +255,8 @@ public sealed class ApplicantService(
             // or scheduled after the pre-transaction read is the one judged.
             if (target == ApplicationStatus.Offered
                 && OfferInterviewGateBlocked(
-                    await repo.ListInterviewsAsync(applicationId, cancellationToken), app))
+                    await repo.ListInterviewsAsync(applicationId, cancellationToken),
+                    await repo.GetCycleStartInterviewIdAsync(applicationId, cancellationToken)))
             {
                 await tx.RollbackAsync(cancellationToken);
                 return ServiceResult<ApplicantDetailResponse>.Fail(
@@ -339,17 +341,19 @@ public sealed class ApplicantService(
     }
 
     /// <summary>
-    /// Current-cycle scope for interviews: AppliedAt is the cycle marker
-    /// (refreshed, with the resubmit history row at the same instant, when a
-    /// Withdrawn/Rejected row is revived). Prior-cycle interviews carry an
-    /// earlier InterviewDate and never satisfy current-cycle checks.
+    /// Current-cycle scope for interviews, by creation order: the marker is
+    /// the latest "Application resubmitted" history row Id (0 when never
+    /// revived). Interviews created after it belong to the fresh cycle;
+    /// prior-cycle interviews never count, whatever their scheduled dates
+    /// (a future-dated interview completed early in a prior cycle must not
+    /// satisfy the new cycle's offer gate or block its rounds).
     /// </summary>
-    internal static bool IsInCurrentCycle(Application app, Interview interview) =>
-        interview.InterviewDate >= app.AppliedAt;
+    internal static bool IsInCurrentCycle(int cycleStartInterviewId, Interview interview) =>
+        interview.Id > cycleStartInterviewId;
 
-    private static bool OfferInterviewGateBlocked(IReadOnlyList<Interview> interviews, Application app)
+    private static bool OfferInterviewGateBlocked(IReadOnlyList<Interview> interviews, int cycleStartInterviewId)
     {
-        var currentCycle = interviews.Where(interview => IsInCurrentCycle(app, interview)).ToList();
+        var currentCycle = interviews.Where(interview => IsInCurrentCycle(cycleStartInterviewId, interview)).ToList();
         return currentCycle.Any(interview => interview.Status != InterviewStatus.Cancelled)
             && !currentCycle.Any(interview => interview.Status == InterviewStatus.Completed);
     }

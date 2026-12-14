@@ -14,6 +14,7 @@ using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Employer;
 using hotjob.Tests.Support;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -822,7 +823,7 @@ public sealed class ApplicationServiceTests
     }
 
     [Fact]
-    public async Task ApplyAsync_ConcurrentDoubleApply_ExactlyOneApplicationAndHistory()
+    public async Task ApplyAsync_CompetingApplyLandingInsideTransaction_ExactlyOneApplicationAndHistory()
     {
         var connectionString =
             $"Data Source=apply-concurrent-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
@@ -858,6 +859,80 @@ public sealed class ApplicationServiceTests
         Assert.Single(histories);
         Assert.Equal(ApplicationStatus.Pending, histories[0].Status);
         Assert.Equal(2, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_OverlappingTransactions_ExactlyOneApplicationAndHistory()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(),
+            $"hotjob-apply-barrier-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath};Default Timeout=30";
+        try
+        {
+            await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            var clock = new FakeTimeProvider(Start);
+            var (userId, candidateId) = await SeedCandidateAsync(fx);
+            var resumeId = await SeedResumeAsync(fx, candidateId);
+            var job = await SeedJobAsync(fx);
+            DetachAll(fx);
+
+            // Both transactions are held open at a barrier inside
+            // TransactionStartingAsync, then released to race their writes
+            // for real on separate connections over the same database file.
+            var barrier = new BarrierApplyInterceptor();
+            await using var fxA = await TestFixture.CreateAsync(
+                services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(barrier)),
+                connectionString);
+            await using var fxB = await TestFixture.CreateAsync(
+                services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(barrier)),
+                connectionString);
+            barrier.Arm();
+
+            async Task<(ServiceResult<ApplyResultDto>? Result, Exception? Error)> RunAsync(ApplicationService service)
+            {
+                try
+                {
+                    return (await service.ApplyAsync(userId, job.JobId, resumeId, "race"), null);
+                }
+                catch (Exception exception)
+                {
+                    return (null, exception);
+                }
+            }
+
+            var outcomes = await Task.WhenAll(
+                Task.Run(() => RunAsync(NewService(fxA, clock))),
+                Task.Run(() => RunAsync(NewService(fxB, clock))));
+
+            Assert.Equal(2, barrier.Arrivals);
+            Assert.Single(outcomes, outcome => outcome.Result?.Success == true);
+            var loser = Assert.Single(outcomes, outcome => outcome.Result?.Success != true);
+            if (loser.Result is not null)
+            {
+                Assert.Equal(ServiceErrorType.Conflict, loser.Result.ErrorType);
+            }
+            else
+            {
+                // The loser may surface the busy/locked write instead of the
+                // friendly conflict; the single-winner invariant must hold.
+                Assert.True(
+                    loser.Error is DbUpdateException or SqliteException,
+                    $"Loser failed with unexpected {loser.Error?.GetType().Name}: {loser.Error?.Message}");
+            }
+
+            Assert.Single(await fxA.Db.Applications.AsNoTracking().ToListAsync());
+            var histories = await fxA.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync();
+            Assert.Single(histories);
+            Assert.Equal(ApplicationStatus.Pending, histories[0].Status);
+            Assert.Equal(2, await fxA.Db.Notifications.AsNoTracking().CountAsync());
+        }
+        finally
+        {
+            foreach (var suffix in new[] { "", "-journal", "-wal", "-shm" })
+            {
+                try { File.Delete(dbPath + suffix); } catch { /* best-effort cleanup */ }
+            }
+        }
     }
 
     [Fact]
@@ -913,8 +988,20 @@ public sealed class ApplicationServiceTests
         var job = await SeedJobAsync(fx);
         var applicationId = await SeedApplicationAsync(
             fx, job.JobId, resumeId, candidateId, ApplicationStatus.Withdrawn);
-        var priorCompletedId = await SeedInterviewAsync(
-            fx, applicationId, InterviewStatus.Completed, revision: 3, round: 1);
+        // Future-dated prior-cycle interview (completed early, dated after
+        // the revival): cycle scope must be creation order, not the date.
+        var priorCompleted = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 1,
+            InterviewDate = Start.UtcDateTime.AddDays(20),
+            InterviewType = InterviewType.Online,
+            Status = InterviewStatus.Completed,
+            Revision = 3
+        };
+        fx.Db.Interviews.Add(priorCompleted);
+        await fx.Db.SaveChangesAsync();
+        var priorCompletedId = priorCompleted.Id;
         var orphanScheduledId = await SeedInterviewAsync(
             fx, applicationId, InterviewStatus.Scheduled, revision: 5, round: 2);
         fx.Db.ApplicationStatusHistories.Add(new ApplicationStatusHistory
@@ -1353,6 +1440,40 @@ public sealed class ApplicationServiceTests
             }
 
             return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>
+    /// Holds the first armed transaction open until the second armed
+    /// transaction starts, so both apply transactions genuinely overlap
+    /// before either writes.
+    /// </summary>
+    private sealed class BarrierApplyInterceptor : DbTransactionInterceptor
+    {
+        private int armed;
+        private int arrivals;
+        private readonly TaskCompletionSource bothArrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public int Arrivals => Volatile.Read(ref arrivals);
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Volatile.Read(ref armed) != 1)
+                return result;
+
+            var arrival = Interlocked.Increment(ref arrivals);
+            if (arrival == 1)
+                await bothArrived.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            else if (arrival == 2)
+                bothArrived.TrySetResult();
+
+            return result;
         }
     }
 

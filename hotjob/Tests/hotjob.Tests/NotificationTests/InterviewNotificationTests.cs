@@ -963,6 +963,38 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
+    public async Task LockedCandidate_IdenticalRepeatUpdateIsSilentNoOp()
+    {
+        var (fx, owner, _, applicationId) = await SeedAsync(active: false);
+        var clock = new FakeTimeProvider(Clock);
+        var push = new RecordingBroadcaster();
+        var service = Interviews(fx, clock, push);
+        var seeded = new Interview
+        {
+            ApplicationId = applicationId,
+            Round = 3,
+            InterviewDate = InterviewDate,
+            InterviewType = InterviewType.Online,
+            Notes = "keep",
+            Status = InterviewStatus.Scheduled,
+            Revision = 2
+        };
+        fx.Db.Interviews.Add(seeded);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var repeat = await service.UpdateAsync(owner, seeded.Id,
+            new UpdateInterviewRequest { Round = 3, Notes = "keep" });
+
+        Assert.True(repeat.Success, string.Join("; ", repeat.Errors));
+        Assert.Equal(3, repeat.Data!.Round);
+        Assert.Equal(2L, await RevisionOf(fx, seeded.Id));
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+        Assert.Empty(push.UserIds);
+        await fx.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Create_DeactivationAfterCheck_LosesUnderLock()
     {
         var connectionString = NamedConnection();

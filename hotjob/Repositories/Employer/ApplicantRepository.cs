@@ -329,6 +329,48 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             user => user.Id == userId && user.IsActive,
             cancellationToken);
 
+    public async Task<bool> IsUserActiveLockedAsync(string userId, CancellationToken cancellationToken = default)
+    {
+        // Caller must already be inside its transaction. On MySQL a
+        // SELECT … FOR UPDATE current read waits for an in-flight
+        // deactivation to commit, then reads the latest IsActive and holds
+        // the user-row lock to commit, so no deactivation can land between
+        // this recheck and commit. Elsewhere (SQLite) a same-value
+        // conditional update is this transaction's write on the user row:
+        // it serializes against writers and the following read sees the
+        // transaction's own state under the held write lock.
+        if ((db.Database.ProviderName?.Contains("MySql", StringComparison.OrdinalIgnoreCase)) == true)
+        {
+            var flags = await db.Database.SqlQueryRaw<bool>(
+                    "SELECT IsActive FROM AspNetUsers WHERE Id = @p0 FOR UPDATE", userId)
+                .ToListAsync(cancellationToken);
+            return flags.Count == 1 && flags[0];
+        }
+
+        await db.Users
+            .Where(user => user.Id == userId)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(user => user.IsActive, user => user.IsActive),
+                cancellationToken);
+        return await db.Users.AsNoTracking().AnyAsync(
+            user => user.Id == userId && user.IsActive,
+            cancellationToken);
+    }
+
+    public async Task<int> GetCycleStartInterviewIdAsync(
+        int applicationId,
+        CancellationToken cancellationToken = default)
+    {
+        var marker = await db.ApplicationStatusHistories
+            .AsNoTracking()
+            .Where(history => history.ApplicationId == applicationId
+                && history.Notes == ApplicationStatusHistory.ResubmittedNote)
+            .OrderByDescending(history => history.Id)
+            .Select(history => (int?)history.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        return marker ?? 0;
+    }
+
     public async Task<ApplicationStatusCasResult> TryUpdateApplicationStatusAsync(
         int companyProfileId,
         int applicationId,

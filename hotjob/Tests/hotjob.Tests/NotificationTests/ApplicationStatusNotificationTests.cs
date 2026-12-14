@@ -292,6 +292,40 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
+    public async Task TryLockOwnedApplication_AppliedAtFractionalTicks_MatchAndMismatch()
+    {
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
+        var company = await SeedCompanyAsync(fx);
+        var job = await SeedJobAsync(fx, company.Id);
+        var (_, candidateId) = await SeedCandidateAsync(fx);
+        var appId = await SeedApplicationAsync(fx, job.Id, await SeedResumeAsync(fx, candidateId), candidateId);
+        // Fractional ticks beyond millisecond precision: the stored value
+        // must round-trip exactly for the cycle-marker equality to hold.
+        var fractional = Clock.UtcDateTime.AddTicks(1234567);
+        await fx.Db.Applications
+            .Where(application => application.Id == appId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(application => application.AppliedAt, fractional));
+        Detach(fx);
+        var repo = new ApplicantRepository(fx.Db);
+
+        await using (var tx = await fx.Db.Database.BeginTransactionAsync())
+        {
+            Assert.True(await repo.TryLockOwnedApplicationAsync(
+                company.Id, appId, ApplicationStatus.Pending,
+                expectedAppliedAt: fractional));
+            await tx.RollbackAsync();
+        }
+
+        await using (var tx = await fx.Db.Database.BeginTransactionAsync())
+        {
+            Assert.False(await repo.TryLockOwnedApplicationAsync(
+                company.Id, appId, ApplicationStatus.Pending,
+                expectedAppliedAt: fractional.AddTicks(1)));
+            await tx.RollbackAsync();
+        }
+    }
+
+    [Fact]
     public async Task CloseJob_RejectsOnlyOpenApplicationsAtomically()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
