@@ -96,12 +96,11 @@ public sealed class InterviewService(
             }
 
             // Duplicate round/time only counts current-cycle interviews:
-            // prior-cycle rows (created before the latest resubmit marker)
-            // must not block scheduling in the fresh cycle.
-            var cycleStartInterviewId = await repo.GetCycleStartInterviewIdAsync(applicationId, cancellationToken);
+            // prior-cycle rows (stamped with an older Cycle) must not block
+            // scheduling in the fresh cycle.
             var existingInterviews = await repo.ListInterviewsAsync(applicationId, cancellationToken);
             var requestedDate = VietnamTime.NormalizeToUtc(request.InterviewDate);
-            if (existingInterviews.Any(existing => ApplicantService.IsInCurrentCycle(cycleStartInterviewId, existing)
+            if (existingInterviews.Any(existing => ApplicantService.IsInCurrentCycle(app, existing)
                 && existing.Status != InterviewStatus.Cancelled
                 && (existing.Round == request.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == requestedDate)))
             {
@@ -153,7 +152,8 @@ public sealed class InterviewService(
                 Notes = string.IsNullOrWhiteSpace(request.Notes) ? null : request.Notes.Trim(),
                 InternalNotes = string.IsNullOrWhiteSpace(request.InternalNotes) ? null : request.InternalNotes.Trim(),
                 Status = InterviewStatus.Scheduled,
-                Revision = 0
+                Revision = 0,
+                Cycle = app.Cycle
             };
             repo.AddInterview(addedInterview);
 
@@ -405,10 +405,9 @@ public sealed class InterviewService(
 
             if (replacement.Status != InterviewStatus.Cancelled)
             {
-                var cycleStartInterviewId = await repo.GetCycleStartInterviewIdAsync(current.ApplicationId, cancellationToken);
                 var existingInterviews = await repo.ListInterviewsAsync(current.ApplicationId, cancellationToken);
                 if (existingInterviews.Any(existing => existing.Id != current.Id
-                    && ApplicantService.IsInCurrentCycle(cycleStartInterviewId, existing)
+                    && ApplicantService.IsInCurrentCycle(current.Application, existing)
                     && existing.Status != InterviewStatus.Cancelled
                     && (existing.Round == replacement.Round || VietnamTime.NormalizeToUtc(existing.InterviewDate) == replacement.InterviewDate)))
                 {

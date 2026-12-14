@@ -357,19 +357,6 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             cancellationToken);
     }
 
-    public async Task<int> GetCycleStartInterviewIdAsync(
-        int applicationId,
-        CancellationToken cancellationToken = default)
-    {
-        var marker = await db.ApplicationStatusHistories
-            .AsNoTracking()
-            .Where(history => history.ApplicationId == applicationId
-                && history.Notes == ApplicationStatusHistory.ResubmittedNote)
-            .OrderByDescending(history => history.Id)
-            .Select(history => (int?)history.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        return marker ?? 0;
-    }
 
     public async Task<ApplicationStatusCasResult> TryUpdateApplicationStatusAsync(
         int companyProfileId,

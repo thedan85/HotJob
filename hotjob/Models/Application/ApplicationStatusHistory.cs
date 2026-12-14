@@ -5,9 +5,6 @@ namespace hotjob.Models.Application;
 /// <summary>Records a single status change of a job application.</summary>
 public class ApplicationStatusHistory
 {
-    /// <summary>Notes value written when a Withdrawn/Rejected application is revived by re-applying. Its row Id is the creation-order cycle marker: interviews created after it belong to the fresh cycle.</summary>
-    public const string ResubmittedNote = "Application resubmitted";
-
     public int Id { get; set; }
 
     public int ApplicationId { get; set; }

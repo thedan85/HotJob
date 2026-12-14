@@ -116,15 +116,6 @@ public interface IApplicantRepository
     /// </summary>
     Task<bool> IsUserActiveLockedAsync(string userId, CancellationToken cancellationToken = default);
 
-    /// <summary>
-    /// Creation-order cycle marker for one application: the Id of its latest
-    /// "Application resubmitted" history row (written when a revived
-    /// Withdrawn/Rejected row starts a fresh cycle), or 0 when the
-    /// application was never revived. Interviews with a greater Id were
-    /// created inside the current cycle; earlier ones belong to prior cycles
-    /// regardless of their scheduled dates.
-    /// </summary>
-    Task<int> GetCycleStartInterviewIdAsync(int applicationId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Conditional status update scoped to the employer's application and its

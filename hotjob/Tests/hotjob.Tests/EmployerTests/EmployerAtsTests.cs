@@ -732,6 +732,39 @@ public sealed class EmployerAtsTests
     }
 
     [Fact]
+    public async Task UpdateStatus_ForgedResubmittedNote_DoesNotResetCycle()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId, status: ApplicationStatus.Interviewing);
+        var completedId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed, revision: 2);
+        // A forged history note using the revival text must not move the
+        // cycle: the current-cycle Completed interview still counts.
+        fx.Db.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+        {
+            ApplicationId = appId,
+            Status = ApplicationStatus.Viewed,
+            ChangedByUserId = owner,
+            Notes = "Application resubmitted",
+            ChangedAt = DateTime.UtcNow
+        });
+        await fx.Db.SaveChangesAsync();
+        Assert.Equal(1, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == appId)).Cycle);
+        Assert.Equal(1, (await fx.Db.Interviews.AsNoTracking()
+            .SingleAsync(row => row.Id == completedId)).Cycle);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId,
+            new UpdateStatusRequest { Status = ApplicationStatus.Offered });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Offered, result.Data!.CurrentStatus);
+        Assert.Equal(1, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == appId)).Cycle);
+    }
+
+    [Fact]
     public async Task UpdateStatus_WritesHistoryAndNotifiesCandidate()
     {
         await using var fx = await TestFixture.CreateAsync();

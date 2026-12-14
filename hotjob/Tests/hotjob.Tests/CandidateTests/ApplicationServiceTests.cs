@@ -796,6 +796,7 @@ public sealed class ApplicationServiceTests
         Assert.Equal("/uploads/cv/new.pdf", revived.SnapshotFileUrl);
         Assert.Contains("New CV", revived.SnapshotJson);
         Assert.False(revived.IsSynthetic);
+        Assert.Equal(2, revived.Cycle);
         var histories = await fx.Db.ApplicationStatusHistories.AsNoTracking()
             .Where(entry => entry.ApplicationId == applicationId)
             .OrderBy(entry => entry.Id).ToListAsync();
@@ -989,7 +990,8 @@ public sealed class ApplicationServiceTests
         var applicationId = await SeedApplicationAsync(
             fx, job.JobId, resumeId, candidateId, ApplicationStatus.Withdrawn);
         // Future-dated prior-cycle interview (completed early, dated after
-        // the revival): cycle scope must be creation order, not the date.
+        // the revival): cycle scope is the stamped Cycle, not the date or
+        // unrelated identity sequences.
         var priorCompleted = new Interview
         {
             ApplicationId = applicationId,
@@ -997,7 +999,8 @@ public sealed class ApplicationServiceTests
             InterviewDate = Start.UtcDateTime.AddDays(20),
             InterviewType = InterviewType.Online,
             Status = InterviewStatus.Completed,
-            Revision = 3
+            Revision = 3,
+            Cycle = 1
         };
         fx.Db.Interviews.Add(priorCompleted);
         await fx.Db.SaveChangesAsync();
@@ -1021,9 +1024,14 @@ public sealed class ApplicationServiceTests
         Assert.True(revived.Success, string.Join("; ", revived.Errors));
         Assert.Equal(applicationId, revived.Data!.ApplicationId);
 
+        Assert.Equal(2, (await fx.Db.Applications.AsNoTracking()
+            .SingleAsync(row => row.Id == applicationId)).Cycle);
+
         // Orphaned prior-cycle Scheduled cancelled by the revival; the prior
         // Completed row is untouched history.
         var interviews = await fx.Db.Interviews.AsNoTracking().ToDictionaryAsync(row => row.Id);
+        Assert.Equal(1, interviews[priorCompletedId].Cycle);
+        Assert.Equal(1, interviews[orphanScheduledId].Cycle);
         Assert.Equal(InterviewStatus.Cancelled, interviews[orphanScheduledId].Status);
         Assert.Equal(6L, interviews[orphanScheduledId].Revision);
         Assert.Equal(InterviewStatus.Completed, interviews[priorCompletedId].Status);
@@ -1045,6 +1053,8 @@ public sealed class ApplicationServiceTests
         });
         Assert.True(scheduled.Success, string.Join("; ", scheduled.Errors));
         var newInterviewId = scheduled.Data!.Id;
+        Assert.Equal(2, (await fx.Db.Interviews.AsNoTracking()
+            .SingleAsync(row => row.Id == newInterviewId)).Cycle);
         DetachAll(fx);
 
         // The prior Completed interview must not satisfy the offer gate for

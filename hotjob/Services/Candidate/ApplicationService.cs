@@ -329,13 +329,15 @@ public sealed class ApplicationService(
                 existingApplication.JobSnapshotJson = jobSnapshotJson;
                 existingApplication.AppliedAt = now;
                 existingApplication.IsSynthetic = false;
+                // New cycle: prior-cycle interviews stay stamped with the old
+                // Cycle and are excluded from current-cycle checks.
+                existingApplication.Cycle++;
                 application = existingApplication;
 
                 // Cancel orphaned Scheduled interviews from the prior cycle so
                 // they cannot be completed/rescheduled under the fresh
-                // application; Completed rows stay as prior-cycle history and
-                // are excluded from current-cycle interview checks by their
-                // InterviewDate predating the refreshed AppliedAt marker.
+                // application; Completed rows stay as prior-cycle history,
+                // excluded from current-cycle checks by their stamped Cycle.
                 revivalCancelledInterviews = await dbContext.Interviews
                     .Where(row => row.ApplicationId == existingApplication.Id
                         && row.Status == InterviewStatus.Scheduled)
@@ -380,7 +382,7 @@ public sealed class ApplicationService(
                 ApplicationId = application.Id,
                 Status = ApplicationStatus.Pending,
                 ChangedByUserId = candidate.Data.UserId,
-                Notes = isRevival ? ApplicationStatusHistory.ResubmittedNote : "Application submitted",
+                Notes = isRevival ? "Application resubmitted" : "Application submitted",
                 ChangedAt = now
             };
             dbContext.ApplicationStatusHistories.Add(history);

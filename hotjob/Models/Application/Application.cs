@@ -47,6 +47,9 @@ public class Application
 
     public DateTime AppliedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>Application cycle: 1 for a fresh application, incremented on each revival after Withdrawn/Rejected. Interviews are stamped with the cycle they were created in.</summary>
+    public int Cycle { get; set; } = 1;
+
     /// <summary>Posting the candidate applied to.</summary>
     public Job.JobPosting JobPosting { get; set; } = default!;
 
