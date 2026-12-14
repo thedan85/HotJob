@@ -1,12 +1,16 @@
 using System.ComponentModel.DataAnnotations;
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
+using hotjob.Models;
+using hotjob.Models.Application;
 using hotjob.Models.Users;
 using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using hotjob.Services.Account.EmailVerification;
 using hotjob.Services.Email;
+using hotjob.Services.Job;
+using hotjob.Services.Notifications;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -21,7 +25,8 @@ public sealed class AccountService(
     ILogger<AccountService> logger,
     RegistrationVerificationDelivery? verificationDelivery = null,
     IEmailSender? emailSender = null,
-    TimeProvider? timeProvider = null) : IAccountService
+    TimeProvider? timeProvider = null,
+    INotificationBroadcaster? broadcaster = null) : IAccountService
 {
     public async Task<ServiceResult<RegisteredAccountResponse>> RegisterAsync(
         RegisterAccountRequest request,
@@ -351,6 +356,7 @@ public sealed class AccountService(
             && existingEmployer.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending)
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "You are already an employer.");
 
+        var withdrawalPushes = new List<(string UserId, string Title)>();
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
@@ -384,6 +390,66 @@ public sealed class AccountService(
                 }
             }
 
+            // Becoming an employer ends the job search: open applications are
+            // withdrawn (Offered/closed outcomes keep theirs) and scheduled
+            // interviews cancelled, mirroring candidate data erasure. The
+            // candidate lock above serializes this against concurrent applies.
+            if (candidateId.HasValue)
+            {
+                var now = (timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime;
+                var openStatuses = JobClosure.OpenStatuses.ToList();
+                var openApplications = await dbContext.Applications
+                    .Where(application => application.CandidateId == candidateId.Value && openStatuses.Contains(application.CurrentStatus))
+                    .ToListAsync(cancellationToken);
+                foreach (var application in openApplications)
+                {
+                    application.CurrentStatus = ApplicationStatus.Withdrawn;
+                    dbContext.ApplicationStatusHistories.Add(new ApplicationStatusHistory
+                    {
+                        ApplicationId = application.Id,
+                        Status = ApplicationStatus.Withdrawn,
+                        ChangedByUserId = userId,
+                        Notes = ApplicationHistoryNotes.CandidateBecameEmployer,
+                        ChangedAt = now
+                    });
+                }
+
+                if (openApplications.Count > 0)
+                {
+                    var openIds = openApplications.Select(application => application.Id).ToList();
+                    await dbContext.Interviews
+                        .Where(interview => openIds.Contains(interview.ApplicationId) && interview.Status == InterviewStatus.Scheduled)
+                        .ExecuteUpdateAsync(setters => setters
+                            .SetProperty(interview => interview.Status, InterviewStatus.Cancelled)
+                            .SetProperty(interview => interview.Revision, interview => interview.Revision + 1), cancellationToken);
+
+                    var withdrawnJobIds = openApplications.Select(application => application.JobPostingId).Distinct().ToList();
+                    var withdrawnJobs = await dbContext.JobPostings
+                        .AsNoTracking()
+                        .Where(job => withdrawnJobIds.Contains(job.Id))
+                        .Select(job => new { job.Id, job.Title, job.CompanyProfileId })
+                        .ToListAsync(cancellationToken);
+                    foreach (var withdrawnJob in withdrawnJobs)
+                    {
+                        var recipients = await CompanyMemberNotifier.ResolveCompanyRecipientIdsAsync(
+                            dbContext, withdrawnJob.CompanyProfileId, cancellationToken);
+                        foreach (var recipientId in recipients)
+                        {
+                            CompanyMemberNotifier.StageForUser(
+                                dbContext,
+                                recipientId,
+                                NotificationKinds.ApplicationWithdrawn,
+                                "Application withdrawn",
+                                $"A candidate withdrew their application for \"{withdrawnJob.Title}\" because they became an employer.",
+                                withdrawnJob.Id,
+                                now);
+                            withdrawalPushes.Add((recipientId, "Application withdrawn"));
+                        }
+                    }
+                }
+            }
+
+            await dbContext.SaveChangesAsync(cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         }
         catch (DbUpdateException exception)
@@ -399,6 +465,22 @@ public sealed class AccountService(
             await transaction.RollbackAsync(CancellationToken.None);
             logger.LogError(exception, "Employer upgrade failed for {UserId}.", userId);
             throw;
+        }
+
+        // Push withdrawal notices only after the commit; best-effort like every other notice.
+        if (broadcaster is not null)
+        {
+            foreach (var (recipientId, title) in withdrawalPushes.Distinct())
+            {
+                try
+                {
+                    await broadcaster.NotifyAsync(recipientId, title, cancellationToken);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException)
+                {
+                    logger.LogWarning(exception, "Could not push a withdrawal notice to user {UserId}.", recipientId);
+                }
+            }
         }
 
         return await GetProfileAsync(userId, cancellationToken);
