@@ -103,7 +103,7 @@ public sealed class UiRecoveryAndStateTests
         var schedule = source.IndexOf("<summary>Schedule an interview</summary>", StringComparison.Ordinal);
         Assert.True(schedule > 0);
         var before = source[..schedule];
-        Assert.Contains("AllowedStatuses(selected.CurrentStatus).Length > 0", before);
+        Assert.Contains("selected.CurrentStatus is ApplicationStatus.Pending or ApplicationStatus.Viewed or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing", before);
     }
 
     [Fact]
