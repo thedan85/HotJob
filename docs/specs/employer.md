@@ -11,7 +11,7 @@ Một user có một Employer row gắn với một Company. Cùng user đó có
 - Duyệt đơn: lọc theo job và status, tìm theo tên hoặc email, xem Snapshot CV đặt cạnh Resume live.
 - Chuyển Application tiến từng bước Pending → Viewed → Shortlisted → Interviewing → Offered, hoặc Reject từ bất kỳ trạng thái mở nào, kể cả Offered (retract offer). Đặt trùng status thì coi như no-op. Không được đặt Withdrawn.
 - Nhắn thủ công cho Candidate.
-- Tạo nhiều Interview cho mỗi Application. Dời lịch, sửa, hủy. Application đã Rejected/Withdrawn thì không đặt thêm.
+- Tạo nhiều Interview cho mỗi Application. Dời lịch, sửa, hủy. Application đã Offered/Rejected/Withdrawn thì không đặt thêm.
 - Owner duyệt hoặc từ chối member xin join, sửa thông tin Company.
 
 ## 2. Luồng dữ liệu chảy thế nào
@@ -30,6 +30,6 @@ Ví dụ: Acme close job "Intern .NET". Mười đơn Pending thành Rejected k�
 
 Ví dụ: HR chuyển Application Lan từ Pending sang Viewed kèm note "CV looks good". Lan nhận Notification. HR thử chuyển  Application từ Viewed thẳng sang Offered thì bị từ chối.
 
-**Interview:** Đặt lịch tạo Interview row kèm Notification cho Candidate ghi ngày giờ và địa điểm. Đặt lịch cho đơn Pending/Viewed/Shortlisted thì tự nâng lên Interviewing (ngoại lệ của ATS). Đơn đã Rejected/Withdrawn thì từ chối không cho đặt lịch mới.
+**Interview:** Đặt lịch tạo Interview row kèm Notification cho Candidate ghi ngày giờ và địa điểm. Đặt lịch cho đơn Pending/Viewed/Shortlisted thì tự nâng lên Interviewing (ngoại lệ của ATS). Đơn đã Offered/Rejected/Withdrawn thì từ chối đặt lịch mới.
 
 Ví dụ: Lan đang Shortlisted. HR đặt vòng 1. Status của  application Lan thành Interviewing kèm history "Interview scheduled."
