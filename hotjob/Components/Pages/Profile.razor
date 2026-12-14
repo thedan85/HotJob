@@ -57,16 +57,7 @@ else
         <aside class="profile-sidebar">
             <div class="profile-card">
                 <div class="profile-summary">
-                    <div class="profile-avatar-large">
-                        @if (SafeUrl(profileForm.AvatarUrl) is { } avatarUrl)
-                        {
-                            <img src="@avatarUrl" alt="Profile photo" />
-                        }
-                        else
-                        {
-                            @Initials
-                        }
-                    </div>
+                    <div class="profile-avatar-large" aria-hidden="true">@Initials</div>
                     <h2>
                         @DisplayName
                         @if (isPremium)
@@ -80,7 +71,6 @@ else
                 <nav class="profile-nav" aria-label="Profile sections">
                     <div class="profile-nav-heading">My profile</div>
                     <a href="/profile#personal-info"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3-7 8-7s8 3 8 7"/></svg> Personal details</a>
-                    <a href="/profile#avatar-url"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m5 18 5-5 3 3 3-2 3 4"/></svg> Avatar URL</a>
                     <a href="/profile#cv-management"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 12h7M9 16h7"/></svg> Manage CVs <span>(@resumes.Count)</span></a>
                     <a href="/profile#preferences"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16M8 4v6M16 14v6"/></svg> Career preferences</a>
                     <div class="profile-nav-heading">Account security</div>
@@ -117,7 +107,6 @@ else
                         <label>Position <InputText @bind-Value="profileForm.Position" placeholder="e.g. Senior Marketing Specialist" /></label>
                         <label>GitHub URL <InputText @bind-Value="profileForm.GithubUrl" placeholder="https://github.com/your-name" /></label>
                         <label>LinkedIn URL <InputText @bind-Value="profileForm.LinkedInUrl" placeholder="https://linkedin.com/in/your-name" /></label>
-                        <label class="profile-field-wide">Avatar URL <InputText id="avatar-url" @bind-Value="profileForm.AvatarUrl" placeholder="https://example.com/avatar.jpg" /></label>
                         <label class="profile-field-wide">About you <InputTextArea @bind-Value="profileForm.Summary" placeholder="Tell employers what you do best" /></label>
                     </div>
                 </EditForm>
@@ -1057,15 +1046,6 @@ else
 
     private string SkillName(int skillId) =>
         skillOptions.FirstOrDefault(option => option.Id == skillId)?.Name ?? $"Skill #{skillId}";
-
-    private static string? SafeUrl(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        return Uri.TryCreate(value, UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-            ? value
-            : null;
-    }
 
     private static string ResumeFileType(string? fileUrl)
     {

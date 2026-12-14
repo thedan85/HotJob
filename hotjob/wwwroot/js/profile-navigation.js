@@ -33,9 +33,9 @@ export function init() {
         return { dispose() { } };
     }
 
-    // Scrollspy sections are actual .profile-box targets. A target nested
-    // inside a different section target (e.g. the #avatar-url input inside
-    // #personal-info) is navigable by hash, but is not a scrollspy section.
+    // Scrollspy sections are actual .profile-box targets. A target nested inside
+    // a different section target is still navigable by hash, but it is not a
+    // scrollspy section of its own.
     const sectionEntries = entries.filter((entry) => {
         if (!entry.target.classList?.contains("profile-box")) return false;
         return !entries.some((other) => other !== entry
@@ -118,8 +118,7 @@ export function init() {
             return;
         }
 
-        // At the bottom, activate the last actual section (never a nested
-        // target such as the #avatar-url input).
+        // At the bottom, activate the last actual section (never a nested target).
         const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
         if (maxScroll > 0 && window.scrollY >= maxScroll - 2) {
             setActive(sectionEntries[sectionEntries.length - 1]);

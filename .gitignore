@@ -12,6 +12,9 @@ docs/superpowers
 .superpowers
 build.log
 *.log
+.env
+.env.*
+!.env.example
 .env.local
 node_modules/
 AGENTS.md

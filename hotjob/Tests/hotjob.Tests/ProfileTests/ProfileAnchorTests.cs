@@ -10,7 +10,6 @@ public sealed class ProfileAnchorTests
     [InlineData("preferences")]
     [InlineData("change-email")]
     [InlineData("change-password")]
-    [InlineData("avatar-url")]
     public void ProfileShortcut_ResolvesToProfileAndHasMatchingTarget(string targetId)
     {
         // Guard the actual Razor markup without extracting/refactoring the profile page for testing.
