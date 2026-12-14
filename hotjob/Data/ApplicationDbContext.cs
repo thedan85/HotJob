@@ -76,13 +76,15 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Employer>().Property(x => x.IsActive).HasDefaultValue(true).HasSentinel(true);
 
         modelBuilder.Entity<Resume>().HasOne(x => x.Candidate).WithMany(x => x.Resumes).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
-        // One primary per candidate, portable to MySQL (no partial indexes there): a stored generated
+        // One primary per candidate, portable to MySQL (no partial indexes there): a virtual generated
         // column carries CandidateId only for the primary row; NULLs stay distinct in the unique index.
+        // Virtual (not stored) because MySQL 8.0 rejects ADD ... STORED on a table whose child FKs use
+        // ON DELETE CASCADE (ER_CANT_CREATE_TABLE/1215); InnoDB still indexes virtual columns.
         // Backfill before migration: demote duplicate primaries per candidate (keep the earliest) first.
         var primaryColumnSql = Database.ProviderName is { } provider && provider.Contains("MySql")
             ? "CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END"
             : "CASE WHEN \"IsPrimary\" = 1 THEN \"CandidateId\" ELSE NULL END";
-        modelBuilder.Entity<Resume>().Property(x => x.PrimaryCandidateId).HasComputedColumnSql(primaryColumnSql, stored: true);
+        modelBuilder.Entity<Resume>().Property(x => x.PrimaryCandidateId).HasComputedColumnSql(primaryColumnSql, stored: false);
         modelBuilder.Entity<Resume>().HasIndex(x => x.PrimaryCandidateId).IsUnique();
         modelBuilder.Entity<Education>().HasOne(x => x.Resume).WithMany(x => x.Educations).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<WorkExperience>().HasOne(x => x.Resume).WithMany(x => x.WorkExperiences).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
@@ -154,18 +156,20 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.IsRead });
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.Kind, x.CreatedAt });
-        // Portable JobAlert-only uniqueness: a stored generated column carries the job id
+        // Portable JobAlert-only uniqueness: a virtual generated column carries the job id
         // for JobAlert rows and NULL for every other kind (NULLs stay distinct), so other
         // kinds may repeat for the same job on MySQL and SQLite alike. The service also
         // checks first. Migration DDL (MySQL): ADD COLUMN JobAlertJobKey int NULL
         // GENERATED ALWAYS AS (CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId
-        // ELSE NULL END) STORED, drop the old (UserId, Kind, RelatedJobPostingId) unique
+        // ELSE NULL END) VIRTUAL, drop the old (UserId, Kind, RelatedJobPostingId) unique
         // index, then CREATE UNIQUE INDEX on (UserId, JobAlertJobKey).
+        // Virtual rather than stored: MySQL 8.0 rejects ADD ... STORED here the same way as
+        // PrimaryCandidateId above (child FKs with ON DELETE CASCADE).
         modelBuilder.Entity<Notification>()
             .Property(x => x.JobAlertJobKey)
             .HasComputedColumnSql(
                 "CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END",
-                stored: true);
+                stored: false);
         modelBuilder.Entity<Notification>()
             .HasIndex(x => new { x.UserId, x.JobAlertJobKey })
             .IsUnique();
@@ -223,12 +227,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Payment>(payment =>
         {
             payment.Property(x => x.Amount).HasPrecision(18, 0);
-            // Purpose values: 0=EmployerPlan, 1=EmployerFeatured, 2=CandidatePremium. JobPostingId stays
-            // unrestricted for EmployerFeatured because deleting the job sets it null (SetNull FK below).
+            // Purpose values: 0=EmployerPlan, 1=EmployerFeatured, 2=CandidatePremium. JobPostingId is not
+            // part of the check: MySQL rejects a CHECK on a column whose FK uses ON DELETE SET NULL
+            // ("needed in a foreign key constraint ... referential action"). The SetNull FK below still
+            // clears it when a job is deleted; the service is responsible for only setting it on Purpose=1.
             payment.ToTable(table => table.HasCheckConstraint("CK_Payments_PurposeShape",
-                "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) " +
+                "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL) " +
                 "OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) " +
-                "OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)"));
+                "OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL)"));
             payment.HasIndex(x => x.VnpTxnRef).IsUnique();
             // Nulls stay distinct (VNPay rows and keyless manual grants may repeat); a supplied
             // manual-grant idempotency key can only ever be recorded once.

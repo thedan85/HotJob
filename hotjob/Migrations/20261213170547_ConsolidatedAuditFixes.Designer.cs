@@ -455,7 +455,7 @@ namespace hotjob.Migrations
 
                     b.ToTable("Payments", t =>
                         {
-                            t.HasCheckConstraint("CK_Payments_PurposeShape", "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)");
+                            t.HasCheckConstraint("CK_Payments_PurposeShape", "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL) OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL)");
                         });
                 });
 
@@ -762,7 +762,7 @@ namespace hotjob.Migrations
                     b.Property<int?>("JobAlertJobKey")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("int")
-                        .HasComputedColumnSql("CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END", true);
+                        .HasComputedColumnSql("CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END", false);
 
                     b.Property<string>("Kind")
                         .HasMaxLength(40)
@@ -911,7 +911,7 @@ namespace hotjob.Migrations
                     b.Property<int?>("PrimaryCandidateId")
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("int")
-                        .HasComputedColumnSql("CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END", true);
+                        .HasComputedColumnSql("CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END", false);
 
                     b.Property<string>("Summary")
                         .HasMaxLength(2000)

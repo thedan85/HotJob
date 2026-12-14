@@ -106,7 +106,7 @@ namespace hotjob.Migrations
                 type: "int",
                 nullable: true,
                 computedColumnSql: "CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END",
-                stored: true);
+                stored: false);
 
             migrationBuilder.AddColumn<int>(
                 name: "JobAlertJobKey",
@@ -114,7 +114,7 @@ namespace hotjob.Migrations
                 type: "int",
                 nullable: true,
                 computedColumnSql: "CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END",
-                stored: true);
+                stored: false);
 
             migrationBuilder.AddCheckConstraint(
                 name: "CK_Reviews_RatingScore",
@@ -143,7 +143,7 @@ WHERE ranked.rn > 1;");
             migrationBuilder.AddCheckConstraint(
                 name: "CK_Payments_PurposeShape",
                 table: "Payments",
-                sql: "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)");
+                sql: "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL) OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL)");
 
             migrationBuilder.CreateIndex(
                 name: "IX_Notifications_UserId_JobAlertJobKey",
