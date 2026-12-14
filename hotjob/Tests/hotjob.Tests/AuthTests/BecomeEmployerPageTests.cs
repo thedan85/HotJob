@@ -392,6 +392,36 @@ public sealed class BecomeEmployerPageTests
     }
 
     [Fact]
+    public async Task DeactivatedEmployerProfile_ShowsUpgradeFormInsteadOfNotice()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        var company = new CompanyProfile { CompanyName = "Old Co", Status = CompanyStatus.Approved };
+        fixture.Db.CompanyProfiles.Add(company);
+        await fixture.Db.SaveChangesAsync();
+        var user = await fixture.SeedUserAsync("deactivated-employer@example.com");
+        fixture.Db.Employers.Add(new Employer
+        {
+            UserId = user.Id,
+            CompanyProfileId = company.Id,
+            FullName = "Former Employer",
+            MembershipStatus = MembershipStatus.Active,
+            IsActive = false,
+            DeactivatedByAdminId = "admin-1"
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions { Fixture = fixture });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(BecomeEmployerPage));
+        SignInAs(ui, fixture, user, AppRoles.Employer);
+
+        var page = ui.Single<BecomeEmployerPage>();
+        await WaitForFieldAsync<string>(ui, page, "loadedFor", v => v == $"{user.Id}|True");
+        var html = await WaitForHtmlContaining(ui, "Full name");
+        Assert.DoesNotContain("already an employer", html);
+    }
+
+    [Fact]
     public async Task ChangedRoleForSameUser_ShowsAlreadyEmployerNotice()
     {
         await using var fixture = await TestFixture.CreateAsync();

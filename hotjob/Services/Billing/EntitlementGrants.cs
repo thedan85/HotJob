@@ -55,6 +55,29 @@ public static class EntitlementGrants
     /// <summary>Removes one period from an expiry; the boost/expiry followers copy the result.</summary>
     public static DateTime? RevokedExpiry(DateTime? expiry, int days, DateTime now) => Shorten(expiry, days, now);
 
+    /// <summary>
+    /// Returns the unused share of a purchase: a full refund while at least one
+    /// whole period remains, a proportional amount when the entitlement ends
+    /// sooner, zero once it has expired. A perpetual or unspecified window has
+    /// nothing to prorate against, so the full amount is returned.
+    /// </summary>
+    public static decimal ProratedRefundAmount(decimal amount, DateTime? expiry, int days, DateTime now)
+    {
+        if (amount <= 0 || days <= 0 || expiry is not { } until)
+        {
+            return amount > 0 ? amount : 0m;
+        }
+
+        var remainingDays = (until - now).TotalDays;
+        if (remainingDays <= 0)
+        {
+            return 0m;
+        }
+
+        var unusedDays = Math.Min(days, remainingDays);
+        return decimal.Round(amount * (decimal)unusedDays / days, 0, MidpointRounding.AwayFromZero);
+    }
+
     private static DateTime? Shorten(DateTime? expiry, int days, DateTime now)
     {
         if (expiry is not { } until || until <= now)

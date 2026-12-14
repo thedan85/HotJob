@@ -11,7 +11,7 @@ Với một cặp Resume + JobPosting:
 - Skill chung: giao của ResumeSkill.SkillId và JobSkill.SkillId.
 - MatchedWeightRatio = tổng ImportanceWeight của skill chung (tính theo credit từng phần khi dưới MinYears) / tổng ImportanceWeight job yêu cầu.
 - MatchedCountRatio = số skill chung / số skill job yêu cầu.
-- ExperienceGap = tổng YearsOfExperience của các skill chung − JobPosting.ExperienceRequired. Skill không nằm trong yêu cầu của job không được cộng vào.
+- ExperienceGap = YearsOfExperience lớn nhất trong các skill chung − JobPosting.ExperienceRequired (số năm không cộng dồn giữa các skill). Skill không nằm trong yêu cầu của job không được tính vào.
 - HasAllRequired = 1 nếu Resume có đủ mọi skill job yêu cầu và mỗi skill đạt MinYears của job (MinYears = 0 nghĩa là chỉ cần có mặt), ngược lại 0.
 
 Ví dụ: job cần C# (weight 9) + SQL (weight 6). Resume chỉ có C#.

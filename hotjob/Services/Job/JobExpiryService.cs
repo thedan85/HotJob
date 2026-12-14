@@ -1,5 +1,6 @@
 using hotjob.Data;
 using hotjob.Models;
+using hotjob.Models.Billing;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Services.Admin;
@@ -54,6 +55,66 @@ public sealed class JobExpiryService(
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// Closes active postings that no longer fit the free quota after a paid plan expired.
+    /// Published jobs are delisted first (oldest first); Draft/PendingApproval/Approved
+    /// jobs are closed only once no published excess remains. The effective quota is
+    /// read from the Free plan so an admin edit to that plan is honoured.
+    /// </summary>
+    public static async Task<int> EnforcePlanQuotaAsync(
+        ApplicationDbContext dbContext,
+        DateTime now,
+        CancellationToken cancellationToken = default)
+    {
+        var quota = await dbContext.Plans
+            .AsNoTracking()
+            .Where(plan => plan.Code == Plan.FreeCode)
+            .Select(plan => (int?)plan.JobQuota)
+            .FirstOrDefaultAsync(cancellationToken) ?? 1;
+        if (quota <= 0)
+        {
+            return 0;
+        }
+
+        var expiredCompanyIds = await dbContext.CompanyProfiles
+            .AsNoTracking()
+            .Where(profile => profile.PlanId != null && profile.PlanExpiresAt <= now)
+            .Select(profile => profile.Id)
+            .ToListAsync(cancellationToken);
+
+        var closed = 0;
+        foreach (var companyId in expiredCompanyIds)
+        {
+            var activeIds = await dbContext.JobPostings
+                .AsNoTracking()
+                .Where(job => job.CompanyProfileId == companyId
+                    && (job.Status == JobStatus.Draft
+                        || job.Status == JobStatus.PendingApproval
+                        || job.Status == JobStatus.Approved
+                        || job.Status == JobStatus.Published))
+                .OrderByDescending(job => job.Status == JobStatus.Published ? 1 : 0)
+                .ThenBy(job => job.CreatedAt)
+                .ThenBy(job => job.Id)
+                .Select(job => job.Id)
+                .ToListAsync(cancellationToken);
+
+            var excess = activeIds.Count - quota;
+            if (excess <= 0)
+            {
+                continue;
+            }
+
+            var ids = activeIds.Take(excess).ToList();
+            closed += await dbContext.JobPostings
+                .Where(job => ids.Contains(job.Id))
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(job => job.Status, JobStatus.Closed),
+                    cancellationToken);
+        }
+
+        return closed;
     }
 
     /// <summary>

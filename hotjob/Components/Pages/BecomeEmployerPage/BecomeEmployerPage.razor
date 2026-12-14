@@ -329,13 +329,15 @@
             userId = currentUserId;
             loadedFor = loadKey;
 
-            // The loaded profile decides, not the role claim alone: a Rejected
-            // membership can upgrade again. With no employer row on file, fall
-            // back to the claim (role without a row cannot happen in normal flow).
+            // The loaded profile decides, not the role claim alone: a rejected
+            // or deactivated membership can upgrade again. With no employer row
+            // on file, fall back to the claim (role without a row cannot happen
+            // in normal flow).
             var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
             if (profile.Success && profile.Data!.Employer is { } employerProfile)
             {
-                alreadyEmployer = employerProfile.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending;
+                alreadyEmployer = employerProfile.IsActive
+                    && employerProfile.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending;
             }
             else
             {

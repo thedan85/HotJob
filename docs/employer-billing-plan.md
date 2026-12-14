@@ -153,6 +153,7 @@ Chỉ tính **Draft + PendingApproval + Approved + Published**.
 - Nếu còn lại ≤ 0: chặn tạo tin.
 - Thông báo: "Bạn đã dùng hết X/Y tin của gói. Nâng cấp để đăng thêm."
 - Trang quản lý tin hiện thanh tiến độ và nút nâng cấp.
+- Khi gói trả phí hết hạn, quét định kỳ đưa hạn mức về Free và đóng các tin hoạt động vượt quota (tin đang Published được đóng trước, tin cũ hơn trước) để không còn tin thừa được hiển thị.
 
 ### 5.4. Mua gói
 

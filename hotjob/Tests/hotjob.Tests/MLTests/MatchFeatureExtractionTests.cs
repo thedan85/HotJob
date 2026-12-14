@@ -39,16 +39,17 @@ public sealed class MatchFeatureExtractionTests
     }
 
     [Fact]
-    public void Extract_ExperienceGap_SumsOnlyMatchedSkillYears()
+    public void Extract_ExperienceGap_UsesBestMatchedSkillWithoutDoubleCounting()
     {
         var features = MatchFeatureExtractor.Extract(
             JobSkills,
-            new Dictionary<int, int> { [1] = 2, [2] = 3, [99] = 4 },
+            new Dictionary<int, int> { [1] = 2, [2] = 3, [99] = 9 },
             experienceRequired: 6);
 
         Assert.NotNull(features);
-        // Only matched skills (1, 2) count: 2 + 3 - 6 = -1. The unrelated skill 99 must not inflate the gap.
-        Assert.Equal(-1, features.ExperienceGap);
+        // Years of experience are not additive across skills: a candidate with 2y C# and
+        // 3y SQL has 3y, not 5y. The unrelated skill 99 must not inflate the gap either.
+        Assert.Equal(-3, features.ExperienceGap);
     }
 
     [Fact]

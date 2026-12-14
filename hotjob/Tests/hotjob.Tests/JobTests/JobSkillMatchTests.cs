@@ -145,13 +145,13 @@ public sealed class JobSkillMatchTests
     }
 
     [Fact]
-    public async Task GetJobsMatchingResumeAsync_SortsByCoverageThenMatchedCount()
-    {
+    public async Task GetJobsMatchingResumeAsync_SortsByCoverageThenMatchedCount()    {
         await using var fx = await TestFixture.CreateAsync();
         var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#", "SQL");
         await SeedJobAsync(fx, "A", ["C#", "SQL"], resumeId: resumeId, score: 50);
         await SeedJobAsync(fx, "B", ["C#", "SQL"], resumeId: resumeId, score: 90);
-        await SeedJobAsync(fx, "C", ["C#"]);
+        await SeedJobAsync(fx, "C", ["C#"], resumeId: resumeId, score: 100);
+        await SeedJobAsync(fx, "D", ["C#", "SQL"], resumeId: resumeId, score: 100);
 
         var result = await CreateService(fx).GetJobsMatchingResumeAsync(
             userId, resumeId, null, null, 1, 1, 20);
@@ -185,8 +185,7 @@ public sealed class JobSkillMatchTests
             userId2, resumeId2, null, null, 1, 1, 20);
 
         Assert.True(tied.Success);
-        Assert.Equal(new[] { "Two matches 50", "One match 50" }, tied.Data!.Items.Select(item => item.Title));
-    }
+        Assert.Equal(new[] { "Two matches 50", "One match 50" }, tied.Data!.Items.Select(item => item.Title));    }
 
     [Fact]
     public async Task GetJobsMatchingResumeAsync_OtherUserResume_ReturnsNotFound()
@@ -309,6 +308,28 @@ public sealed class JobSkillMatchTests
         Assert.Equal(1, result.Data!.TotalCount);
         Assert.Equal(page, result.Data.Page);
         Assert.Empty(result.Data.Items);
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResumeAsync_RanksByCoverageBeforeMatchedSkillCount()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#", "SQL");
+        // Two matched skills but low coverage.
+        var lowCoverageId = await SeedJobAsync(
+            fx, "Two matches low coverage", ["C#", "SQL"], resumeId: resumeId, score: 20);
+        // One matched skill but high coverage: must rank first.
+        var highCoverageId = await SeedJobAsync(
+            fx, "One match high coverage", ["C#"], resumeId: resumeId, score: 90);
+
+        var result = await CreateService(fx).GetJobsMatchingResumeAsync(
+            userId, resumeId, null, null, 1, 1, 20);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(
+            new[] { highCoverageId, lowCoverageId },
+            result.Data!.Items.Select(item => item.Id).ToArray());
+        Assert.Equal(2, result.Data.Items[1].MatchedSkillCount);
     }
 
     [Fact]

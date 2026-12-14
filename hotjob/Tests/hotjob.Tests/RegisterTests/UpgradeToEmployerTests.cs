@@ -167,7 +167,7 @@ public sealed class UpgradeToEmployerTests
     }
 
     [Fact]
-    public async Task AdminDeactivatedMembership_CannotUpgradeAgain_RowUntouched()
+    public async Task AdminDeactivatedMembership_CanUpgradeAgain_RowReused()
     {
         await using var fx = await TestFixture.CreateAsync();
         var oldCompany = new CompanyProfile { CompanyName = "Old Co", Status = CompanyStatus.Approved };
@@ -195,15 +195,15 @@ public sealed class UpgradeToEmployerTests
             CompanyName = "Sneaky Co"
         });
 
-        Assert.False(result.Success);
-        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
-        Assert.Equal(0, await fx.Db.CompanyProfiles.CountAsync(c => c.CompanyName == "Sneaky Co"));
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(1, await fx.Db.CompanyProfiles.CountAsync(c => c.CompanyName == "Sneaky Co"));
         var row = await fx.Db.Employers.AsNoTracking().SingleAsync(e => e.UserId == user.Id);
-        Assert.False(row.IsActive);
-        Assert.Equal("admin-1", row.DeactivatedByAdminId);
-        Assert.Equal(deactivatedAt, row.DeactivatedAt);
-        Assert.Equal("policy", row.DeactivationReason);
-        Assert.Equal(oldCompany.Id, row.CompanyProfileId);
+        Assert.True(row.IsActive);
+        Assert.Null(row.DeactivatedByAdminId);
+        Assert.Null(row.DeactivatedAt);
+        Assert.Null(row.DeactivationReason);
+        Assert.NotEqual(oldCompany.Id, row.CompanyProfileId);
+        Assert.Equal(1, await fx.Db.Employers.CountAsync(e => e.UserId == user.Id));
     }
 
     [Fact]

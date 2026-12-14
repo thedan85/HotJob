@@ -1588,8 +1588,7 @@ public sealed class JobService(
 
         var rows = await projected
             // Coverage percentage ranks first (as on the Jobs list badge); matched count only breaks ties.
-            // Unscored jobs fall back to weighted coverage computed in this projection (the same
-            // weights ScoreAsync uses), so ranking matches the Jobs list without ensuring
+            // Unscored jobs fall back to weighted coverage computed in this projection (the same            // weights ScoreAsync uses), so ranking matches the Jobs list without ensuring
             // a row for every matching job before paging.
             .OrderByDescending(row => row.MatchPercentage ?? (row.TotalWeight > 0
                 ? 100d * row.MatchedWeight / row.TotalWeight

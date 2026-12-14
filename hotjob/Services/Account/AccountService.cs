@@ -343,12 +343,12 @@ public sealed class AccountService(
 
         var existingEmployer = await dbContext.Employers
             .FirstOrDefaultAsync(profile => profile.UserId == userId, cancellationToken);
-        // Active/Pending rows block reuse whether active or admin-deactivated
-        // (the UI blocks them too; reuse would erase audit fields). Rejected
-        // rows - including owner-removed members, who carry DeactivatedByAdminId
-        // with Status=Rejected - stay reusable.
-        if (existingEmployer is { MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending }
-            && (existingEmployer.IsActive || existingEmployer.DeactivatedByAdminId is not null))
+        // Only an active membership in Active/Pending state blocks reuse. A
+        // deactivated row (admin removal, owner removal or rejection) is reusable:
+        // the unique UserId index forces in-place reuse and the audit entries stay
+        // in the log even though the row's soft-delete fields are cleared.
+        if (existingEmployer is { IsActive: true }
+            && existingEmployer.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending)
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "You are already an employer.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -510,6 +510,7 @@ public sealed class AccountService(
                 CompanyProfileId = employer.CompanyProfileId,
                 CompanyName = employer.Company?.CompanyName,
                 IsOwner = employer.IsOwner,
+                IsActive = employer.IsActive,
                 MembershipStatus = employer.MembershipStatus
             });
 

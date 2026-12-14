@@ -24,6 +24,7 @@ public sealed class AdminRefundTests
     {
         public List<(string TxnRef, string CreatedBy)> Calls { get; } = [];
         public List<string?> RefundRequestIds { get; } = [];
+        public List<decimal?> RefundAmounts { get; } = [];
         public TaskCompletionSource? Gate { get; set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public VnPayRefundResult Result { get; set; } = new(true, "00", "Success", "14700001", "05");
@@ -38,6 +39,7 @@ public sealed class AdminRefundTests
         {
             Calls.Add((payment.VnpTxnRef, createdBy));
             RefundRequestIds.Add(payment.VnpRefundRequestId);
+            RefundAmounts.Add(payment.RefundAmount);
             Entered.TrySetResult();
             if (Gate is not null)
             {
@@ -117,6 +119,7 @@ public sealed class AdminRefundTests
         Assert.Equal(NowUtc.AddDays(27), result.Data!.EntitlementExpiresAt);
         Assert.Equal("14700001", result.Data.VnpRefundTransactionNo);
         Assert.Equal([("HJREFUND0001", h.AdminId)], h.VnPay.Calls);
+        Assert.Equal(500_000m, Assert.Single(h.VnPay.RefundAmounts));
 
         var stored = await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == payment.Id);
         Assert.Equal(PaymentStatus.Refunded, stored.Status);
@@ -128,6 +131,27 @@ public sealed class AdminRefundTests
         Assert.Equal((AuditActions.BillingRefund, AuditTargetTypes.Payment, payment.Id.ToString()), (log.Action, log.TargetType, log.TargetId));
         Assert.Contains("Customer asked within 7 days", log.Detail);
         Assert.Contains("HJREFUND0001", log.Detail);
+    }
+
+    [Fact]
+    public async Task Refund_EmployerPlan_ProratesUnusedTime()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (company, ownerId) = await CompanyOnPlanAsync(fx, starter, NowUtc.AddDays(5));
+        var payment = await AddPaidAsync(fx, new Payment
+        {
+            PayerUserId = ownerId, CompanyProfileId = company.Id, PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan, Amount = 500_000, VnpTxnRef = "HJREFUNDPRORATE"
+        });
+
+        var result = await h.Service.RefundPaymentAsync(payment.Id, "Prorated refund");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        // Five of thirty days remain unused: 500,000 * 5/30 = 83,333 VND.
+        Assert.Equal(83_333m, Assert.Single(h.VnPay.RefundAmounts));
+        Assert.Equal(NowUtc, (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
     }
 
     [Fact]

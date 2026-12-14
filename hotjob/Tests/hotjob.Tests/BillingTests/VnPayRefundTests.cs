@@ -87,6 +87,23 @@ public sealed class VnPayRefundTests
     }
 
     [Fact]
+    public void BuildRefundRequest_PartialRefund_UsesPartialTransactionType()
+    {
+        var service = new VnPayService(Options.Create(Config()));
+        var payment = PaidPayment();
+        payment.RefundAmount = 200_000m;
+
+        var request = service.BuildRefundRequest(payment, "admin-id", Now);
+
+        Assert.Equal("03", request["vnp_TransactionType"]);
+        Assert.Equal("20000000", request["vnp_Amount"]);
+        var data = string.Join("|",
+            request["vnp_RequestId"], "2.1.0", "refund", "TESTCODE", "03", "HJ261128010203abcdef1234", "20000000",
+            "14600001", "20261128080203", "admin-id", "20261129100000", "127.0.0.1", "Hoan tien HJ261128010203abcdef1234");
+        Assert.Equal(VnPayService.ComputeHash(data, Secret), request["vnp_SecureHash"]);
+    }
+
+    [Fact]
     public void BuildRefundRequest_ReusesPersistedRequestId()
     {
         var service = new VnPayService(Options.Create(Config()));

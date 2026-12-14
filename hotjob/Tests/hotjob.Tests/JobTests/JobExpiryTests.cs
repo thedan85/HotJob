@@ -1,13 +1,12 @@
 using hotjob.Data;
 using hotjob.Models;
-using hotjob.Models.Application;
-using hotjob.Models.Job;
+using hotjob.Models.Application;using hotjob.Models.Billing;using hotjob.Models.Job;
 using hotjob.Models.Users;
+using hotjob.Services.Billing;
 using hotjob.Services.Job;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Diagnostics;
-
+using Microsoft.EntityFrameworkCore.Diagnostics;using Microsoft.Extensions.Logging.Abstractions;
 namespace hotjob.Tests.JobTests;
 
 public sealed class JobExpiryTests
@@ -190,13 +189,13 @@ public sealed class JobExpiryTests
         }
     }
 
-    private static JobPosting NewJob(int companyId, string title, JobStatus status, DateTime? expiryDate) =>
         new()
         {
             CompanyProfileId = companyId,
             Title = title,
             Description = "d",
             Status = status,
-            ExpiryDate = expiryDate
+            ExpiryDate = expiryDate,
+            CreatedAt = createdAt ?? new DateTime(2026, 11, 17, 12, 0, 0, DateTimeKind.Utc)
         };
 }

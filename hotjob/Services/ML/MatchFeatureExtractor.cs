@@ -57,9 +57,13 @@ public static class MatchFeatureExtractor
             ? matchedWeight / totalWeight
             : (double)matchedSkillIds.Length / jobSkillWeights.Count;
 
-        // Only matched skills count towards experience: unrelated CV skills must not
-        // inflate the gap against this posting's requirement.
-        var experienceGap = matchedSkillIds.Sum(id => resumeSkillYears[id]) - experienceRequired;
+        // Years of experience are not additive across skills: a candidate with 2y C#
+        // and 3y SQL has 3y of experience, not 5y. Take the strongest matched skill
+        // and ignore unrelated CV skills so the gap reflects this posting only.
+        var bestMatchedYears = matchedSkillIds.Length == 0
+            ? 0
+            : matchedSkillIds.Max(id => resumeSkillYears[id]);
+        var experienceGap = bestMatchedYears - experienceRequired;
 
         var hasAllRequired = matchedSkillIds.Length == jobSkillWeights.Count
             && jobSkillWeights.Keys.All(skillId =>

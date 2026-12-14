@@ -116,7 +116,7 @@ public sealed record AdminRefundRequest(
     [Required, MinLength(1), MaxLength(300)] string Reason);
 
 /// <summary>
-/// Result of a full VNPay refund. <paramref name="EntitlementExpiresAt"/> is the plan, feature or
+/// Result of a VNPay refund (prorated to the unused entitlement time). <paramref name="EntitlementExpiresAt"/> is the plan, feature or
 /// Premium expiry after the purchased time was taken back (null when there was nothing to shorten).
 /// </summary>
 public sealed record AdminRefundResultDto(

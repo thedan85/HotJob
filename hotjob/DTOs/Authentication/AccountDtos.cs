@@ -91,6 +91,7 @@ public sealed class EmployerProfileDto
     public int CompanyProfileId { get; set; }
     public string? CompanyName { get; set; }
     public bool IsOwner { get; set; }
+    public bool IsActive { get; set; }
     public MembershipStatus MembershipStatus { get; set; }
 }
 

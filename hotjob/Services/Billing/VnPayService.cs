@@ -135,11 +135,16 @@ public sealed class VnPayService(
         return ParseRefundResponse(body);
     }
 
-    /// <summary>Builds the signed JSON body of a full refund (transaction type 02).</summary>
+    /// <summary>
+    /// Builds the signed JSON body of a refund: type 02 for the full amount, type 03
+    /// for a prorated amount supplied on <see cref="Payment.RefundAmount"/>.
+    /// </summary>
     public Dictionary<string, string> BuildRefundRequest(Payment payment, string createdBy, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(payment);
         var createdBySafe = string.IsNullOrWhiteSpace(createdBy) ? "admin" : createdBy.Trim();
+        var refundAmount = payment.RefundAmount ?? payment.Amount;
+        var transactionType = refundAmount < payment.Amount ? "03" : "02";
         var request = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["vnp_RequestId"] = string.IsNullOrWhiteSpace(payment.VnpRefundRequestId)
@@ -148,9 +153,9 @@ public sealed class VnPayService(
             ["vnp_Version"] = Options.Version,
             ["vnp_Command"] = "refund",
             ["vnp_TmnCode"] = Options.TmnCode,
-            ["vnp_TransactionType"] = "02",
+            ["vnp_TransactionType"] = transactionType,
             ["vnp_TxnRef"] = payment.VnpTxnRef,
-            ["vnp_Amount"] = ToCents(payment.Amount).ToString(CultureInfo.InvariantCulture),
+            ["vnp_Amount"] = ToCents(refundAmount).ToString(CultureInfo.InvariantCulture),
             ["vnp_TransactionNo"] = payment.VnpTransactionNo ?? string.Empty,
             // Must equal the vnp_CreateDate of the original pay request, which was the payment's CreatedAt.
             ["vnp_TransactionDate"] = ToVietnamTimestamp(payment.CreatedAt),

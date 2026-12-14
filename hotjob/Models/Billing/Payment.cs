@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace hotjob.Models.Billing;
 
@@ -31,6 +32,13 @@ public class Payment
     /// <summary>Amount in VND; stored server-side at creation and never taken from the client.</summary>
     [Range(0, double.MaxValue)]
     public decimal Amount { get; set; }
+
+    /// <summary>
+    /// Prorated amount for the pending admin refund, set before calling VNPay and not persisted:
+    /// a resumed refund recomputes it from the current entitlement. Null means a full refund.
+    /// </summary>
+    [NotMapped]
+    public decimal? RefundAmount { get; set; }
 
     /// <summary>Duration bought, snapshotted at creation so later plan edits cannot change grant or revoke.</summary>
     public int? DurationDaysSnapshot { get; set; }

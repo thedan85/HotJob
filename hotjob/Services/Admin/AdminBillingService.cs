@@ -821,6 +821,10 @@ public sealed class AdminBillingService(
             }
         }
 
+        // Prorate against the entitlement still in force. The NotMapped value is
+        // recomputed on every attempt (including a resumed refund) and never saved.
+        payment.RefundAmount = await ProratedRefundAmountAsync(payment, now.UtcDateTime, cancellationToken);
+
         VnPayRefundResult gateway;
         try
         {
@@ -878,7 +882,7 @@ public sealed class AdminBillingService(
                         AuditTargetTypes.Payment,
                         payment.Id.ToString(CultureInfo.InvariantCulture),
                         string.Create(CultureInfo.InvariantCulture,
-                            $"Refunded {payment.Amount:N0} VND for {payment.VnpTxnRef} ({payment.Purpose}), VNPay refund #{payment.VnpRefundTransactionNo ?? "?"}; {revoked}: {trimmed}"));
+                            $"Refunded {(payment.RefundAmount ?? payment.Amount):N0} VND (paid {payment.Amount:N0}) for {payment.VnpTxnRef} ({payment.Purpose}), VNPay refund #{payment.VnpRefundTransactionNo ?? "?"}; {revoked}: {trimmed}"));
                 }, cancellationToken);
                 recorded = true;
             }
@@ -1115,6 +1119,49 @@ public sealed class AdminBillingService(
             .OrderByDescending(payment => payment.PaidAt ?? payment.CreatedAt)
             .ThenByDescending(payment => payment.Id)
             .FirstOrDefaultAsync(cancellationToken);
+
+    /// <summary>Refund only the unused part of a purchased entitlement.</summary>
+    private async Task<decimal> ProratedRefundAmountAsync(
+        Payment payment,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        switch (payment.Purpose)
+        {
+            case PaymentPurpose.EmployerPlan when payment.CompanyProfileId is { } companyId:
+            {
+                var expiry = await dbContext.CompanyProfiles
+                    .AsNoTracking()
+                    .Where(row => row.Id == companyId)
+                    .Select(row => (DateTime?)row.PlanExpiresAt)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var days = payment.DurationDaysSnapshot ?? payment.Plan?.DurationDays ?? 0;
+                return EntitlementGrants.ProratedRefundAmount(payment.Amount, expiry, days, now);
+            }
+            case PaymentPurpose.EmployerFeatured when payment.JobPostingId is { } jobId:
+            {
+                var expiry = await dbContext.JobPostings
+                    .AsNoTracking()
+                    .Where(row => row.Id == jobId)
+                    .Select(row => (DateTime?)row.FeaturedUntil)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var days = payment.DurationDaysSnapshot ?? billingOptions.Value.FeaturedDays;
+                return EntitlementGrants.ProratedRefundAmount(payment.Amount, expiry, days, now);
+            }
+            case PaymentPurpose.CandidatePremium when payment.CandidateId is { } candidateId:
+            {
+                var expiry = await dbContext.Candidates
+                    .AsNoTracking()
+                    .Where(row => row.Id == candidateId)
+                    .Select(row => (DateTime?)row.PremiumUntil)
+                    .FirstOrDefaultAsync(cancellationToken);
+                var days = payment.DurationDaysSnapshot ?? payment.Plan?.DurationDays ?? 0;
+                return EntitlementGrants.ProratedRefundAmount(payment.Amount, expiry, days, now);
+            }
+            default:
+                return payment.Amount;
+        }
+    }
 
     /// <summary>
     /// Zero-amount Paid payment so the grant shows in payment history next to purchases, while
