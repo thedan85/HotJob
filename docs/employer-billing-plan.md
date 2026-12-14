@@ -3,7 +3,7 @@
 > **Ngày:** 2026-10-26
 > **Trạng thái:** Chờ duyệt trước khi code
 > **Phạm vi:** Đủ để demo trước hội đồng
-> **Tài liệu tham khảo:** [`monetization-strategy.md`](../../monetization-strategy.md)
+> **Tài liệu tham khảo:** các quyết định monetization đã chốt trong [`docs/premium-payment-plan.md` §15](premium-payment-plan.md) (file `monetization-strategy.md` gốc không còn trong repo)
 
 ---
 
@@ -135,9 +135,9 @@ Dữ liệu seed:
 
 ### 5.1. Tin đang hoạt động
 
-Chỉ tính **Draft + Published**.
+Chỉ tính **Draft + PendingApproval + Approved + Published**.
 
-- `Closed` và `Expired` không tính.
+- `Rejected`, `Closed` và `Expired` không tính.
 - Đóng hoặc xoá tin sẽ giải phóng một lượt.
 - Sửa tin không tính thêm lượt.
 
@@ -166,7 +166,7 @@ Chỉ tính **Draft + Published**.
 ### 5.5. Tin nổi bật
 
 - Giá: **200.000đ / 7 ngày**.
-- Chỉ mua cho tin `Published`, chưa hết hạn và thuộc công ty mình.
+- Chỉ mua cho tin `Published`, chưa hết hạn, chưa bị gỡ (unmoderated) và thuộc công ty mình. Lúc cấp quyền sau khi thanh toán, hệ thống kiểm tra lại các điều kiện này: tin không còn đủ điều kiện thì không cấp và hoàn tiền (sau blfix-billing merge).
 - Cộng dồn: `FeaturedUntil = max(hiện tại, hạn cũ) + 7 ngày`.
 - Trang tìm việc sắp xếp: tin còn nổi bật trước, sau đó theo ngày đăng.
 - Hiện nhãn "Nổi bật" ở trang công khai và trang quản lý tin.
@@ -434,7 +434,7 @@ Có thể dùng số liệu này để vẽ biểu đồ cột trong báo cáo.
 | Hạn mức | Đã có 1 tin Draft thì không tạo thêm |
 | Hạn mức | Đóng tin thì tạo được tin mới |
 | Hạn mức | Gói hết hạn quay về Free |
-| Hạn mức | Closed/Expired không bị đếm |
+| Hạn mức | Rejected/Closed/Expired không bị đếm; PendingApproval/Approved có bị đếm |
 | VNPay | Tạo URL có đủ tham số |
 | VNPay | Chữ ký hợp lệ |
 | VNPay | Sửa tham số thì chữ ký sai |
@@ -450,7 +450,7 @@ Có thể dùng số liệu này để vẽ biểu đồ cột trong báo cáo.
 - Huỷ thanh toán giữa chừng.
 - Quay lại trang billing sau khi thanh toán.
 - Đăng tin khi hết hạn mức.
-- Mua nổi bật cho tin Draft (phải bị chặn).
+- Mua nổi bật cho tin không phải Published / đã hết hạn / đã bị gỡ (phải bị chặn); tin hết đủ điều kiện sau checkout thì lúc cấp quyền bị chặn và được hoàn tiền.
 - Member thường bấm mua (phải bị chặn).
 
 ---

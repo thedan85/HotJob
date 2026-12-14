@@ -248,16 +248,16 @@ Quyền lợi theo bản tóm tắt (chính xác với code đã triển khai / 
 | Purpose | Khi thành công |
 |---|---|
 | `EmployerPlan` | Cập nhật gói cho `CompanyProfile`: mua gói khác thay ngay (`PlanStartedAt = now`, `PlanExpiresAt = now + DurationDays`); mua cùng gói đang active gia hạn (`PlanExpiresAt = max(now, hiện tại) + DurationDays`). FREE không mua được. |
-| `EmployerFeatured` | `FeaturedUntil = max(now, FeaturedUntil) + 7 ngày` cho tin Published, chưa hết hạn, thuộc công ty mình. |
+| `EmployerFeatured` | `FeaturedUntil = max(now, FeaturedUntil) + 7 ngày` cho tin Published, chưa hết hạn, chưa bị gỡ và thuộc công ty mình; lúc cấp quyền kiểm tra lại đủ điều kiện (sau blfix-billing merge). |
 | `CandidatePremium` | `PremiumUntil = max(now, PremiumUntil) + 30 ngày`; `PremiumStartedAt` đặt khi chưa active; `BoostUntil = PremiumUntil` mỗi lần grant. |
 
 ### 7.5. Hạn mức và phân quyền (contract D7, D8)
 
-- Tin đang hoạt động = Draft + Published. `Closed`/`Expired` không tính. Đóng/xóa tin giải phóng một lượt. Sửa tin không tính thêm lượt.
+- Tin đang tính hạn mức = Draft + PendingApproval + Approved + Published. `Rejected`/`Closed`/`Expired` không tính. Đóng/xóa tin (hoặc bị Reject/Gỡ) giải phóng một lượt. Sửa tin không tính thêm lượt.
 - Gói hiện hành: `PlanId` null → Free; `PlanExpiresAt < now` → Free. Không xóa dữ liệu cũ; chỉ đánh giá lại khi dùng.
 - `Còn lại = JobQuota − số tin đang hoạt động`; nếu ≤ 0 thì chặn tạo tin. Thông báo: "You have used all {used}/{quota} job slots on your plan. Upgrade to post more." (mã lỗi riêng để trang hiển thị nút Upgrade).
 - Chỉ `Owner` (membership Active, công ty Approved) được mua gói/nổi bật/gán gói; member thường chỉ xem.
-- Quota được thực thi ở `JobService.CreateAsync` **và** `UpdateAsync` khi tin chuyển từ Closed/Expired sang Draft/Published (re-open không bypass quota). Công ty cũ vượt quota (legacy) được grandfather: không xóa tin cũ, chỉ chặn tạo/mở lại mới.
+- Quota được thực thi ở `JobService.CreateAsync` **và** `UpdateAsync` khi tin chuyển từ Rejected/Closed/Expired sang Draft hoặc gửi Publish (→ PendingApproval) (re-open không bypass quota). Công ty cũ vượt quota (legacy) được grandfather: không xóa tin cũ, chỉ chặn tạo/mở lại mới.
 
 ### 7.6. Gán gói thủ công (contract D8)
 
@@ -341,21 +341,23 @@ Làm theo `docs/employer-billing-plan.md`, dùng lại Payment core của GĐ1.
 
 Bám theo `docs/specs/ml-matchscore.md`.
 
+> **Lưu ý cập nhật:** mục này đã cập nhật theo `docs/specs/ml-matchscore.md` — mức phủ skill có trọng số luôn là điểm chính; tín hiệu ML (nếu có) chỉ là tín hiệu phụ trong phân tích Premium, không quyết định bất kỳ hiển thị hay bộ lọc nào.
+
 **4.1. Trích xuất feature** (4 features cho mỗi cặp Resume + JobPosting):
-- `MatchedWeightRatio`: tổng `ImportanceWeight` skill chung / tổng weight job yêu cầu (job có trọng số bằng 0 → dùng count ratio).
+- `MatchedWeightRatio`: tổng `ImportanceWeight` skill chung (tính theo credit từng phần khi dưới `MinYears`) / tổng weight job yêu cầu (job có trọng số bằng 0 → dùng count ratio).
 - `MatchedCountRatio`: số skill chung / số skill job yêu cầu.
-- `ExperienceGap`: tổng `YearsOfExperience` của Resume − `ExperienceRequired` của job (theo đúng kế hoạch).
-- `HasAllRequired`: 1 nếu đủ skill bắt buộc, ngược lại 0.
+- `ExperienceGap`: tổng `YearsOfExperience` của các skill chung giữa Resume và job − `ExperienceRequired` của job.
+- `HasAllRequired`: 1 nếu Resume có đủ mọi skill job yêu cầu và mỗi skill đạt `MinYears` của job (`MinYears = 0` nghĩa là chỉ cần có mặt), ngược lại 0.
 
 Job không có kỹ năng yêu cầu → không có điểm (UI ẩn badge và có dòng giải thích).
 
-**4.2. Cold start:** chưa đủ application đã kết thúc (< ~50) → không train, tính trực tiếp `MatchPercentage = MatchedWeightRatio × 100`, `AlgorithmUsed = "weighted-rule"`.
+**4.2. Điểm chính (dùng luôn, cả khi chưa đủ dữ liệu train):** `MatchPercentage` luôn là `MatchedWeightRatio × 100` (hiển thị dạng số nguyên làm tròn xuống), `AlgorithmUsed = "skill-coverage:v1"`, bất kể đã train hay chưa. Chưa đủ application đã kết thúc thì chỉ chưa có tín hiệu model phụ ở màn Premium; điểm chính không đổi.
 
-**4.3. Train model:** package `Microsoft.ML` + `Microsoft.ML.FastTree`; mỗi application đã kết thúc là một dòng (label 1 = `Offered`, label 0 = `Rejected`/`Withdrawn`, trừ application bị từ chối do đóng công ty); FastTree binary classification, split 80/20 có seed cố định, đánh giá `AccuracyScore` trên hold-out; lưu file `App_Data/models/matchscore.zip`; ghi `ModelTrainingLogs`. Chỉ train khi có ≥ 50 application đã kết thúc **và** mỗi lớp ≥ 5; nếu không đủ → báo "không đủ dữ liệu", giữ weighted-rule. Mô hình mới chỉ được nâng cấp nếu accuracy ≥ mô hình hiện tại; ngược lại giữ mô hình cũ và vẫn ghi log lần chạy.
+**4.3. Train model (tín hiệu phụ, không phải điểm chính):** package `Microsoft.ML` + `Microsoft.ML.FastTree`; mỗi application đã kết thúc là một dòng lấy từ snapshot lúc nộp (`Application.SnapshotJson` + `Application.JobSnapshotJson`, không dùng skill sống hiện tại); label 1 = `Offered`, label 0 = `Rejected`/`Withdrawn`, loại trừ application synthetic, user đã tắt/đã xóa (`@example.invalid`, `@deleted.invalid`) và application bị auto-reject (`Job closed`, `Job removed by admin`, `Job rejected by admin`, `Job expired`, `Company rejected by admin`, `Company deactivated by admin`); FastTree binary classification trên 4 feature, chia train/test theo nhóm candidate (mọi application của cùng một candidate nằm cùng một phía), đánh giá `AccuracyScore` trên hold-out; lưu file `App_Data/models/matchscore.zip`; mỗi lần train thành công ghi `ModelTrainingLogs` (lần thiếu dữ liệu/hold-out không train nên không ghi log). Chỉ train khi có ≥ 50 application đã kết thúc **và** mỗi lớp ≥ 5; nếu không đủ → báo "không đủ dữ liệu", chưa có tín hiệu model phụ. Model mới chỉ được promote khi accuracy **cao hơn** model đang active trên hold-out đủ lớn (hòa thì giữ nguyên model cũ); retrain được serialize bằng một lock tĩnh và ghi log trong một transaction. Promotion không bao giờ đổi `MatchPercentage` hay `AlgorithmUsed`.
 
-**4.4. Chấm điểm:** chạy model lấy xác suất 0–1 × 100; upsert `MatchScores` theo `(JobPostingId, ResumeId)`; `AlgorithmUsed = "FastTreeBinary"`; `CalculatedAt`. Tính lại khi skill Resume đổi, skill/trọng số job đổi, hoặc model được train lại. Điểm cơ bản (%) hiển thị cho mọi người; bản phân tích nâng cao (skill khớp/thiếu theo trọng số, khoảng cách kinh nghiệm, gợi ý cải thiện) chỉ dành Premium và **thực thi ở server** (GĐ5).
+**4.4. Chấm điểm:** `MatchPercentage = MatchedWeightRatio × 100` với `AlgorithmUsed = "skill-coverage:v1"`; upsert `MatchScores` theo `(JobPostingId, ResumeId)` kèm `CalculatedAt`; nếu row cache lệch với dữ liệu hiện tại thì tính lại ngay. Tính lại khi xem job có chọn Resume, hoặc khi skill đổi ở bên Resume hay bên Job. Probability của FastTree (nếu có model) chỉ là tín hiệu thô chưa hiệu chỉnh, hiện riêng trong phân tích Premium; nó không bao giờ được ghi vào `MatchPercentage` và không được badge, bộ lọc, sắp xếp hay job alert dùng để quyết định. Đường candidate-facing chỉ chấm job đang Published và chưa hết hạn — job ở bất kỳ trạng thái nào khác (Draft/PendingApproval/Approved/Rejected/Closed/Expired hoặc đã hết hạn) đều không được chấm cho candidate và không sinh row mới. Riêng đường employer `EnsureCoverageAsync` không gated theo Published, có thể tính và lưu coverage cho job lịch sử/đơn ứng viên. Điểm cơ bản (%) hiển thị cho mọi người; bản phân tích nâng cao (skill khớp/thiếu theo trọng số, khoảng cách kinh nghiệm, gợi ý cải thiện, tín hiệu model phụ) chỉ dành Premium và **thực thi ở server** (GĐ5).
 
-**Xong khi:** 2 CV khác nhau cho 2 điểm khác nhau trên cùng một job; train sinh một dòng `ModelTrainingLogs`; sau train điểm dùng `FastTreeBinary`; mất file model thì quay về weighted-rule mà không ném exception.
+**Xong khi:** 2 CV khác nhau cho 2 điểm skill-coverage khác nhau trên cùng một job; train sinh một dòng `ModelTrainingLogs`; sau train `MatchPercentage` vẫn là `skill-coverage:v1` (model chỉ thêm tín hiệu phụ Premium); mất file model thì mất tín hiệu phụ, điểm chính không đổi và không ném exception.
 
 ### GĐ5 — Candidate Premium
 
@@ -384,12 +386,12 @@ Job không có kỹ năng yêu cầu → không có điểm (UI ẩn badge và c
 ### GĐ6 — Job alerts
 
 **Việc làm:**
-- Khi một tin trở thành Published (tạo Published, Draft→Published, hoặc mở lại), tạo `Notification` cho mỗi ứng viên đang hoạt động có resume tốt nhất đạt ≥ `JobAlerts:MinMatchPercent` (mặc định 60%).
+- Khi một tin Approved được Employer bấm Publish chuyển Approved→Published (kể cả publish lại sau re-review, hoặc mở lại tin Rejected/Closed/Expired qua PendingApproval→Approved→Published), tạo `Notification` cho mỗi ứng viên có tài khoản active và `JobAlertsEnabled = true` (bất kể Premium) có resume tốt nhất đạt ≥ `JobAlerts:MinMatchPercent` (mặc định 60%). Chỉ khâu sinh thông báo mới gated bởi `JobAlertsEnabled`; trang `/job-alerts` miễn phí cho mọi candidate.
 - Một lần duy nhất cho mỗi (ứng viên, tin) — thêm `Kind` và `RelatedJobPostingId` vào `Notification` để loại trùng/lọc.
 - Chỉ trong ứng dụng (in-app); email để sau.
 - Trang `/job-alerts` miễn phí cho mọi ứng viên + liên kết trong nav.
 
-**Xong khi:** đăng tin mới → mọi ứng viên có CV đạt ngưỡng nhận thông báo, không phụ thuộc Premium.
+**Xong khi:** tin Approved được publish → mọi ứng viên enabled (active + `JobAlertsEnabled`) có CV đạt ngưỡng nhận thông báo, không phụ thuộc Premium.
 
 ### GĐ7 — Tìm ứng viên + đẩy hồ sơ
 
@@ -430,11 +432,11 @@ Dùng để vẽ biểu đồ cột hoặc bảng trong báo cáo.
 | Thanh toán | Sai số tiền (04) không thay đổi trạng thái; sai chữ ký (97) / không tìm thấy txn (01) không đổi gì |
 | Thanh toán | Mã phản hồi thất bại → `Failed`; callback `Failed` sau đó không làm giảm hạng `Paid` |
 | Thanh toán | `responseCode=00` nhưng `transactionStatus` khác `00` → không cấp |
-| Hạn mức | Free chỉ tạo 1 tin; đóng tin thì tạo được tin mới; gói hết hạn quay về Free; Closed/Expired không đếm |
+| Hạn mức | Free chỉ tạo 1 tin; đóng tin thì tạo được tin mới; gói hết hạn quay về Free; Rejected/Closed/Expired không đếm, PendingApproval/Approved có đếm |
 | Hạn mức | Mua gói khác thay ngay; mua cùng gói đang active gia hạn (`max(now, expiry) + duration`) |
 | Tin nổi bật | Cộng dồn ngày đúng; tin nổi bật xếp trước tin thường |
 | Phân quyền | Không-owner / công ty khác / tin Draft / FREE / gói không active bị chặn |
-| ML.NET | Chưa đủ dữ liệu → weighted-rule; đủ dữ liệu → train sinh `ModelTrainingLogs`; accuracy lưu đúng; sau train dùng `FastTreeBinary`; mất file model → weighted-rule |
+| ML.NET | Điểm chính luôn `skill-coverage:v1` (`MatchPercentage = MatchedWeightRatio × 100`) dù chưa đủ dữ liệu hay đã train; đủ dữ liệu → train sinh `ModelTrainingLogs`, model chỉ promote khi accuracy cao hơn model đang active trên hold-out đủ lớn; probability (nếu có) chỉ là tín hiệu phụ Premium chưa hiệu chỉnh, không ghi vào `MatchPercentage`; mất file model → mất tín hiệu phụ, điểm chính không đổi |
 | Premium | Mua Premium mở quyền ngay; hết hạn tự khóa; Free không dùng quyền Premium |
 | Doanh thu | Tổng tháng khớp giao dịch |
 
@@ -461,8 +463,8 @@ Quy tắc viết test: một file mỗi 영역 dưới `Tests/hotjob.Tests/<Area
 
 ### Phần ML.NET
 12. Admin mở trang Model.
-13. Chưa đủ dữ liệu → hệ thống hiện `weighted-rule`.
-14. Đủ dữ liệu: bấm train → sinh `ModelTrainingLogs`, điểm mới dùng `FastTreeBinary`.
+13. Chưa đủ dữ liệu → hệ thống hiện điểm chính `skill-coverage:v1`, chưa có tín hiệu model phụ.
+14. Đủ dữ liệu: bấm train → sinh `ModelTrainingLogs`; điểm chính vẫn là `skill-coverage:v1`, màn Premium hiện thêm tín hiệu model thô.
 
 ### Phần Admin
 15. Mở `/admin/billing`.
@@ -484,9 +486,9 @@ Thẻ test VNPay sandbox: Ngân hàng NCB, thẻ `9704198526191432198`, tên `NG
 | Nhiều nguồn thu khó báo cáo | Một bảng `Payments` + `Purpose` |
 | Gói hết hạn giữa chừng | Kiểm tra khi dùng, không cần job nền |
 | Lộ khoá bí mật | user-secrets / biến môi trường, không commit |
-| Dữ liệu train quá ít | Dùng weighted-rule và ghi rõ trong báo cáo |
+| Dữ liệu train quá ít | Chưa có tín hiệu model phụ; điểm chính vẫn là `skill-coverage:v1`, ghi rõ trong báo cáo |
 | File model không ghi được | Thư mục `App_Data/models` trong `.gitignore`, kiểm tra quyền ghi |
-| Mô hình mới kém hơn mô hình cũ | Giữ mô hình cũ nếu accuracy thấp hơn; vẫn ghi log lần chạy |
+| Mô hình mới kém hơn mô hình cũ | Chỉ promote khi accuracy cao hơn model đang active (hòa thì giữ nguyên); lần train thành công vẫn ghi log, điểm chính không đổi |
 | Công ty cũ vượt quota Free | Không xóa tin cũ; chỉ chặn tạo/mở lại mới |
 
 ---
@@ -498,8 +500,8 @@ Thẻ test VNPay sandbox: Ngân hàng NCB, thẻ `9704198526191432198`, tên `NG
 3. Thực hiện đầy đủ 8 giai đoạn theo thứ tự 1 → 2 → 3 → 4 → 5 → 8 → 6 → 7.
 4. Cần trang Admin `/admin/billing` (doanh thu + gán gói thủ công).
 5. Demo IPN: ReturnUrl làm fallback khi không có URL công khai.
-6. Train ML thật trong demo khi đủ dữ liệu; ngược lại chứng minh cold start + một lần train.
-7. Dùng dữ liệu seed để train nếu có; nếu không có đủ, chấp nhận weighted-rule và ghi rõ trong báo cáo.
+6. Train ML thật trong demo khi đủ dữ liệu; nếu chưa đủ, chứng minh điểm chính `skill-coverage:v1` vẫn chạy và chỉ thiếu tín hiệu model phụ Premium.
+7. Dùng dữ liệu seed để train nếu có; nếu không có đủ, chấp nhận chưa có tín hiệu model phụ, vẫn dùng `skill-coverage:v1` làm điểm chính và ghi rõ trong báo cáo.
 
 ---
 

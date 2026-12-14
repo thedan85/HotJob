@@ -28,12 +28,12 @@ Ví dụ trên cho 60%. Resume có thêm SQL 2 năm thì lên 100%.
 Khi đã có nhiều Application tới trạng thái cuối, mỗi cặp từng nộp đơn thành một row train:
 
 - Label Hired = 1 nếu Application.CurrentStatus là Offered, = 0 nếu Rejected hay Withdrawn.
-- Chỉ lấy row thật: application synthetic (@example.invalid, IsSynthetic), user đã tắt tài khoản và user đã xóa (@deleted.invalid) đều bị loại khỏi mọi lần train/promotion. Rejected do job đóng cửa tự động cũng bị loại.
+- Chỉ lấy row thật: application synthetic (@example.invalid, IsSynthetic), user đã tắt tài khoản và user đã xóa (@deleted.invalid) đều bị loại khỏi mọi lần train/promotion. Application bị auto-reject (`IsAutoRejection`: `Job closed`, `Job removed by admin`, `Job rejected by admin`, `Job expired`, `Company rejected by admin`, `Company deactivated by admin`) cũng bị loại.
 - Feature lấy từ snapshot lúc nộp (xem đầu file), không lấy từ skill sống hiện tại.
 - Chia train/test theo nhóm candidate: mọi application của cùng một candidate nằm cùng một phía, nên hold-out không chứa người model đã học.
 - Pipeline: Concatenate 4 feature thành Features, trainer FastTree binary classification.
 - Đánh giá lấy AccuracyScore trên hold-out. Model chỉ được promote khi accuracy cao hơn model đang active (hòa thì giữ nguyên model cũ) và hold-out đủ lớn. Retrain được serialize bằng một lock tĩnh và ghi log trong một transaction, nên luôn có đúng một log active khớp với file đang serve.
-- Mỗi lần train ghi một ModelTrainingLog gồm RecordCount, AccuracyScore, ModelFilePath, người train (phải là Admin thật), thời điểm train và cờ IsSynthetic = false cho run thật. Mọi run hoàn tất đều ghi thêm một mục audit của Admin.
+- Mỗi lần train thành công (đã fit được model, promote hay không) ghi một ModelTrainingLog gồm RecordCount, AccuracyScore, ModelFilePath, người train (phải là Admin thật), thời điểm train và cờ IsSynthetic = false cho run thật; lần thiếu dữ liệu/hold-out không train thì không ghi ModelTrainingLog. Mọi run đã train đều ghi thêm một mục audit của Admin.
 
 ## 4. Chấm điểm
 
@@ -41,7 +41,7 @@ Với cặp Resume + Job mới chưa nộp:
 
 - Rút 4 feature như mục 1 từ dữ liệu hiện tại.
 - MatchPercentage = MatchedWeightRatio × 100 (mục 2). Upsert vào MatchScores theo cặp JobPostingId + ResumeId, kèm AlgorithmUsed là skill-coverage:v1 và CalculatedAt. Nếu row cache có percentage lệch với dữ liệu hiện tại thì tính lại ngay, để percentage luôn khớp breakdown.
-- Job ở trạng thái Draft/Closed/Expired hoặc đã hết hạn không được chấm cho candidate và không sinh row mới.
+- Đường candidate-facing chỉ chấm job đang Published và chưa hết hạn; job ở Draft/PendingApproval/Approved/Rejected/Closed/Expired hoặc đã hết hạn không được chấm cho candidate và không sinh row mới. Đường employer `EnsureCoverageAsync` không gated theo Published, có thể lưu coverage cho job lịch sử/ứng viên đã nộp đơn.
 - Probability của FastTree chỉ là tín hiệu thô phụ, hiện riêng trong phân tích Premium (chưa hiệu chỉnh). Probability không bao giờ được ghi vào MatchPercentage.
 - Tính lại khi xem job có chọn Resume, hoặc khi skill đổi ở bên Resume hay bên Job.
 
