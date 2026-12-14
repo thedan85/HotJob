@@ -48,9 +48,14 @@ public sealed class ApplicationService(
             .Select(row => new { row.Id, row.CurrentStatus, row.AppliedAt })
             .FirstOrDefaultAsync(cancellationToken);
 
+        // Only an active application blocks applying again; a Withdrawn/Rejected
+        // row is revived by ApplyAsync instead of blocking forever.
+        var alreadyApplied = application is not null
+            && application.CurrentStatus is not (ApplicationStatus.Withdrawn or ApplicationStatus.Rejected);
+
         return ServiceResult<ApplyContextDto>.Ok(new ApplyContextDto
         {
-            AlreadyApplied = application is not null,
+            AlreadyApplied = alreadyApplied,
             ApplicationId = application?.Id,
             CurrentStatus = application?.CurrentStatus,
             AppliedAt = application?.AppliedAt,
@@ -152,12 +157,15 @@ public sealed class ApplicationService(
                 .Select(entry => new SnapshotSkill(entry.SkillId, entry.Skill.Name, entry.YearsOfExperience))
                 .ToArray());
 
-        var alreadyApplied = await dbContext.Applications
+        // Only an active application blocks applying again; a Withdrawn/Rejected
+        // row is revived below (the unique (job, candidate) index is unchanged).
+        var existingStatus = await dbContext.Applications
             .AsNoTracking()
-            .AnyAsync(
-                row => row.JobPostingId == jobId && row.CandidateId == candidate.Data.Id,
-                cancellationToken);
-        if (alreadyApplied)
+            .Where(row => row.JobPostingId == jobId && row.CandidateId == candidate.Data.Id)
+            .Select(row => (ApplicationStatus?)row.CurrentStatus)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (existingStatus is { } activeStatus
+            && activeStatus is not (ApplicationStatus.Withdrawn or ApplicationStatus.Rejected))
             return DuplicateApplication();
 
         // Resolve the audience server-side and dedupe by ordinal user id. Inactive
@@ -290,28 +298,70 @@ public sealed class ApplicationService(
                     .Select(skill => new JobSnapshotSkill(skill.SkillId, skill.ImportanceWeight, skill.MinYears))
                     .ToArray()));
 
-            application = new Application
+            // Revive a Withdrawn/Rejected row in place (unique index unchanged):
+            // refresh snapshots/cover letter and add a new history row below,
+            // preserving the old history. An active row blocks as a duplicate.
+            var existingApplication = await dbContext.Applications
+                .FirstOrDefaultAsync(
+                    row => row.JobPostingId == job.Id && row.CandidateId == candidate.Data.Id,
+                    cancellationToken);
+            var isRevival = existingApplication is not null;
+            int? previousResumeId = existingApplication?.ResumeId;
+            if (existingApplication is not null
+                && existingApplication.CurrentStatus is not (ApplicationStatus.Withdrawn or ApplicationStatus.Rejected))
             {
-                JobPostingId = job.Id,
-                ResumeId = resume.Id,
-                CandidateId = candidate.Data.Id,
-                CoverLetter = normalizedCoverLetter,
-                CurrentStatus = ApplicationStatus.Pending,
-                SnapshotSummary = resume.Summary,
-                SnapshotFileUrl = resume.FileUrl,
-                SnapshotJson = JsonSerializer.Serialize(snapshot),
-                JobSnapshotJson = jobSnapshotJson,
-                AppliedAt = now
-            };
-            dbContext.Applications.Add(application);
+                await transaction.RollbackAsync(cancellationToken);
+                return DuplicateApplication();
+            }
+
+            if (existingApplication is not null)
+            {
+                existingApplication.ResumeId = resume.Id;
+                existingApplication.CoverLetter = normalizedCoverLetter;
+                existingApplication.CurrentStatus = ApplicationStatus.Pending;
+                existingApplication.SnapshotSummary = resume.Summary;
+                existingApplication.SnapshotFileUrl = resume.FileUrl;
+                existingApplication.SnapshotJson = JsonSerializer.Serialize(snapshot);
+                existingApplication.JobSnapshotJson = jobSnapshotJson;
+                existingApplication.AppliedAt = now;
+                existingApplication.IsSynthetic = false;
+                application = existingApplication;
+            }
+            else
+            {
+                application = new Application
+                {
+                    JobPostingId = job.Id,
+                    ResumeId = resume.Id,
+                    CandidateId = candidate.Data.Id,
+                    CoverLetter = normalizedCoverLetter,
+                    CurrentStatus = ApplicationStatus.Pending,
+                    SnapshotSummary = resume.Summary,
+                    SnapshotFileUrl = resume.FileUrl,
+                    SnapshotJson = JsonSerializer.Serialize(snapshot),
+                    JobSnapshotJson = jobSnapshotJson,
+                    AppliedAt = now
+                };
+                dbContext.Applications.Add(application);
+            }
             await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (isRevival)
+            {
+                // Scores key on (job, resume); drop rows for the old and the
+                // revived resume so a stale score cannot survive the re-apply.
+                await dbContext.MatchScores
+                    .Where(score => score.JobPostingId == job.Id
+                        && (score.ResumeId == resume.Id || score.ResumeId == previousResumeId))
+                    .ExecuteDeleteAsync(cancellationToken);
+            }
 
             history = new ApplicationStatusHistory
             {
                 ApplicationId = application.Id,
                 Status = ApplicationStatus.Pending,
                 ChangedByUserId = candidate.Data.UserId,
-                Notes = "Application submitted",
+                Notes = isRevival ? "Application resubmitted" : "Application submitted",
                 ChangedAt = now
             };
             dbContext.ApplicationStatusHistories.Add(history);
@@ -324,6 +374,7 @@ public sealed class ApplicationService(
                     Title = notificationTitle,
                     Content = notificationContent,
                     Kind = NotificationKinds.ApplicationSubmitted,
+                    RelatedJobPostingId = job.Id,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -346,7 +397,9 @@ public sealed class ApplicationService(
             var duplicate = await dbContext.Applications
                 .AsNoTracking()
                 .AnyAsync(
-                    row => row.JobPostingId == jobId && row.CandidateId == candidate.Data.Id,
+                    row => row.JobPostingId == jobId && row.CandidateId == candidate.Data.Id
+                        && row.CurrentStatus != ApplicationStatus.Withdrawn
+                        && row.CurrentStatus != ApplicationStatus.Rejected,
                     cancellationToken);
             if (duplicate)
                 return DuplicateApplication();
@@ -406,8 +459,9 @@ public sealed class ApplicationService(
         if (application is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Application not found.");
 
-        if (application.CurrentStatus is ApplicationStatus.Offered
-            or ApplicationStatus.Rejected
+        // Offered is declinable: withdrawing it is the candidate's reply path.
+        // Rejected/Withdrawn stay terminal.
+        if (application.CurrentStatus is ApplicationStatus.Rejected
             or ApplicationStatus.Withdrawn)
         {
             return ServiceResult.Fail(
@@ -534,6 +588,7 @@ public sealed class ApplicationService(
                     Title = withdrawnTitle,
                     Content = withdrawnContent,
                     Kind = NotificationKinds.ApplicationWithdrawn,
+                    RelatedJobPostingId = application.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };

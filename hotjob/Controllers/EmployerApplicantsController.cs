@@ -46,7 +46,7 @@ public sealed class EmployerApplicationsController(
         return FromResult(result);
     }
 
-    /// <summary>2.3.3 Approve/reject a resume: forward-only transition (Pending→Viewed→Shortlisted→Interviewing→Offered, Rejected from any open state). Writes history + notifies candidate.</summary>
+    /// <summary>2.3.3 Approve/reject a resume: forward-only transition (Pending→Viewed→Shortlisted→Interviewing→Offered, Rejected from any open state and retracts an offer). Writes history + notifies candidate.</summary>
     /// <response code="200">Updated application detail.</response>
     /// <response code="400">Employer cannot set Withdrawn.</response>
     /// <response code="401">Not an active employer.</response>
@@ -91,7 +91,7 @@ public sealed class EmployerApplicationsController(
         return FromResult(result);
     }
 
-    /// <summary>2.3.4 Schedule an interview (date must be future). Auto-advances Shortlisted→Interviewing + notifies candidate.</summary>
+    /// <summary>2.3.4 Schedule an interview (date must be future). Auto-advances Pending/Viewed/Shortlisted→Interviewing + notifies candidate.</summary>
     /// <response code="200">Created interview.</response>
     /// <response code="400">Past date or bad interview type.</response>
     /// <response code="401">Not an active employer.</response>

@@ -62,6 +62,9 @@ public sealed class InterviewService(
         if (app.CurrentStatus is ApplicationStatus.Offered or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
             return ServiceResult<InterviewResponse>.Fail(
                 ServiceErrorType.Conflict, $"Cannot schedule an interview for an application with status {app.CurrentStatus}.");
+        if (!await repo.IsUserActiveAsync(app.Candidate.UserId, cancellationToken))
+            return ServiceResult<InterviewResponse>.Fail(
+                ServiceErrorType.Conflict, "Candidate account is unavailable.");
 
         var candidateUserId = app.Candidate.UserId;
         var jobTitle = app.JobPosting.Title;
@@ -90,18 +93,19 @@ public sealed class InterviewService(
                     ServiceErrorType.Conflict, "An interview with the same round or time already exists for this application.");
             }
 
-            // ponytail: auto-advance only Shortlisted→Interviewing; other states schedule without status change.
-            if (app.CurrentStatus == ApplicationStatus.Shortlisted)
+            // Scheduling advances Pending/Viewed/Shortlisted to Interviewing in
+            // this transaction; if that CAS loses, the scheduling fails too.
+            if (app.CurrentStatus is ApplicationStatus.Pending or ApplicationStatus.Viewed or ApplicationStatus.Shortlisted)
             {
                 var advanced = await repo.TryUpdateApplicationStatusAsync(
                     employerResult.Data!.CompanyProfileId, applicationId,
-                    ApplicationStatus.Shortlisted, ApplicationStatus.Interviewing, cancellationToken);
+                    expectedStatus, ApplicationStatus.Interviewing, cancellationToken);
                 if (advanced.Affected == 0)
                 {
                     await tx.RollbackAsync(cancellationToken);
                     return ServiceResult<InterviewResponse>.Fail(
                         ServiceErrorType.Conflict,
-                        $"Application changed from {ApplicationStatus.Shortlisted} before the interview was scheduled.");
+                        $"Application changed from {expectedStatus} before the interview was scheduled.");
                 }
 
                 // CAS succeeded: keep its tracked-status sync for rollback
@@ -145,7 +149,7 @@ public sealed class InterviewService(
                     Content = NotificationText.InterviewContent(
                         NotificationKinds.InterviewScheduled, jobTitle, addedInterview),
                     Kind = NotificationKinds.InterviewScheduled,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = app.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -270,6 +274,23 @@ public sealed class InterviewService(
         if (request.Status.HasValue)
             replacement.Status = request.Status.Value;
 
+        // Terminal interviews keep their date/time/location/round/notes frozen.
+        if (interview.Status is InterviewStatus.Completed or InterviewStatus.Cancelled
+            && (replacement.Round != interview.Round
+                || replacement.InterviewDate != interview.InterviewDate
+                || replacement.LocationOrLink != interview.LocationOrLink
+                || replacement.Notes != interview.Notes))
+            return ServiceResult<InterviewResponse>.Fail(
+                ServiceErrorType.Validation,
+                $"A {interview.Status} interview can no longer be edited.");
+
+        // Locked candidates cannot be rescheduled/completed; cancelling via
+        // update stays available as cleanup (CancelAsync also stays open).
+        if (request.Status != InterviewStatus.Cancelled
+            && !await repo.IsUserActiveAsync(interview.Application.Candidate.UserId, cancellationToken))
+            return ServiceResult<InterviewResponse>.Fail(
+                ServiceErrorType.Conflict, "Candidate account is unavailable.");
+
         if (SameVisibleValues(interview, replacement))
             return ServiceResult<InterviewResponse>.Ok(ApplicantMapping.ToInterviewResponse(interview));
 
@@ -373,7 +394,7 @@ public sealed class InterviewService(
                     Title = title,
                     Content = NotificationText.InterviewContent(kind, jobTitle, replacement),
                     Kind = kind,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = current.Application.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };

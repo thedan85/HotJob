@@ -186,6 +186,27 @@ public sealed class ApplicantService(
         if (app.CurrentStatus == target)
             return await GetDetailAsync(userId, applicationId, cancellationToken);
 
+        // Locked candidates cannot be advanced (same wording as manual
+        // messaging). Rejecting is interview-cancellation cleanup, so it
+        // stays available for a locked account.
+        if (target != ApplicationStatus.Rejected
+            && app.Candidate?.UserId is { } lockedCandidateId
+            && !await repo.IsUserActiveAsync(lockedCandidateId, cancellationToken))
+            return ServiceResult<ApplicantDetailResponse>.Fail(
+                ServiceErrorType.Conflict, "Candidate account is unavailable.");
+
+        // An offer needs a completed interview when interviews exist at all
+        // (cancelled rows do not count); with none, the offer is allowed.
+        if (target == ApplicationStatus.Offered)
+        {
+            var interviews = await repo.ListInterviewsAsync(applicationId, cancellationToken);
+            if (interviews.Any(interview => interview.Status != InterviewStatus.Cancelled)
+                && !interviews.Any(interview => interview.Status == InterviewStatus.Completed))
+                return ServiceResult<ApplicantDetailResponse>.Fail(
+                    ServiceErrorType.Conflict,
+                    "Complete at least one interview before making an offer.");
+        }
+
         var expectedStatus = app.CurrentStatus;
         var candidateUserId = app.Candidate.UserId;
         var title = NotificationText.Title($"Application {target}");
@@ -225,7 +246,7 @@ public sealed class ApplicantService(
             // commit — or roll back — together. The revision bump makes an
             // employer edit started from the pre-rejection revision lose its
             // guarded interview update.
-            if (target == ApplicationStatus.Rejected)
+            if (target is ApplicationStatus.Rejected or ApplicationStatus.Offered)
                 interviewSyncs = await repo.CancelScheduledInterviewsAsync(applicationId, cancellationToken);
 
             addedHistory = new ApplicationStatusHistory
@@ -248,7 +269,7 @@ public sealed class ApplicantService(
                     Title = title,
                     Content = content,
                     Kind = NotificationKinds.ApplicationStatusChanged,
-                    RelatedJobPostingId = null,
+                    RelatedJobPostingId = app.JobPostingId,
                     IsRead = false,
                     CreatedAt = now
                 };
@@ -295,16 +316,17 @@ public sealed class ApplicantService(
         return await GetDetailAsync(userId, applicationId, cancellationToken);
     }
 
-    /// <summary>Forward-only: Pending→Viewed→Shortlisted→Interviewing→Offered; Rejected reachable from Pending/Viewed/Shortlisted/Interviewing. Offered/Rejected/Withdrawn are terminal.</summary>
+    /// <summary>Forward-only: Pending→Viewed→Shortlisted→Interviewing→Offered; Rejected reachable from any open state and retracts an Offered offer. Rejected/Withdrawn are terminal.</summary>
     internal static bool IsTransitionAllowed(ApplicationStatus current, ApplicationStatus target)
     {
         if (current == target)
             return true;
-        if (current is ApplicationStatus.Offered or ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
+        if (current is ApplicationStatus.Rejected or ApplicationStatus.Withdrawn)
             return false;
         if (target == ApplicationStatus.Rejected)
             return current is ApplicationStatus.Pending or ApplicationStatus.Viewed
-                or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing;
+                or ApplicationStatus.Shortlisted or ApplicationStatus.Interviewing
+                or ApplicationStatus.Offered;
         return (current, target) switch
         {
             (ApplicationStatus.Pending, ApplicationStatus.Viewed) => true,

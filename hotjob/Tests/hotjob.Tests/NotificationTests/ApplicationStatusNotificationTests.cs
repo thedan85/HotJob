@@ -191,7 +191,7 @@ public sealed class ApplicationStatusNotificationTests
         var note = Assert.Single(fx.Db.Notifications.AsNoTracking());
         Assert.Equal(candidateUserId, note.UserId);
         Assert.Equal(NotificationKinds.ApplicationStatusChanged, note.Kind);
-        Assert.Null(note.RelatedJobPostingId);
+        Assert.Equal(job.Id, note.RelatedJobPostingId);
         Assert.Equal(Clock.UtcDateTime, note.CreatedAt);
         Assert.False(note.IsRead);
         Assert.InRange(note.Title.Length, 1, 200);
@@ -936,7 +936,7 @@ public sealed class ApplicationStatusNotificationTests
     }
 
     [Fact]
-    public async Task DisabledCandidate_StatusStillChangesWithoutNotification()
+    public async Task DisabledCandidate_StatusChangeIsBlockedWithoutNotification()
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
         var company = await SeedCompanyAsync(fx);
@@ -950,9 +950,11 @@ public sealed class ApplicationStatusNotificationTests
         var result = await Applicants(fx, new FakeTimeProvider(Clock), push).UpdateStatusAsync(
             owner, appId, new UpdateStatusRequest { Status = ApplicationStatus.Viewed });
 
-        Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Equal(ApplicationStatus.Viewed, result.Data!.CurrentStatus);
-        Assert.Single(fx.Db.ApplicationStatusHistories.AsNoTracking());
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal("Candidate account is unavailable.", Assert.Single(result.Errors));
+        Assert.Equal(ApplicationStatus.Pending, await StatusOf(fx, appId));
+        Assert.Empty(fx.Db.ApplicationStatusHistories.AsNoTracking());
         Assert.Empty(fx.Db.Notifications.AsNoTracking());
         Assert.Empty(push.UserIds);
     }

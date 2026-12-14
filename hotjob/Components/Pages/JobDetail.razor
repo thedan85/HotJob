@@ -5,6 +5,7 @@
 @using hotjob.DTOs.Candidate
 @using hotjob.DTOs.Job
 @using hotjob.DTOs.ML
+@using hotjob.Models.Application
 @using hotjob.Models.Job
 @using hotjob.Services.Billing
 @using hotjob.Services.Candidate
@@ -157,6 +158,10 @@ else
                             }
                             else if (applyContext is not null)
                             {
+                                @if (applyContext.CurrentStatus is ApplicationStatus.Withdrawn or ApplicationStatus.Rejected)
+                                {
+                                    <p class="job-detail-muted">Your previous application was @applyContext.CurrentStatus — you can apply again. Submitting starts a fresh application.</p>
+                                }
                                 <label class="job-detail-field">
                                     <span>Resume</span>
                                     <select @bind="selectedResumeId">
