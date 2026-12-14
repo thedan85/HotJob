@@ -2,9 +2,11 @@ using System.ComponentModel.DataAnnotations;
 using hotjob.Data;
 using hotjob.DTOs.Authentication;
 using hotjob.Models.Users;
+using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using hotjob.Services.Account.EmailVerification;
+using hotjob.Services.Email;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -17,7 +19,9 @@ public sealed class AccountService(
     ApplicationDbContext dbContext,
     IAuthService authService,
     ILogger<AccountService> logger,
-    RegistrationVerificationDelivery? verificationDelivery = null) : IAccountService
+    RegistrationVerificationDelivery? verificationDelivery = null,
+    IEmailSender? emailSender = null,
+    TimeProvider? timeProvider = null) : IAccountService
 {
     public async Task<ServiceResult<RegisteredAccountResponse>> RegisterAsync(
         RegisterAccountRequest request,
@@ -29,11 +33,11 @@ public sealed class AccountService(
             return ServiceResult<RegisteredAccountResponse>.Fail(ServiceErrorType.Validation, validationErrors);
         }
 
-        if (await userManager.FindByEmailAsync(request.Email.Trim()) is not null)
+        if (await userManager.FindByEmailAsync(request.Email.Trim()) is { } existingUser)
         {
-            return ServiceResult<RegisteredAccountResponse>.Fail(
-                ServiceErrorType.Conflict,
-                "An account with this email already exists.");
+            // Generic accepted response: no enumeration oracle. The existing
+            // address gets a sign-in notice instead.
+            return await ExistingAccountResponseAsync(existingUser, request, cancellationToken);
         }
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -51,10 +55,14 @@ public sealed class AccountService(
             if (!createResult.Succeeded)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
+                if (createResult.Errors.Any(error => error.Code is "DuplicateUserName" or "DuplicateEmail")
+                    && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
+                {
+                    return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
+                }
                 return IdentityFailure(createResult);
             }
 
-            int? companyProfileId = null;
             if (request.AccountType == AccountType.Candidate)
             {
                 dbContext.Candidates.Add(new global::hotjob.Models.Users.Candidate
@@ -83,7 +91,6 @@ public sealed class AccountService(
                         employerResult.Errors);
                 }
 
-                companyProfileId = employerResult.Data;
                 var roleResult = await AddRoleAsync(user, AppRoles.Employer);
                 if (!roleResult.Succeeded)
                 {
@@ -97,14 +104,27 @@ public sealed class AccountService(
 
             var sent = verificationDelivery is not null &&
                 await verificationDelivery.SendAsync(user.Id, CancellationToken.None);
+            // CompanyProfileId is suppressed on both paths: a fresh registration
+            // returns null exactly like the duplicate path, so the field
+            // cannot distinguish registered from unregistered emails. Callers
+            // get the real id from the profile after sign-in.
             return ServiceResult<RegisteredAccountResponse>.Ok(
-                ToResponse(user, request.AccountType == AccountType.Employer, companyProfileId)
+                ToResponse(user, request.AccountType == AccountType.Employer, null)
                     with { VerificationEmailSent = sent });
         }
         catch (DbUpdateException exception)
         {
             await transaction.RollbackAsync(cancellationToken);
             logger.LogWarning(exception, "Registration database conflict for {Email}.", request.Email);
+            // A concurrent registration of this email may have committed while
+            // this transaction ran: answer exactly like the sequential duplicate
+            // path, or the Conflict below leaks that the email exists.
+            if (IsUniqueConstraintViolation(exception)
+                && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
+            {
+                return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
+            }
+
             return ServiceResult<RegisteredAccountResponse>.Fail(
                 IsUniqueConstraintViolation(exception) ? ServiceErrorType.Conflict : ServiceErrorType.Validation,
                 IsUniqueConstraintViolation(exception)
@@ -117,6 +137,46 @@ public sealed class AccountService(
             logger.LogError(exception, "Registration failed for {Email}.", request.Email);
             throw;
         }
+    }
+
+    private async Task<ServiceResult<RegisteredAccountResponse>> ExistingAccountResponseAsync(
+        ApplicationUser existingUser, RegisterAccountRequest request, CancellationToken cancellationToken)
+    {
+        // One dummy PBKDF2 hash, matching the fresh CreateAsync cost, so the
+        // duplicate path is timing-indistinguishable from a fresh registration.
+        (userManager.PasswordHasher ?? new PasswordHasher<ApplicationUser>())
+            .HashPassword(new ApplicationUser(), request.Password);
+        var sent = false;
+        if (emailSender is not null && !string.IsNullOrWhiteSpace(existingUser.Email))
+        {
+            try
+            {
+                await emailSender.SendAsync(existingUser.Email,
+                    "Your HotJob account",
+                    "<p>An account with this email address already exists. "
+                    + "Sign in, or reset your password if you have forgotten it.</p>", cancellationToken);
+                sent = true;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception exception)
+            {
+                logger.LogWarning("Existing-account notice delivery failed ({FailureType}).", exception.GetType().Name);
+            }
+        }
+
+        // Built from the request only: never expose the existing account's id,
+        // profile type or company to an unauthenticated caller. The UserId is a
+        // fresh random Guid so it is format-indistinguishable from a real one.
+        var response = new RegisteredAccountResponse(
+            Guid.NewGuid().ToString(),
+            request.Email.Trim(),
+            request.AccountType == AccountType.Candidate,
+            request.AccountType == AccountType.Employer,
+            null)
+        {
+            VerificationEmailSent = sent
+        };
+        return ServiceResult<RegisteredAccountResponse>.Ok(response);
     }
 
     public async Task<ServiceResult<ProfileResponse>> GetProfileAsync(
@@ -165,6 +225,15 @@ public sealed class AccountService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (candidate is not null)
+                await LockCandidateRowAsync(candidate.Id, cancellationToken);
+            if (await IsAccountUnavailableAsync(userId, cancellationToken))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<ProfileResponse>.Fail(
+                    ServiceErrorType.Conflict, "The profile could not be updated.");
+            }
+
             // Retain Email in the request contract for older clients, but never
             // mutate account identity through a general profile update.
             if (request.Email is not null &&
@@ -223,12 +292,23 @@ public sealed class AccountService(
         if (validationErrors.Count > 0)
             return ServiceResult.Fail(ServiceErrorType.Validation, validationErrors);
 
+        if (string.Equals(request.NewPassword, request.CurrentPassword, StringComparison.Ordinal))
+            return ServiceResult.Fail(ServiceErrorType.Validation, "New password must differ from your current password.");
+
         var user = await userManager.FindByIdAsync(userId);
         if (user is null)
             return ServiceResult.Fail(ServiceErrorType.NotFound, "User not found.");
         if (!user.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
+        if (await userManager.IsLockedOutAsync(user))
+            return ServiceResult.Fail(ServiceErrorType.Unauthorized, "Account is temporarily locked. Try again later.");
+        if (!await userManager.CheckPasswordAsync(user, request.CurrentPassword))
+        {
+            await userManager.AccessFailedAsync(user);
+            return ServiceResult.Fail(ServiceErrorType.Unauthorized, "Current password is incorrect.");
+        }
 
+        await userManager.ResetAccessFailedCountAsync(user);
         var result = await userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
         if (!result.Succeeded)
         {
@@ -256,26 +336,52 @@ public sealed class AccountService(
         if (!user.IsActive)
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Unauthorized, "Account is disabled.");
 
-        if (await dbContext.Employers.AnyAsync(profile => profile.UserId == userId, cancellationToken))
+        var candidateId = await dbContext.Candidates
+            .Where(profile => profile.UserId == userId)
+            .Select(profile => (int?)profile.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var existingEmployer = await dbContext.Employers
+            .FirstOrDefaultAsync(profile => profile.UserId == userId, cancellationToken);
+        // Active/Pending rows block reuse whether active or admin-deactivated
+        // (the UI blocks them too; reuse would erase audit fields). Rejected
+        // rows - including owner-removed members, who carry DeactivatedByAdminId
+        // with Status=Rejected - stay reusable.
+        if (existingEmployer is { MembershipStatus: MembershipStatus.Active or MembershipStatus.Pending }
+            && (existingEmployer.IsActive || existingEmployer.DeactivatedByAdminId is not null))
             return ServiceResult<ProfileResponse>.Fail(ServiceErrorType.Conflict, "You are already an employer.");
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (candidateId.HasValue)
+                await LockCandidateRowAsync(candidateId.Value, cancellationToken);
+            if (await IsAccountUnavailableAsync(userId, cancellationToken))
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                return ServiceResult<ProfileResponse>.Fail(
+                    ServiceErrorType.Conflict, "The account could not be upgraded to an employer.");
+            }
+
+            // A Rejected/inactive row is reused in place: the unique UserId
+            // index prevents a second row, and its history/jobs stay intact.
             var employerResult = await AddEmployerProfileAsync(
                 user, request.FullName, request.Position,
-                request.CompanyProfileId, request.CompanyName, cancellationToken);
+                request.CompanyProfileId, request.CompanyName, cancellationToken, existingEmployer);
             if (!employerResult.Success)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
                 return ServiceResult<ProfileResponse>.Fail(employerResult.ErrorType!.Value, employerResult.Errors);
             }
 
-            var roleResult = await AddRoleAsync(user, AppRoles.Employer);
-            if (!roleResult.Succeeded)
+            if (!await userManager.IsInRoleAsync(user, AppRoles.Employer))
             {
-                await transaction.RollbackAsync(CancellationToken.None);
-                return ProfileIdentityFailure(roleResult);
+                var roleResult = await AddRoleAsync(user, AppRoles.Employer);
+                if (!roleResult.Succeeded)
+                {
+                    await transaction.RollbackAsync(CancellationToken.None);
+                    return ProfileIdentityFailure(roleResult);
+                }
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -298,6 +404,26 @@ public sealed class AccountService(
         return await GetProfileAsync(userId, cancellationToken);
     }
 
+    // Same candidate touch-lock erasure takes first (candidate before every other
+    // row): erasure either commits before this acquires - the recheck then sees the
+    // placeholder - or waits behind this transaction, so no PII lands after erasure.
+    private Task LockCandidateRowAsync(int candidateId, CancellationToken cancellationToken) =>
+        dbContext.Candidates
+            .Where(row => row.Id == candidateId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+    private async Task<bool> IsAccountUnavailableAsync(string userId, CancellationToken cancellationToken)
+    {
+        var current = await dbContext.Users
+            .AsNoTracking()
+            .Where(row => row.Id == userId)
+            .Select(row => new { row.Email, row.IsActive })
+            .FirstOrDefaultAsync(cancellationToken);
+        return current is null
+            || !current.IsActive
+            || AdminPrivacyService.IsAnonymizedEmail(current.Email);
+    }
+
     private static IReadOnlyList<string> ValidateUpgradeRequest(UpgradeToEmployerRequest? request)
     {
         if (request is null)
@@ -317,7 +443,7 @@ public sealed class AccountService(
         return errors.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static IReadOnlyList<string> ValidateProfileRequest(UpdateProfileRequest? request)
+    private IReadOnlyList<string> ValidateProfileRequest(UpdateProfileRequest? request)
     {
         if (request is null)
             return ["Profile data is required."];
@@ -326,7 +452,7 @@ public sealed class AccountService(
         var errors = results.SelectMany(result => result.ErrorMessage is null ? [] : new[] { result.ErrorMessage }).ToList();
         if (request.FullName is not null && string.IsNullOrWhiteSpace(request.FullName))
             errors.Add("Full name cannot be empty.");
-        if (request.DateOfBirth > DateOnly.FromDateTime(DateTime.UtcNow))
+        if (request.DateOfBirth > DateOnly.FromDateTime((timeProvider ?? TimeProvider.System).GetUtcNow().UtcDateTime))
             errors.Add("Date of birth cannot be in the future.");
         return errors.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
@@ -407,7 +533,8 @@ public sealed class AccountService(
         string? position,
         int? companyProfileId,
         string? companyName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        global::hotjob.Models.Users.Employer? existingEmployer = null)
     {
         CompanyProfile? company = null;
         var isOwner = false;
@@ -425,11 +552,11 @@ public sealed class AccountService(
                 return ServiceResult<int>.Fail(ServiceErrorType.NotFound, "Company not found.");
             }
 
-            if (company.Status == CompanyStatus.Rejected)
+            if (company.Status != CompanyStatus.Approved || !company.IsActive)
             {
                 return ServiceResult<int>.Fail(
                     ServiceErrorType.Conflict,
-                    "You cannot join a rejected company.");
+                    "The company is not available to join.");
             }
         }
         else if (!string.IsNullOrWhiteSpace(companyName))
@@ -460,16 +587,31 @@ public sealed class AccountService(
                 "Select an existing company or provide a company name.");
         }
 
-        var employer = new global::hotjob.Models.Users.Employer
+        if (existingEmployer is not null)
         {
-            UserId = user.Id,
-            FullName = fullName.Trim(),
-            Position = string.IsNullOrWhiteSpace(position) ? null : position.Trim(),
-            Company = company,
-            IsOwner = isOwner,
-            MembershipStatus = membershipStatus
-        };
-        dbContext.Employers.Add(employer);
+            existingEmployer.FullName = fullName.Trim();
+            existingEmployer.Position = string.IsNullOrWhiteSpace(position) ? null : position.Trim();
+            existingEmployer.Company = company;
+            existingEmployer.IsOwner = isOwner;
+            existingEmployer.MembershipStatus = membershipStatus;
+            existingEmployer.IsActive = true;
+            existingEmployer.DeactivatedAt = null;
+            existingEmployer.DeactivatedByAdminId = null;
+            existingEmployer.DeactivationReason = null;
+            existingEmployer.JoinedAt = DateTime.UtcNow;
+        }
+        else
+        {
+            dbContext.Employers.Add(new global::hotjob.Models.Users.Employer
+            {
+                UserId = user.Id,
+                FullName = fullName.Trim(),
+                Position = string.IsNullOrWhiteSpace(position) ? null : position.Trim(),
+                Company = company,
+                IsOwner = isOwner,
+                MembershipStatus = membershipStatus
+            });
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
         return ServiceResult<int>.Ok(company.Id);

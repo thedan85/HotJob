@@ -60,9 +60,9 @@ public sealed class ChangePasswordFormTests
 
     private static ChangePasswordForm ValidForm() => new()
     {
-        CurrentPassword = "Str0ng!Pass",
-        NewPassword = "New123!Pass",
-        ConfirmNewPassword = "New123!Pass"
+        CurrentPassword = "Str0ng!Pass1",
+        NewPassword = "New123!Pass1",
+        ConfirmNewPassword = "New123!Pass1"
     };
 
     private static List<ValidationResult> Validate(ChangePasswordForm form)

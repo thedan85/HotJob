@@ -15,7 +15,7 @@ public sealed class EmailChangeTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var request = await service.BeginAsync("Str0ng!Pass", "new@example.test", "new@example.test");
+        var request = await service.BeginAsync("Str0ng!Pass1", "new@example.test", "new@example.test");
         Assert.True(request.Success);
         Assert.Equal("old@example.test", user.Email);
         Assert.Equal("old@example.test", user.UserName);
@@ -38,10 +38,10 @@ public sealed class EmailChangeTests
         var store = new EmailChangeChallengeStore(clock);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender, store, clock);
-        var first = await service.BeginAsync("Str0ng!Pass", "first@example.test", "first@example.test");
+        var first = await service.BeginAsync("Str0ng!Pass1", "first@example.test", "first@example.test");
         var firstCode = Regex.Match(sender.Messages[0].Body, @"\b\d{6}\b").Value;
         clock.Advance(TimeSpan.FromSeconds(60));
-        var second = await service.BeginAsync("Str0ng!Pass", "second@example.test", "second@example.test");
+        var second = await service.BeginAsync("Str0ng!Pass1", "second@example.test", "second@example.test");
         var secondCode = Regex.Match(sender.Messages[1].Body, @"\b\d{6}\b").Value;
         Assert.False((await service.ConfirmAsync(first.Data!, firstCode)).Success);
         Assert.True((await service.ConfirmAsync(second.Data!, secondCode)).Success);
@@ -56,12 +56,12 @@ public sealed class EmailChangeTests
         EmailChangeServiceTests.SignIn(fx, user.Id);
         var sender = new EmailChangeServiceTests.CaptureSender();
         var service = EmailChangeServiceTests.CreateService(fx, sender);
-        var pending = await service.BeginAsync("Str0ng!Pass", "claimed@example.test", "claimed@example.test");
+        var pending = await service.BeginAsync("Str0ng!Pass1", "claimed@example.test", "claimed@example.test");
         Assert.True(pending.Success);
         await fx.SeedUserAsync("claimed@example.test");
         var code = Regex.Match(sender.Messages[0].Body, @"\b\d{6}\b").Value;
         Assert.False((await service.ConfirmAsync(pending.Data!, code)).Success);
-        Assert.False((await service.BeginAsync("Str0ng!Pass", "claimed@example.test", "claimed@example.test")).Success);
+        Assert.False((await service.BeginAsync("Str0ng!Pass1", "claimed@example.test", "claimed@example.test")).Success);
         Assert.Equal("old@example.test", user.Email);
     }
 }

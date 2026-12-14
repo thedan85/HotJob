@@ -7,9 +7,9 @@ namespace hotjob.Tests.CandidateTests.ResumeParsing;
 public sealed class CvFileValidationTests
 {
     [Theory]
-    [InlineData("cv.exe", "%PDF-test", "Only PDF, DOC and DOCX files are supported.")]
+    [InlineData("cv.exe", "%PDF-test", "Only PDF and DOCX files are supported.")]
     [InlineData("../cv.pdf", "%PDF-test", "The file name is invalid.")]
-    [InlineData("cv.pdf", "MZ", "The selected file is not a valid PDF, DOC or DOCX file.")]
+    [InlineData("cv.pdf", "MZ", "The selected file is not a valid PDF or DOCX file.")]
     [InlineData("cv.pdf", "", "The selected file is empty.")]
     public async Task InvalidFiles_UseUploadErrors(string name, string text, string error)
     {

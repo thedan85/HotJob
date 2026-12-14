@@ -33,7 +33,7 @@ public sealed class PasswordResetTests
         Assert.True(cached.IsActive);
 
         var result = await fx.GetService<IPasswordResetService>()
-            .ResetPasswordAsync(cached.Email, token, "New123!Pass");
+            .ResetPasswordAsync(cached.Email, token, "New123!Pass1");
 
         Assert.False(result.Success);
         Assert.Equal([PasswordResetService.InvalidLink], result.Errors);
@@ -52,20 +52,20 @@ public sealed class PasswordResetTests
         await using var fx = await RecoveryFixture.CreateAsync(new FakeEmailSender());
         var user = await fx.SeedUserAsync();
         await fx.SeedUserAsync("other@example.test");
-        var first = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
-        var second = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
-        var other = await fx.AuthService.LoginAsync(new LoginRequest { Email = "other@example.test", Password = "Str0ng!Pass" });
+        var first = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
+        var second = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
+        var other = await fx.AuthService.LoginAsync(new LoginRequest { Email = "other@example.test", Password = "Str0ng!Pass1" });
         var stamp = user.SecurityStamp;
         var token = await TokenAsync(fx, user);
         var service = fx.GetService<IPasswordResetService>();
 
-        var result = await service.ResetPasswordAsync(user.Email, token, "New123!Pass");
+        var result = await service.ResetPasswordAsync(user.Email, token, "New123!Pass1");
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
         await fx.Db.Entry(user).ReloadAsync();
         Assert.NotEqual(stamp, user.SecurityStamp);
-        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "New123!Pass"));
-        Assert.False(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "New123!Pass1"));
+        Assert.False(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass1"));
         Assert.All(await fx.Db.RefreshTokens.Where(row => row.UserId == user.Id).ToListAsync(),
             row => Assert.NotNull(row.RevokedAtUtc));
         Assert.False((await fx.AuthService.RefreshAsync(first.Data!.RefreshToken)).Success);
@@ -74,7 +74,7 @@ public sealed class PasswordResetTests
         var reused = await service.ResetPasswordAsync(user.Email, token, "Again123!Pass");
         Assert.False(reused.Success);
         Assert.Equal([PasswordResetService.InvalidLink], reused.Errors);
-        Assert.True((await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "New123!Pass" })).Success);
+        Assert.True((await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "New123!Pass1" })).Success);
     }
 
     [Theory]
@@ -103,7 +103,7 @@ public sealed class PasswordResetTests
                 Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
             }
         }
-        var result = await fx.GetService<IPasswordResetService>().ResetPasswordAsync(email, token, "New123!Pass");
+        var result = await fx.GetService<IPasswordResetService>().ResetPasswordAsync(email, token, "New123!Pass1");
         Assert.False(result.Success);
         Assert.Equal([PasswordResetService.InvalidLink], result.Errors);
     }
@@ -116,9 +116,9 @@ public sealed class PasswordResetTests
         var token = await TokenAsync(fx, user);
         // Exercise real DataProtectionTokenProvider expiration, without a time-sensitive sleep.
         fx.GetService<IOptions<DataProtectionTokenProviderOptions>>().Value.TokenLifespan = TimeSpan.FromSeconds(-1);
-        var result = await fx.GetService<IPasswordResetService>().ResetPasswordAsync(user.Email, token, "New123!Pass");
+        var result = await fx.GetService<IPasswordResetService>().ResetPasswordAsync(user.Email, token, "New123!Pass1");
         Assert.Equal([PasswordResetService.InvalidLink], result.Errors);
-        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass1"));
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public sealed class PasswordResetTests
         Assert.False(result.Success);
         Assert.Contains(fx.UserManager.ErrorDescriber.PasswordRequiresDigit().Description, result.Errors);
         Assert.Contains(fx.UserManager.ErrorDescriber.PasswordRequiresUpper().Description, result.Errors);
-        Assert.True((await service.ResetPasswordAsync(user.Email, token, "New123!Pass")).Success);
+        Assert.True((await service.ResetPasswordAsync(user.Email, token, "New123!Pass1")).Success);
     }
 
     [Fact]
@@ -141,10 +141,10 @@ public sealed class PasswordResetTests
         await using var fx = await RecoveryFixture.CreateAsync(new FakeEmailSender());
         var user = await fx.SeedUserAsync();
         var token = await TokenAsync(fx, user);
-        Assert.True((await fx.GetService<IPasswordResetService>().ResetPasswordAsync(user.Email, token, "New123!Pass")).Success);
+        Assert.True((await fx.GetService<IPasswordResetService>().ResetPasswordAsync(user.Email, token, "New123!Pass1")).Success);
         user.IsActive = false;
         Assert.True((await fx.UserManager.UpdateAsync(user)).Succeeded);
-        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "New123!Pass" });
+        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "New123!Pass1" });
         Assert.False(login.Success);
         Assert.Contains("Account is disabled.", login.Errors);
     }
@@ -157,23 +157,87 @@ public sealed class PasswordResetTests
             services => services.AddSingleton<ILogger<PasswordResetService>>(log));
         var user = await fx.SeedUserAsync();
         var stamp = user.SecurityStamp;
-        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass" });
+        var login = await fx.AuthService.LoginAsync(new LoginRequest { Email = user.Email!, Password = "Str0ng!Pass1" });
         var token = await TokenAsync(fx, user);
         await fx.Db.Database.ExecuteSqlRawAsync("""
             CREATE TRIGGER block_revocation BEFORE UPDATE ON RefreshTokens
             BEGIN SELECT RAISE(FAIL, 'SENTINEL_TOKEN SENTINEL_PASSWORD'); END;
             """);
         var service = fx.GetService<IPasswordResetService>();
-        var result = await service.ResetPasswordAsync(user.Email, token, "New123!Pass");
+        var result = await service.ResetPasswordAsync(user.Email, token, "New123!Pass1");
         Assert.False(result.Success);
+        Assert.Equal(hotjob.Services.Common.ServiceErrorType.ServiceUnavailable, result.ErrorType);
         var reloaded = await fx.UserManager.FindByEmailAsync(user.Email!);
         Assert.Equal(stamp, reloaded!.SecurityStamp);
-        Assert.True(await fx.UserManager.CheckPasswordAsync(reloaded, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync(reloaded, "Str0ng!Pass1"));
         Assert.True((await fx.AuthService.GetSessionAsync(login.Data!.RefreshToken)).Success);
         Assert.DoesNotContain("SENTINEL", log.Text);
         Assert.All(log.Exceptions, exception => Assert.Null(exception));
         await fx.Db.Database.ExecuteSqlRawAsync("DROP TRIGGER block_revocation;");
-        Assert.True((await service.ResetPasswordAsync(user.Email, token, "New123!Pass")).Success);
+        Assert.True((await service.ResetPasswordAsync(user.Email, token, "New123!Pass1")).Success);
+    }
+
+    [Fact]
+    public async Task Reset_WithCurrentPassword_RejectedAndTokenNotConsumed()
+    {
+        await using var fx = await RecoveryFixture.CreateAsync(new FakeEmailSender());
+        var user = await fx.SeedUserAsync();
+        var token = await TokenAsync(fx, user);
+        var service = fx.GetService<IPasswordResetService>();
+
+        var same = await service.ResetPasswordAsync(user.Email, token, "Str0ng!Pass1");
+
+        Assert.False(same.Success);
+        Assert.Equal(hotjob.Services.Common.ServiceErrorType.Validation, same.ErrorType);
+        Assert.Contains("differ from your current password", same.Errors.Single(), StringComparison.OrdinalIgnoreCase);
+        Assert.True((await service.ResetPasswordAsync(user.Email, token, "New123!Pass1")).Success);
+    }
+
+    [Fact]
+    public async Task BadToken_DoesNotRevealWhetherNewPasswordMatchesCurrent()
+    {
+        await using var fx = await RecoveryFixture.CreateAsync(new FakeEmailSender());
+        var user = await fx.SeedUserAsync();
+        var service = fx.GetService<IPasswordResetService>();
+        const string badToken = "AAAA";
+
+        var correctGuess = await service.ResetPasswordAsync(user.Email, badToken, "Str0ng!Pass1");
+        var wrongGuess = await service.ResetPasswordAsync(user.Email, badToken, "Wr0ng!Pass99");
+
+        Assert.False(correctGuess.Success);
+        Assert.False(wrongGuess.Success);
+        Assert.Equal(wrongGuess.ErrorType, correctGuess.ErrorType);
+        Assert.Equal([PasswordResetService.InvalidLink], correctGuess.Errors);
+        Assert.Equal(wrongGuess.Errors, correctGuess.Errors);
+    }
+
+    [Fact]
+    public async Task Resend_InvalidatesPreviousResetToken()
+    {
+        var sender = new FakeEmailSender();
+        await using var fx = await RecoveryFixture.CreateAsync(sender);
+        var user = await fx.SeedUserAsync();
+        var delivery = fx.GetService<PasswordResetDelivery>();
+        var job = new PasswordResetJob(user.Email!, "https://example.test/");
+
+        await delivery.DeliverAsync(job, CancellationToken.None);
+        await delivery.DeliverAsync(job, CancellationToken.None);
+
+        Assert.Equal(2, sender.Messages.Count);
+        var tokens = sender.Messages.Select(message =>
+        {
+            var link = System.Net.WebUtility.HtmlDecode(
+                System.Text.RegularExpressions.Regex.Match(message.Body, "href=\"([^\"]+)\"").Groups[1].Value);
+            var fragment = QueryHelpers.ParseQuery(new Uri(link).Fragment.TrimStart('#'));
+            Assert.Empty(new Uri(link).Query);
+            return fragment["token"]!.ToString();
+        }).ToArray();
+        var service = fx.GetService<IPasswordResetService>();
+
+        var stale = await service.ResetPasswordAsync(user.Email, tokens[0], "New123!Pass1");
+        Assert.False(stale.Success);
+        Assert.Equal([PasswordResetService.InvalidLink], stale.Errors);
+        Assert.True((await service.ResetPasswordAsync(user.Email, tokens[1], "New123!Pass1")).Success);
     }
 
     [Fact]

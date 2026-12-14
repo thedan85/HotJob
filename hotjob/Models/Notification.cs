@@ -9,6 +9,7 @@ public static class NotificationKinds
     public const string JobAlert = "JobAlert";
 
     public const string ApplicationSubmitted = "ApplicationSubmitted";
+    public const string ApplicationWithdrawn = "ApplicationWithdrawn";
     public const string ApplicationStatusChanged = "ApplicationStatusChanged";
     public const string InterviewScheduled = "InterviewScheduled";
     public const string InterviewUpdated = "InterviewUpdated";
@@ -21,6 +22,8 @@ public static class NotificationKinds
     public const string MembershipApproved = "MembershipApproved";
     public const string MembershipRejected = "MembershipRejected";
     public const string MembershipTransferred = "MembershipTransferred";
+    public const string EmployerDeactivated = "EmployerDeactivated";
+    public const string EmployerReactivated = "EmployerReactivated";
     public const string AdminBroadcast = "AdminBroadcast";
     /// <summary>An administrator approved or rejected the recipient's company.</summary>
     public const string CompanyReview = "CompanyReview";
@@ -55,6 +58,14 @@ public class Notification
 
     /// <summary>Job this notification refers to, when it is about a specific posting.</summary>
     public int? RelatedJobPostingId { get; set; }
+
+    /// <summary>
+    /// Database-generated key: the related job for JobAlert rows, null otherwise.
+    /// Backs the portable unique (UserId, JobAlertJobKey) index — MySQL has no
+    /// partial indexes, so a filtered index would be silently dropped by Pomelo.
+    /// Never set by application code.
+    /// </summary>
+    public int? JobAlertJobKey { get; set; }
 
     public bool IsRead { get; set; }
 

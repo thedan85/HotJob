@@ -83,13 +83,14 @@ public sealed class AdminAuditService(
 
         if (from is not null)
         {
-            query = query.Where(log => log.CreatedAt >= from.Value);
+            // The UI picks Vietnam calendar days; stored CreatedAt is UTC.
+            query = query.Where(log => log.CreatedAt >= VietnamTime.FromVietnam(from.Value));
         }
 
         if (to is not null)
         {
-            // The UI filters by local calendar day; include every entry on the chosen end date.
-            var toExclusive = to.Value.Date.AddDays(1);
+            // Include every entry on the chosen Vietnam end date.
+            var toExclusive = VietnamTime.FromVietnam(to.Value.Date.AddDays(1));
             query = query.Where(log => log.CreatedAt < toExclusive);
         }
 

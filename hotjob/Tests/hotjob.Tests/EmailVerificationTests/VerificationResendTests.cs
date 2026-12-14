@@ -1,5 +1,7 @@
 using hotjob.Services.Account.EmailVerification;
 using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Tests.PasswordRecoveryTests;
+using Microsoft.Extensions.Logging;
 using hotjob.Tests.Support;
 
 namespace hotjob.Tests.EmailVerificationTests;
@@ -26,6 +28,24 @@ public sealed class VerificationResendTests
         clock.Advance(TimeSpan.FromMinutes(1));
         Assert.Equal(first, service.Request("unconfirmed@example.test", "192.0.2.2"));
         Assert.True(queue.TryRead(out _));
+    }
+
+    [Fact]
+    public void Request_QueueFull_LogsDroppedEnqueue()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var queue = new VerificationResendQueue();
+        var log = new RecordingLogger<VerificationResendService>();
+        var service = new VerificationResendService(queue, new PasswordResetRateLimiter(clock),
+            PublicBaseUrlTests.Create("https://example.test"), log);
+        for (var i = 0; i < 100; i++) queue.TryEnqueue(new("full@example.test", "https://example.test"));
+
+        var notice = service.Request("valid@example.test", "192.0.2.9");
+
+        Assert.Equal(VerificationResendService.Notice, notice);
+        Assert.Contains(log.Messages, message => message.Contains("queue full", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(LogLevel.Warning, log.Levels);
+        Assert.DoesNotContain("valid@example.test", log.Text);
     }
 
     [Fact]

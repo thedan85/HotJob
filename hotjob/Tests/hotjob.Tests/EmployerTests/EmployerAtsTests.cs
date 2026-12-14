@@ -58,7 +58,7 @@ public sealed class EmployerAtsTests
     private static async Task<(string OwnerUserId, int CompanyId)> SeedEmployerAsync(
         TestFixture fx, string email)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {email}", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -81,7 +81,7 @@ public sealed class EmployerAtsTests
         ApplicationStatus status = ApplicationStatus.Pending,
         bool withResumeDetail = false)
     {
-        var candidateUser = await fx.SeedUserAsync(candidateEmail, "Str0ng!Pass", AppRoles.Candidate);
+        var candidateUser = await fx.SeedUserAsync(candidateEmail, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = candidateUser.Id, FullName = candidateName };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -501,7 +501,71 @@ public sealed class EmployerAtsTests
     }
 
     [Fact]
-    public async Task GetDetail_LegacyNullSnapshot_FallsBackToLiveResume()
+    public async Task GetDetail_CorruptSnapshot_FlaggedAndLiveResumeNotUsed()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(
+            fx, companyId, "cand@example.com", "Cand", ApplicationStatus.Pending, withResumeDetail: true);
+        var application = await fx.Db.Applications.SingleAsync(a => a.Id == appId);
+        application.SnapshotJson = "{broken";
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var result = await Applicants(fx).GetDetailAsync(owner, appId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Data!.SnapshotCorrupt);
+        Assert.False(result.Data.IsSnapshot);
+        Assert.Empty(result.Data.Resume.Skills);
+        Assert.Empty(result.Data.Resume.Educations);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_InternalNotes_KeptFromCandidateNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, candidateUserId, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId, new UpdateStatusRequest
+        {
+            Status = ApplicationStatus.Viewed,
+            Notes = "Please bring portfolio",
+            InternalNotes = "weak fit, salary too high"
+        });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var history = Assert.Single(result.Data!.StatusHistory);
+        Assert.Contains("bring portfolio", history.Notes);
+        Assert.Equal("weak fit, salary too high", history.InternalNotes);
+        var notification = Assert.Single(fx.Db.Notifications.AsNoTracking().Where(n => n.UserId == candidateUserId));
+        Assert.Contains("bring portfolio", notification.Content);
+        Assert.DoesNotContain("weak fit", notification.Content);
+    }
+
+    [Fact]
+    public async Task UpdateStatus_OverlongNotes_IsValidationError()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+
+        var result = await Applicants(fx).UpdateStatusAsync(owner, appId, new UpdateStatusRequest
+        {
+            Status = ApplicationStatus.Viewed,
+            Notes = new string('x', 1001)
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Equal(ApplicationStatus.Pending,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(a => a.Id == appId)).CurrentStatus);
+    }
+
+    [Fact]    public async Task GetDetail_LegacyNullSnapshot_FallsBackToLiveResume()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
@@ -1077,7 +1141,9 @@ public sealed class EmployerAtsTests
         Assert.Contains("changed from Pending", string.Join(" ", result.Errors));
         Assert.Equal(1, race.ExternalWrites);
         Assert.Empty(racingFx.Db.Interviews.AsNoTracking());
-        Assert.Empty(racingFx.Db.Notifications.AsNoTracking());
+        var notifications = Assert.Single(await racingFx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(NotificationKinds.ApplicationWithdrawn, notifications.Kind);
+        Assert.Equal(owner, notifications.UserId);
         Assert.Equal(ApplicationStatus.Withdrawn,
             await racingFx.Db.Applications.AsNoTracking()
                 .Where(application => application.Id == appId)
@@ -1335,5 +1401,127 @@ public sealed class EmployerAtsTests
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task UpdateCompletedInterview_ToCancelled_ReturnsConflictAndKeepsCompleted()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        var interviewId = await SeedInterviewAsync(fx, appId, InterviewStatus.Completed);
+        Detach(fx);
+
+        var updated = await Interviews(fx).UpdateAsync(owner, interviewId, new UpdateInterviewRequest { Status = InterviewStatus.Cancelled });
+        var cancelled = await Interviews(fx).CancelAsync(owner, interviewId);
+
+        Assert.False(updated.Success);
+        Assert.Equal(ServiceErrorType.Conflict, updated.ErrorType);
+        Assert.False(cancelled.Success);
+        Assert.Equal(ServiceErrorType.Conflict, cancelled.ErrorType);
+        Assert.Equal(InterviewStatus.Completed, fx.Db.Interviews.AsNoTracking().Single(i => i.Id == interviewId).Status);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task UpdateCancelledInterview_ToScheduled_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        var interviewId = await SeedInterviewAsync(fx, appId, InterviewStatus.Cancelled);
+        Detach(fx);
+
+        var updated = await Interviews(fx).UpdateAsync(owner, interviewId, new UpdateInterviewRequest { Status = InterviewStatus.Scheduled });
+
+        Assert.False(updated.Success);
+        Assert.Equal(ServiceErrorType.Conflict, updated.ErrorType);
+        Assert.Equal(InterviewStatus.Cancelled, fx.Db.Interviews.AsNoTracking().Single(i => i.Id == interviewId).Status);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
+    }
+
+    [Fact]
+    public async Task CreateInterview_DuplicateRoundOrSameTime_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+        var svc = Interviews(fx);
+        var when = DateTime.UtcNow.AddDays(2);
+        var first = await svc.CreateAsync(owner, appId, new CreateInterviewRequest { Round = 1, InterviewDate = when, InterviewType = InterviewType.Online });
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+
+        var sameRound = await svc.CreateAsync(owner, appId, new CreateInterviewRequest { Round = 1, InterviewDate = when.AddDays(1), InterviewType = InterviewType.Online });
+        var sameTime = await svc.CreateAsync(owner, appId, new CreateInterviewRequest { Round = 2, InterviewDate = when, InterviewType = InterviewType.Online });
+
+        Assert.False(sameRound.Success);
+        Assert.Equal(ServiceErrorType.Conflict, sameRound.ErrorType);
+        Assert.False(sameTime.Success);
+        Assert.Equal(ServiceErrorType.Conflict, sameTime.ErrorType);
+        Assert.Equal(1, fx.Db.Interviews.AsNoTracking().Count(i => i.ApplicationId == appId));
+    }
+
+    [Fact]
+    public async Task CreateAndUpdateInterview_OverlongFields_ReturnValidation()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        Detach(fx);
+
+        var created = await Interviews(fx).CreateAsync(owner, appId, new CreateInterviewRequest
+        {
+            Round = 1,
+            InterviewDate = DateTime.UtcNow.AddDays(2),
+            InterviewType = InterviewType.Online,
+            Notes = new string('x', 2001)
+        });
+        Assert.False(created.Success);
+        Assert.Equal(ServiceErrorType.Validation, created.ErrorType);
+
+        var interviewId = await SeedInterviewAsync(fx, appId, InterviewStatus.Scheduled);
+        Detach(fx);
+        var updated = await Interviews(fx).UpdateAsync(owner, interviewId, new UpdateInterviewRequest { LocationOrLink = new string('y', 2049) });
+        Assert.False(updated.Success);
+        Assert.Equal(ServiceErrorType.Validation, updated.ErrorType);
+    }
+
+    [Fact]
+    public async Task UpdateInterview_OntoDuplicateRound_ReturnsConflict()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (owner, companyId) = await SeedEmployerAsync(fx, "hr@example.com");
+        var (appId, _, _) = await SeedApplicationAsync(fx, companyId);
+        var first = new Interview
+        {
+            ApplicationId = appId,
+            Round = 1,
+            InterviewDate = DateTime.UtcNow.AddDays(2),
+            InterviewType = InterviewType.Online,
+            LocationOrLink = "https://meet.example/1",
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        var second = new Interview
+        {
+            ApplicationId = appId,
+            Round = 2,
+            InterviewDate = DateTime.UtcNow.AddDays(3),
+            InterviewType = InterviewType.Online,
+            LocationOrLink = "https://meet.example/2",
+            Status = InterviewStatus.Scheduled,
+            Revision = 0
+        };
+        fx.Db.Interviews.AddRange(first, second);
+        await fx.Db.SaveChangesAsync();
+        Detach(fx);
+
+        var result = await Interviews(fx).UpdateAsync(owner, second.Id, new UpdateInterviewRequest { Round = 1 });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(2, fx.Db.Interviews.AsNoTracking().Single(i => i.Id == second.Id).Round);
+        Assert.Empty(fx.Db.Notifications.AsNoTracking());
     }
 }

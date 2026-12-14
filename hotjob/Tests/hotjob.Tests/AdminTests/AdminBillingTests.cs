@@ -426,7 +426,7 @@ public sealed class AdminBillingTests
 
         var listed = Assert.Single((await h.Service.ListPaymentsAsync(new AdminPaymentQuery())).Data!.Items);
         Assert.True(listed.IsManualGrant);
-        Assert.Equal(1, (await h.Service.ListPlansAsync()).Data!.Single(p => p.Code == Plan.StarterCode).PaidPaymentCount);
+        Assert.Equal(0, (await h.Service.ListPlansAsync()).Data!.Single(p => p.Code == Plan.StarterCode).PaidPaymentCount);
 
         var report = (await new AdminReportService(h.Fx.Db, h.Clock).GetReportAsync(1)).Data!;
         Assert.Equal(0m, report.TotalRevenue);
@@ -434,5 +434,91 @@ public sealed class AdminBillingTests
 
         var dashboard = (await new AdminService(h.Fx.Db, h.Fx.UserManager, h.Fx.RoleManager, h.Fx.CreateAuditService(), h.Clock).GetDashboardAsync()).Data!;
         Assert.Equal(0, dashboard.PaidPaymentsThisMonth);
+    }
+
+    [Fact]
+    public async Task GrantCompanyPlan_RejectsSuspendedCompanyAndZeroDurationPlan()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+        company.IsActive = false;
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+        var trackedStarter = await h.Fx.Db.Plans.SingleAsync(p => p.Id == starter.Id);
+        trackedStarter.DurationDays = 0;
+        await h.Fx.Db.SaveChangesAsync();
+
+        var result = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo");
+
+        Assert.False(result.Success);
+        var reloaded = await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        Assert.Null(reloaded.PlanId);
+        Assert.Null(reloaded.PlanExpiresAt);
+        Assert.Empty(await h.Fx.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task GrantCandidatePremium_RejectsInactivePlan()
+    {
+        await using var h = await CreateAsync();
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(h.Fx, "inactive-plan@example.com");
+        var premium = await h.Fx.Db.Plans.SingleAsync(p => p.Code == Plan.PremiumMonthlyCode);
+        premium.IsActive = false;
+        await h.Fx.Db.SaveChangesAsync();
+
+        var result = await h.Service.GrantCandidatePremiumAsync(
+            candidate.UserId, Plan.PremiumMonthlyCode, "Promo");
+
+        Assert.False(result.Success);
+        Assert.Null((await h.Fx.Db.Candidates.AsNoTracking()
+            .SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
+        Assert.Empty(await h.Fx.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task ConcurrentManualGrants_StaleSecondReturnsConflictAndPersistsOnce()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(h.Fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        var secondService = new AdminBillingService(
+            secondContext,
+            new AdminAuditService(secondContext, h.Fx.HttpContextAccessor, h.Fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            new VnPayService(Options.Create(new VnPayOptions())),
+            NullLogger<AdminBillingService>.Instance,
+            h.Clock);
+
+        Assert.True((await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "First")).Success);
+        var second = await secondService.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Second");
+
+        Assert.Equal(ServiceErrorType.Conflict, second.ErrorType);
+        Assert.Single(await h.Fx.Db.Payments.AsNoTracking().ToListAsync());
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+        Assert.Equal(NowUtc.AddDays(starter.DurationDays),
+            (await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task UnrelatedCompanyEdit_AfterConcurrentGrant_StillSaves()
+    {
+        await using var h = await CreateAsync();
+        var company = await MatchTestData.CreateCompanyAsync(h.Fx);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(h.Fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        var staleCompany = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+
+        Assert.True((await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "First")).Success);
+
+        staleCompany.CompanyName = "Renamed Co";
+        await secondContext.SaveChangesAsync();
+
+        var reloaded = await h.Fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id);
+        var starter = await PlanAsync(h.Fx, Plan.StarterCode);
+        Assert.Equal("Renamed Co", reloaded.CompanyName);
+        Assert.Equal(NowUtc.AddDays(starter.DurationDays), reloaded.PlanExpiresAt);
     }
 }

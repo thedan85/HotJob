@@ -10,11 +10,12 @@ namespace hotjob.Swagger;
 /// <summary>Prefills Swagger request bodies with the demo seed values so Try It Out needs no typing.</summary>
 public sealed class RequestExampleSchemaFilter : ISchemaFilter
 {
-    private static readonly string FutureDate = DateTime.UtcNow.AddMonths(3).ToString("yyyy-MM-ddTHH:mm:ssZ");
-    private static readonly string InterviewDate = DateTime.UtcNow.AddDays(7).ToString("yyyy-MM-ddTHH:mm:ssZ");
-
-    private static readonly Dictionary<Type, OpenApiObject> Examples = new()
+    // Built per Apply call so example dates stay in the future for the process lifetime.
+    private static Dictionary<Type, OpenApiObject> CreateExamples()
     {
+        var interviewDate = DateTime.UtcNow.AddDays(7).ToString("yyyy-MM-ddTHH:mm:ssZ");
+        return new Dictionary<Type, OpenApiObject>
+        {
         [typeof(LoginRequest)] = Obj(
             ("email", Str("candidate@example.com")),
             ("password", Str("Candidate123!"))),
@@ -65,13 +66,13 @@ public sealed class RequestExampleSchemaFilter : ISchemaFilter
             ("content", Str("We would like to schedule an interview this week."))),
 
         [typeof(CreateInterviewRequest)] = Obj(
-            ("interviewDate", Str(InterviewDate)),
+            ("interviewDate", Str(interviewDate)),
             ("locationOrLink", Str("https://meet.example.com/demo")),
             ("interviewType", Int(0)),
             ("notes", Str("30-minute technical screen."))),
 
         [typeof(UpdateInterviewRequest)] = Obj(
-            ("interviewDate", Str(InterviewDate)),
+            ("interviewDate", Str(interviewDate)),
             ("locationOrLink", Str("https://meet.example.com/demo")),
             ("interviewType", Int(0)),
             ("notes", Str("Rescheduled to next week.")),
@@ -82,12 +83,13 @@ public sealed class RequestExampleSchemaFilter : ISchemaFilter
             ("industry", Str("Software")),
             ("location", Str("Ho Chi Minh City")),
             ("scale", Int(2)),
-            ("description", Str("Demo company for local Swagger testing."))),
-    };
+            ("description", Str("Demo company for local Swagger testing.")))
+        };
+    }
 
     public void Apply(OpenApiSchema schema, SchemaFilterContext context)
     {
-        if (Examples.TryGetValue(context.Type, out var example))
+        if (CreateExamples().TryGetValue(context.Type, out var example))
             schema.Example = example;
     }
 
@@ -98,7 +100,7 @@ public sealed class RequestExampleSchemaFilter : ISchemaFilter
         ("salaryMax", Int(3000)),
         ("experienceRequired", Int(3)),
         ("jobType", Int(0)),
-        ("expiryDate", Str(FutureDate)),
+        ("expiryDate", Str(DateTime.UtcNow.AddMonths(3).ToString("yyyy-MM-ddTHH:mm:ssZ"))),
         ("status", Int(1)),
         ("categoryIds", Arr(Int(1))),
         ("skills", Arr(SkillExample())));

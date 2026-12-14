@@ -156,7 +156,7 @@
                     <div class="job-side">
                         @if (matchScores.TryGetValue(job.Id, out var match) && match >= 20)
                         {
-                            <span class="match-badge @MatchBadgeClass(match)" title="Skill coverage of your primary resume">@match.ToString("0")% skill coverage</span>
+                            <span class="match-badge @MatchBadgeClass(Math.Floor(match))" title="Skill coverage of your primary resume">@Math.Floor(match).ToString("0")% skill coverage</span>
                         }
                         <AuthorizeView>
                             <Authorized><span class="job-salary">@FormatSalary(job.SalaryMin, job.SalaryMax)</span></Authorized>
@@ -243,14 +243,21 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
             {
-                await LoadMatchScoresAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadMatchScoresAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 

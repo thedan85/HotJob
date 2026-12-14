@@ -45,10 +45,10 @@ public class JobPosting
     [Required, MaxLength(10000)]
     public string Description { get; set; } = default!;
 
-    [Range(0, double.MaxValue)]
+    [Range(typeof(decimal), "0", "9999999999999999.99")]
     public decimal? SalaryMin { get; set; }
 
-    [Range(0, double.MaxValue)]
+    [Range(typeof(decimal), "0", "9999999999999999.99")]
     public decimal? SalaryMax { get; set; }
 
     [Range(0, 50)]
@@ -69,6 +69,19 @@ public class JobPosting
 
     /// <summary>When this job was approved/rejected by admin.</summary>
     public DateTime? ReviewedAt { get; set; }
+
+    /// <summary>
+    /// When job-alert fan-out completed for this posting; null while a publish-time
+    /// fan-out is pending, failed, or was interrupted. The startup/periodic sweep
+    /// re-runs fan-out for published jobs with a null marker (alerts are deduped).
+    /// </summary>
+    public DateTime? AlertsFanOutCompletedAt { get; set; }
+
+    /// <summary>
+    /// Consecutive failed fan-out runs; the sweep dead-letters the job after
+    /// <c>MaxFanOutAttempts</c> so one stuck job cannot starve the batch.
+    /// </summary>
+    public int AlertsFanOutAttempts { get; set; }
 
     /// <summary>Admin who reviewed this job.</summary>
     [MaxLength(255)]

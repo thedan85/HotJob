@@ -169,7 +169,7 @@
                                     <div class="ma-app-meta">
                                         <span>
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M8 3v4M16 3v4M4 10h16" /></svg>
-                                            Applied @application.AppliedAt.ToString("dd MMM yyyy")
+                                            Applied @VietnamTime.ToVietnam(application.AppliedAt).ToString("dd MMM yyyy", CultureInfo.InvariantCulture) · Vietnam time (UTC+7)
                                         </span>
                                         <span>
                                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V4h8l2 2h6v14H4z" /><path d="M8 12h8M8 16h5" /></svg>
@@ -220,7 +220,7 @@
                                                                 <li>
                                                                     <strong>@entry.Status</strong>
                                                                     <span>@(string.IsNullOrWhiteSpace(entry.Notes) ? "No note added." : entry.Notes)</span>
-                                                                    <small>@entry.ChangedAt.ToString("dd MMM yyyy, HH:mm")</small>
+                                                                    <small>@VietnamTime.ToVietnam(entry.ChangedAt).ToString("dd MMM yyyy, HH:mm", CultureInfo.InvariantCulture) · Vietnam time (UTC+7)</small>
                                                                 </li>
                                                             }
                                                         </ol>
@@ -439,14 +439,21 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true)
             {
-                await LoadAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 

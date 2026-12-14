@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.Models.Admin;
@@ -7,6 +8,7 @@ using hotjob.Models.Users;
 using hotjob.Services.Candidate;
 using hotjob.Services.Common;
 using hotjob.Services.Job;
+using hotjob.Services.ML;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -33,7 +35,8 @@ public sealed class AdminPrivacyService(
     IAdminAuditService auditService,
     ICvFileStorage cvFileStorage,
     ILogger<AdminPrivacyService> logger,
-    TimeProvider? timeProvider = null) : IAdminPrivacyService
+    TimeProvider? timeProvider = null,
+    IMatchScoreService? matchScoreService = null) : IAdminPrivacyService
 {
     public const string AnonymizedName = "Deleted user";
     public const string RemovedResumeTitle = "Removed resume";
@@ -41,6 +44,14 @@ public sealed class AdminPrivacyService(
     public const string AnonymizedDomain = "@deleted.invalid";
     private const string ScrubbedText = "[deleted user]";
     private const int MaxReasonLength = 300;
+    private static readonly Regex EmailPattern = new("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", RegexOptions.Compiled);
+    // Covers VN forms (incl. parenthesized area codes), +84, and +<country> international forms.
+    // Bare international numbers without '+' and other separators can still pass; the reason
+    // field is admin-authored and labelled as a request/ticket reference in the UI.
+    private static readonly Regex PhonePattern = new(
+        "(?<![\\d(])\\(?\\+?(?:84|0)\\)?(?:[\\s.,\\-)]*\\(?\\d){8,10}(?!\\d)"
+        + "|(?<![\\d(])\\+\\d{1,3}[\\s.\\-]\\(?\\d{2,}\\)?(?:[\\s.\\-]?\\d){5,11}(?!\\d)",
+        RegexOptions.Compiled);
 
     private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
 
@@ -99,10 +110,7 @@ public sealed class AdminPrivacyService(
         var candidateId = candidate.Id;
         var oldEmail = user.Email ?? string.Empty;
         var formerName = candidate.FullName;
-        var appliedJobs = await dbContext.Applications
-            .Where(application => application.CandidateId == candidateId)
-            .Select(application => new { application.JobPostingId, application.JobPosting.Title })
-            .ToListAsync(cancellationToken);
+        var formerAddress = candidate.Address;
         var resumes = await dbContext.Resumes
             .Where(resume => resume.CandidateId == candidateId)
             .Select(resume => new { resume.Id, resume.FileUrl, Referenced = resume.Applications.Any() })
@@ -118,12 +126,37 @@ public sealed class AdminPrivacyService(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        var becameActiveMember = false;
+        var filesToDelete = new List<string>(files);
         var applicationsScrubbed = 0;
         var applicationsWithdrawn = 0;
         var interviewsCancelled = 0;
+        try
+        {
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             var now = clock.GetUtcNow().UtcDateTime;
+
+            // Candidate row lock first (candidate before every other row below): writers that
+            // respect this lock cannot create rows after the in-tx re-queries that follow.
+            await dbContext.Candidates
+                .Where(row => row.Id == candidateId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+
+            // Rows/files created in the gap after the snapshot: re-read file URLs in-tx before scrubbing.
+            var gapResumeFiles = await dbContext.Resumes
+                .Where(resume => resume.CandidateId == candidateId && resume.FileUrl != null)
+                .Select(resume => resume.FileUrl!)
+                .ToListAsync(cancellationToken);
+            var gapSnapshotFiles = await dbContext.Applications
+                .Where(application => application.CandidateId == candidateId && application.SnapshotFileUrl != null)
+                .Select(application => application.SnapshotFileUrl!)
+                .ToListAsync(cancellationToken);
+            filesToDelete = filesToDelete
+                .Concat(gapResumeFiles).Concat(gapSnapshotFiles)
+                .Where(url => !string.IsNullOrWhiteSpace(url))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
 
             // CV content. Resumes an application points at must stay (FK Restrict) but are emptied.
             await dbContext.Educations.Where(row => row.Resume.CandidateId == candidateId).ExecuteDeleteAsync(cancellationToken);
@@ -179,6 +212,11 @@ public sealed class AdminPrivacyService(
                     .SetProperty(interview => interview.Revision, interview => interview.Revision + 1), cancellationToken);
 
             // Employers were told "<name> applied for ..."; keep the notice, drop the name and resume title.
+            // Re-query in-tx (under the candidate lock) so gap-created applications are scrubbed too.
+            var appliedJobs = await dbContext.Applications
+                .Where(application => application.CandidateId == candidateId)
+                .Select(application => new { application.JobPostingId, application.JobPosting.Title })
+                .ToListAsync(cancellationToken);
             foreach (var job in appliedJobs.DistinctBy(job => job.JobPostingId))
             {
                 var jobId = job.JobPostingId;
@@ -193,22 +231,43 @@ public sealed class AdminPrivacyService(
                     .ExecuteUpdateAsync(setters => setters.SetProperty(notification => notification.Content, neutral), cancellationToken);
             }
 
-            if (joinRequest is not null)
+            // Re-read every employer row for this user in-tx: rows created or approved in the
+            // gap must not survive erasure, and an approved one rolls the whole erasure back.
+            var employerRows = await dbContext.Employers
+                .Where(employer => employer.UserId == userId)
+                .Select(employer => new { employer.Id, employer.FullName, employer.MembershipStatus })
+                .ToListAsync(cancellationToken);
+            if (employerRows.Any(row => row.MembershipStatus == MembershipStatus.Active))
+            {
+                becameActiveMember = true;
+                throw new DbUpdateConcurrencyException("Employer became an active member concurrently.");
+            }
+            foreach (var employerRow in employerRows)
             {
                 // The admin's decision on the request stays in the audit log, without the name.
-                var employerTarget = joinRequest.Id.ToString(CultureInfo.InvariantCulture);
+                var employerTarget = employerRow.Id.ToString(CultureInfo.InvariantCulture);
                 var requestLogs = await dbContext.AdminAuditLogs
                     .Where(log => log.TargetType == AuditTargetTypes.Employer && log.TargetId == employerTarget && log.Detail != null)
                     .ToListAsync(cancellationToken);
-                if (joinRequest.FullName.Length > 0)
+                if (employerRow.FullName.Length > 0)
                 {
                     foreach (var log in requestLogs)
                     {
-                        log.Detail = log.Detail!.Replace(joinRequest.FullName, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+                        log.Detail = log.Detail!.Replace(employerRow.FullName, ScrubbedText, StringComparison.OrdinalIgnoreCase);
                     }
                 }
 
-                await dbContext.Employers.Where(employer => employer.Id == joinRequest.Id).ExecuteDeleteAsync(cancellationToken);
+                var deletedEmployer = await dbContext.Employers
+                    .Where(employer => employer.Id == employerRow.Id && employer.MembershipStatus != MembershipStatus.Active)
+                    .ExecuteDeleteAsync(cancellationToken);
+                if (deletedEmployer == 0)
+                {
+                    becameActiveMember = true;
+                    throw new DbUpdateConcurrencyException("Employer became an active member concurrently.");
+                }
+            }
+            if (employerRows.Count > 0)
+            {
                 await dbContext.UserRoles
                     .Where(userRole => userRole.UserId == userId
                         && dbContext.Roles.Any(role => role.Id == userRole.RoleId && role.Name == AppRoles.Employer))
@@ -239,6 +298,7 @@ public sealed class AdminPrivacyService(
             candidate.PreferredLocation = null;
             candidate.IsDiscoverable = false;
             candidate.BoostUntil = null;
+            candidate.PremiumUntil = null;
 
             var placeholder = $"deleted-{user.Id}{AnonymizedDomain}";
             user.Email = placeholder;
@@ -253,40 +313,107 @@ public sealed class AdminPrivacyService(
             user.ConcurrencyStamp = Guid.NewGuid().ToString("N");
             user.IsActive = false;
 
-            // Earlier audit entries quote the email; keep the entries, drop the address.
+            // Earlier audit entries quote the email or name; keep the entries, drop the PII.
+            var quoting = new List<AdminAuditLog>();
             if (oldEmail.Length > 0)
             {
-                var quoting = await dbContext.AdminAuditLogs
+                quoting.AddRange(await dbContext.AdminAuditLogs
                     .Where(log => log.Detail != null && log.Detail.Contains(oldEmail))
-                    .ToListAsync(cancellationToken);
-                foreach (var log in quoting)
-                {
+                    .ToListAsync(cancellationToken));
+            }
+            if (formerName.Length > 0)
+            {
+                quoting.AddRange(await dbContext.AdminAuditLogs
+                    .Where(log => log.Detail != null && log.Detail.Contains(formerName))
+                    .ToListAsync(cancellationToken));
+            }
+            foreach (var log in quoting.DistinctBy(log => log.Id))
+            {
+                if (oldEmail.Length > 0)
                     log.Detail = log.Detail!.Replace(oldEmail, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+                if (formerName.Length > 0)
+                    log.Detail = log.Detail!.Replace(formerName, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+            }
+            if (oldEmail.Length > 0)
+            {
+                var adminEmailLogs = await dbContext.AdminAuditLogs
+                    .Where(log => log.AdminEmail == oldEmail)
+                    .ToListAsync(cancellationToken);
+                foreach (var log in adminEmailLogs)
+                {
+                    log.AdminEmail = ScrubbedText;
                 }
             }
 
             await dbContext.SaveChangesAsync(cancellationToken);
+
+            var scrubbedReason = trimmedReason;
+            if (oldEmail.Length > 0)
+                scrubbedReason = scrubbedReason.Replace(oldEmail, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+            if (formerName.Length > 0)
+                scrubbedReason = scrubbedReason.Replace(formerName, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(formerAddress))
+                scrubbedReason = scrubbedReason.Replace(formerAddress, ScrubbedText, StringComparison.OrdinalIgnoreCase);
+            // Free-text PII beyond the known identifiers; ticket references (no email/phone shape) survive.
+            scrubbedReason = EmailPattern.Replace(scrubbedReason, ScrubbedText);
+            scrubbedReason = PhonePattern.Replace(scrubbedReason, ScrubbedText);
 
             await auditService.LogAsync(
                 AuditActions.UserAnonymize,
                 AuditTargetTypes.User,
                 userId,
                 string.Create(CultureInfo.InvariantCulture,
-                    $"Erased candidate personal data ({resumes.Count} resume(s), {applicationsScrubbed} application(s) scrubbed, {applicationsWithdrawn} withdrawn, {interviewsCancelled} interview(s) cancelled): {trimmedReason}"));
+                    $"Erased candidate personal data ({resumes.Count} resume(s), {applicationsScrubbed} application(s) scrubbed, {applicationsWithdrawn} withdrawn, {interviewsCancelled} interview(s) cancelled): {scrubbedReason}"));
         }, cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException) when (becameActiveMember)
+        {
+            return Fail(ServiceErrorType.Conflict, "This account became an active member of a company, so it cannot be erased here.");
+        }
 
         // Files go only after the database commit, so a rollback never leaves rows pointing at deleted files.
         var filesDeleted = 0;
-        foreach (var file in files)
+        var filesFailed = 0;
+        foreach (var file in filesToDelete)
         {
+            bool deleted;
             try
             {
-                await cvFileStorage.DeleteAsync(file, cancellationToken);
-                filesDeleted++;
+                deleted = await cvFileStorage.DeleteAsync(file, cancellationToken);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 logger.LogWarning(exception, "Could not delete CV file {File} while erasing user {UserId}.", file, userId);
+                deleted = false;
+            }
+            if (deleted)
+                filesDeleted++;
+            else
+                filesFailed++;
+        }
+
+        // Retrain best-effort so the serving model stops reflecting the erased
+        // candidate. The erasure has already committed; a training failure (for
+        // example too little remaining data) must not fail the erasure.
+        if (matchScoreService is not null)
+        {
+            try
+            {
+                // Force-promote/retire: after erasure the previous model must not keep
+                // serving just because the clean retrain cannot beat its accuracy.
+                var retrain = matchScoreService is MatchScoreService concreteScoreService
+                    ? await concreteScoreService.TrainAsync(actingAdminId, forcePromote: true, cancellationToken)
+                    : await matchScoreService.TrainAsync(actingAdminId, cancellationToken);
+                if (!retrain.Success)
+                {
+                    logger.LogWarning(
+                        "Match model retrain after erasing user {UserId} failed: {Errors}",
+                        userId, string.Join("; ", retrain.Errors));
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                logger.LogWarning(exception, "Match model retrain after erasing user {UserId} failed.", userId);
             }
         }
 
@@ -297,7 +424,8 @@ public sealed class AdminPrivacyService(
             ApplicationsScrubbed: applicationsScrubbed,
             FilesDeleted: filesDeleted,
             ApplicationsWithdrawn: applicationsWithdrawn,
-            InterviewsCancelled: interviewsCancelled));
+            InterviewsCancelled: interviewsCancelled,
+            FilesFailed: filesFailed));
     }
 
     private static ServiceResult<AdminAnonymizeResultDto> Fail(ServiceErrorType type, string error) =>

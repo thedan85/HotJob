@@ -6,8 +6,10 @@ using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Repositories.Job;
 
-public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobPostingRepository
+public sealed class JobPostingRepository(ApplicationDbContext dbContext, TimeProvider? timeProvider = null) : IJobPostingRepository
 {
+    private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+
     public Task<JobPosting?> GetByIdOwnedAsync(
         int id,
         int companyId,
@@ -28,7 +30,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         int id,
         CancellationToken cancellationToken = default)
     {
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         return DetailsQuery()
             .Where(JobVisibility.OpenToCandidates(now))
             .Where(job => job.Id == id)
@@ -58,6 +60,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim();
+            if (term.Length > 200) term = term[..200];
             var pattern = SqlLike.Contains(term);
             // The employer UI promises "Title, skill or category".
             query = query.Where(job =>
@@ -68,12 +71,18 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         }
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<JobListItemResponse>(), total);
+        }
+
         // Projection: only list columns (no Description), counts as subqueries, and a single
         // collection (category names) so the page loads in one round trip without a cartesian join.
         var items = await query
             .OrderByDescending(job => job.CreatedAt)
             .ThenByDescending(job => job.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             .Select(job => new JobListItemResponse(
                 job.Id,
@@ -113,7 +122,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         page = Math.Max(page, 1);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var now = DateTime.UtcNow;
+        var now = clock.GetUtcNow().UtcDateTime;
         var query = dbContext.JobPostings
             .AsNoTracking()
             .Where(JobVisibility.OpenToCandidates(now));
@@ -121,6 +130,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var term = keyword.Trim();
+            if (term.Length > 200) term = term[..200];
             var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
                 EF.Functions.Like(job.Title, pattern, SqlLike.EscapeCharacter) ||
@@ -132,6 +142,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(city))
         {
             var term = city.Trim();
+            if (term.Length > 200) term = term[..200];
             var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
                 job.Company.Location != null && EF.Functions.Like(job.Company.Location, pattern, SqlLike.EscapeCharacter));
@@ -140,6 +151,7 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         if (!string.IsNullOrWhiteSpace(skill))
         {
             var term = skill.Trim();
+            if (term.Length > 200) term = term[..200];
             var pattern = SqlLike.Contains(term);
             query = query.Where(job =>
                 job.JobSkills.Any(jobSkill => EF.Functions.Like(jobSkill.Skill.Name, pattern, SqlLike.EscapeCharacter)));
@@ -173,12 +185,18 @@ public sealed class JobPostingRepository(ApplicationDbContext dbContext) : IJobP
         }
 
         var total = await query.CountAsync(cancellationToken);
+        var offset = (long)(page - 1) * pageSize;
+        if (offset >= total)
+        {
+            return (Array.Empty<PublicJobListItemResponse>(), total);
+        }
+
         var items = await query
             .OrderByDescending(job => job.FeaturedUntil != null && job.FeaturedUntil > now)
             .ThenByDescending(job => job.FeaturedUntil)
             .ThenByDescending(job => job.CreatedAt)
             .ThenByDescending(job => job.Id)
-            .Skip((page - 1) * pageSize)
+            .Skip((int)offset)
             .Take(pageSize)
             // Only the card's columns plus skill names; categories and Description are not loaded.
             .Select(job => new PublicJobListItemResponse(

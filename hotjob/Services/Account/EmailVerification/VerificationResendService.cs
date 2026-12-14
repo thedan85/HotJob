@@ -17,7 +17,8 @@ public sealed class VerificationResendQueue
 public sealed record VerificationResendJob(string Email, string BaseUrl);
 
 public sealed class VerificationResendService(VerificationResendQueue queue, PasswordResetRateLimiter limiter,
-    hotjob.Services.Email.PublicBaseUrlProvider publicBaseUrl)
+    hotjob.Services.Email.PublicBaseUrlProvider publicBaseUrl,
+    Microsoft.Extensions.Logging.ILogger<VerificationResendService>? logger = null)
 {
     public const string Notice = "If an unconfirmed account matches that email, a verification link will be sent if delivery is available.";
 
@@ -25,8 +26,11 @@ public sealed class VerificationResendService(VerificationResendQueue queue, Pas
     {
         var address = email?.Trim();
         if (address is { Length: > 0 and <= 254 } && new EmailAddressAttribute().IsValid(address) &&
-            limiter.TryAcquire(address, ip) && publicBaseUrl.Resolve(requestOrigin) is { } origin)
-            queue.TryEnqueue(new(address, origin));
+            limiter.TryAcquire(address, ip) && publicBaseUrl.Resolve(requestOrigin) is { } origin
+            && !queue.TryEnqueue(new(address, origin)))
+        {
+            logger?.LogWarning("Verification resend enqueue dropped: queue full.");
+        }
         return Notice;
     }
 }

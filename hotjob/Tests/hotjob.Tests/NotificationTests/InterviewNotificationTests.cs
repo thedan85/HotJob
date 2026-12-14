@@ -45,16 +45,7 @@ public sealed class InterviewNotificationTests
     };
 
     [Fact]
-    public void InterviewTime_UnspecifiedWallTime_IsVietnamTime()
-    {
-        var wall = new DateTime(2026, 12, 1, 9, 30, 0, DateTimeKind.Unspecified);
-
-        Assert.Equal(new DateTime(2026, 12, 1, 2, 30, 0, DateTimeKind.Utc), InterviewTime.ToUtc(wall));
-        Assert.Equal(wall, InterviewTime.FromUtc(new DateTime(2026, 12, 1, 2, 30, 0, DateTimeKind.Utc)));
-    }
-
-    [Fact]
-    public async Task CreateAsync_UnspecifiedTimestamp_IsStoredAsUtc()
+    public async Task CreateAsync_UnspecifiedTimestamp_IsValidationError()
     {
         await using var fx = await TestFixture.CreateAsync();
         var company = await SeedCompanyAsync(fx);
@@ -69,9 +60,9 @@ public sealed class InterviewNotificationTests
 
         var result = await Interviews(fx, new FakeTimeProvider(Clock)).CreateAsync(hr, applicationId, request);
 
-        Assert.True(result.Success, string.Join("; ", result.Errors));
-        var stored = await fx.Db.Interviews.AsNoTracking().SingleAsync();
-        Assert.Equal(new DateTime(2026, 12, 1, 16, 30, 0, DateTimeKind.Utc), stored.InterviewDate);
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.False(await fx.Db.Interviews.AsNoTracking().AnyAsync());
     }
 
     private static async Task<CompanyProfile> SeedCompanyAsync(TestFixture fx, string title = "Status Co")
@@ -84,7 +75,7 @@ public sealed class InterviewNotificationTests
 
     private static async Task<string> SeedEmployerAsync(TestFixture fx, int companyId)
     {
-        var user = await fx.SeedUserAsync($"hr-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync($"hr-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = user.Id,
@@ -115,7 +106,7 @@ public sealed class InterviewNotificationTests
         TestFixture fx, bool active = true)
     {
         var user = await fx.SeedUserAsync(
-            $"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            $"candidate-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         if (!active)
         {
             user.IsActive = false;
@@ -231,7 +222,7 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
-    public async Task Create_UnspecifiedDate_TreatedAsUtcTicksAndStoredUnchanged()
+    public async Task Create_UnspecifiedDate_IsValidationError()
     {
         var (fx, owner, _, applicationId) = await SeedAsync();
         var clock = new FakeTimeProvider(Clock);
@@ -244,13 +235,9 @@ public sealed class InterviewNotificationTests
             InterviewType = InterviewType.Online
         });
 
-        Assert.True(created.Success, string.Join("; ", created.Errors));
-        Assert.Equal(DateTimeKind.Utc, created.Data!.InterviewDate.Kind);
-        Assert.Equal(InterviewDate.Ticks, created.Data.InterviewDate.Ticks);
-        // API wire contract preserved: UTC instants serialize with the Z suffix.
-        Assert.Contains("2026-12-01T09:30:00Z", JsonSerializer.Serialize(created.Data));
-        Assert.Equal(InterviewDate.Ticks,
-            Assert.Single(fx.Db.Interviews.AsNoTracking()).InterviewDate.Ticks);
+        Assert.False(created.Success);
+        Assert.Equal(ServiceErrorType.Validation, created.ErrorType);
+        Assert.Empty(fx.Db.Interviews.AsNoTracking());
         await fx.DisposeAsync();
     }
 
@@ -303,7 +290,7 @@ public sealed class InterviewNotificationTests
     }
 
     [Fact]
-    public async Task Create_UnspecifiedDate_FutureValidationUsesUtcTicks()
+    public async Task Create_UnspecifiedDate_IsRejectedBeforeFutureCheck()
     {
         var (fx, owner, _, applicationId) = await SeedAsync();
         var clock = new FakeTimeProvider(Clock);
@@ -318,8 +305,6 @@ public sealed class InterviewNotificationTests
         });
         Assert.Equal(ServiceErrorType.Validation, atNow.ErrorType);
 
-        // Three hours of UTC ticks ahead is future even though the same wall
-        // clock reading is already past in Vietnam time.
         var ahead = await service.CreateAsync(owner, applicationId, new CreateInterviewRequest
         {
             Round = 1,
@@ -327,13 +312,13 @@ public sealed class InterviewNotificationTests
             InterviewType = InterviewType.Online
         });
 
-        Assert.True(ahead.Success, string.Join("; ", ahead.Errors));
-        Assert.Equal(Clock.UtcDateTime.AddHours(3).Ticks, ahead.Data!.InterviewDate.Ticks);
+        Assert.Equal(ServiceErrorType.Validation, ahead.ErrorType);
+        Assert.Empty(fx.Db.Interviews.AsNoTracking());
         await fx.DisposeAsync();
     }
 
     [Fact]
-    public async Task Update_UnspecifiedDate_TreatedAsUtcTicks()
+    public async Task Update_UnspecifiedDate_IsValidationError()
     {
         var (fx, owner, _, applicationId) = await SeedAsync();
         var clock = new FakeTimeProvider(Clock);
@@ -345,10 +330,9 @@ public sealed class InterviewNotificationTests
         var updated = await service.UpdateAsync(owner, interviewId,
             new UpdateInterviewRequest { InterviewDate = moved });
 
-        Assert.True(updated.Success, string.Join("; ", updated.Errors));
-        Assert.Equal(DateTimeKind.Utc, updated.Data!.InterviewDate.Kind);
-        Assert.Equal(moved.Ticks, updated.Data!.InterviewDate.Ticks);
-        Assert.Equal(moved.Ticks,
+        Assert.False(updated.Success);
+        Assert.Equal(ServiceErrorType.Validation, updated.ErrorType);
+        Assert.Equal(InterviewDate.Ticks,
             Assert.Single(fx.Db.Interviews.AsNoTracking()).InterviewDate.Ticks);
         await fx.DisposeAsync();
     }
@@ -472,7 +456,13 @@ public sealed class InterviewNotificationTests
         var clock = new FakeTimeProvider(Clock);
         var push = new RecordingBroadcaster();
         var firstId = await ScheduleAsync(fx, owner, applicationId, clock, push);
-        var secondId = await ScheduleAsync(fx, owner, applicationId, clock, push);
+        // L35: a second interview for the same application needs a different round and time.
+        var secondRequest = ScheduleRequest();
+        secondRequest.Round = 5;
+        secondRequest.InterviewDate = InterviewDate.AddDays(1);
+        var secondCreated = await Interviews(fx, clock, push).CreateAsync(owner, applicationId, secondRequest);
+        Assert.True(secondCreated.Success, string.Join("; ", secondCreated.Errors));
+        var secondId = secondCreated.Data!.Id;
         fx.Db.Notifications.RemoveRange(fx.Db.Notifications);
         await fx.Db.SaveChangesAsync();
         push.UserIds.Clear();

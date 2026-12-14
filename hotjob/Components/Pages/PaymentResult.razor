@@ -1,5 +1,9 @@
 @page "/payment/result"
 @using System.Globalization
+@using hotjob.Data
+@using hotjob.Models.Billing
+@using Microsoft.EntityFrameworkCore
+@inject ApplicationDbContext DbContext
 
 <PageTitle>Payment result - HotJob</PageTitle>
 
@@ -42,19 +46,26 @@
 </section>
 
 @code {
-    [SupplyParameterFromQuery(Name = "status")]
-    private string? Status { get; set; }
-
-    [SupplyParameterFromQuery(Name = "purpose")]
-    private string? Purpose { get; set; }
-
-    [SupplyParameterFromQuery(Name = "amount")]
-    private decimal? Amount { get; set; }
-
     [SupplyParameterFromQuery(Name = "txnRef")]
     private string? TxnRef { get; set; }
 
-    private bool IsSuccess => string.Equals(Status, "success", StringComparison.OrdinalIgnoreCase);
+    private Payment? payment;
 
-    private bool IsProcessed => string.Equals(Status, "processed", StringComparison.OrdinalIgnoreCase);
+    // The query is unverified input: status, purpose and amount always come from the stored payment.
+    private string? Purpose => payment?.Purpose.ToString();
+
+    private decimal? Amount => payment?.Amount;
+
+    private bool IsSuccess => payment?.Status == PaymentStatus.Paid;
+
+    private bool IsProcessed => payment?.Status is PaymentStatus.Refunded or PaymentStatus.Refunding;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(TxnRef))
+        {
+            payment = await DbContext.Payments.AsNoTracking()
+                .FirstOrDefaultAsync(row => row.VnpTxnRef == TxnRef);
+        }
+    }
 }

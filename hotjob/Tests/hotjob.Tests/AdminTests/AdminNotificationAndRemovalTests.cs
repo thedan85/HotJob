@@ -400,4 +400,99 @@ public sealed class AdminNotificationAndRemovalTests
         Assert.Contains("Salary missing.", notices[0].Content);
         Assert.Contains("Publish it", notices[1].Content);
     }
+
+    [Fact]
+    public async Task ApproveCompany_DisabledUserAccount_GetsNoNotification()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var adminId = await SignInAdminAsync(fx);
+        var (company, owner, _, _) = await SeedPendingCompanyAsync(fx);
+        var ownerUser = await fx.Db.Users.SingleAsync(user => user.Id == owner.UserId);
+        ownerUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+
+        var result = await fx.CreateCompanyAdminService().ApproveAsync(company.Id, adminId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task RemoveJob_DisabledCandidateGetsNoClosedNotification_ActiveCandidateStillDoes()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var seed = await SeedJobWithApplicationsAsync(fx);
+        var disabledUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Pending.CandidateId).Select(c => c.UserId).SingleAsync();
+        var activeUserId = await fx.Db.Candidates.Where(c => c.Id == seed.Interviewing.CandidateId).Select(c => c.UserId).SingleAsync();
+        var disabledUser = await fx.Db.Users.SingleAsync(user => user.Id == disabledUserId);
+        disabledUser.IsActive = false;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var push = new RecordingBroadcaster();
+        var service = new hotjob.Services.Admin.JobAdminService(
+            fx.Db, fx.CreateAuditService(), NullLogger<hotjob.Services.Admin.JobAdminService>.Instance,
+            broadcaster: push);
+        var result = await service.RemoveAsync(seed.Job.Id, seed.AdminId, "Scam.");
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(2, result.Data);
+        // Push recipients are gated the same way as saved notifications.
+        Assert.Equal(new[] { activeUserId }, push.UserIdsFor("Application closed"));
+        var closedNotes = await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.Title == "Application closed")
+            .Select(n => n.UserId)
+            .ToListAsync();
+        Assert.Equal(new[] { activeUserId }, closedNotes);
+        Assert.DoesNotContain(disabledUserId, closedNotes);
+        // The application itself is still rejected; only the notification is skipped.
+
+        Assert.Equal(ApplicationStatus.Rejected,
+            await fx.Db.Applications.AsNoTracking().Where(a => a.Id == seed.Pending.Id).Select(a => a.CurrentStatus).SingleAsync());
+    }
+
+    [Fact]
+    public async Task CompanyMemberNotifier_LongContentWithEmojiAtCut_StoresNoLoneSurrogate()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (company, owner, _, _) = await SeedPendingCompanyAsync(fx);
+        var content = new string('a', 1999) + "\U0001F600" + new string('b', 10);
+
+        var staged = await hotjob.Services.Admin.CompanyMemberNotifier.StageForActiveMembersAsync(
+            fx.Db, company.Id, NotificationKinds.CompanyApproved, "Title", content, null,
+            new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc), default);
+        Assert.Equal(1, staged);
+        await fx.Db.SaveChangesAsync();
+
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking().ToListAsync());
+        Assert.Equal(owner.UserId, note.UserId);
+        Assert.True(note.Content!.Length <= 2000);
+        for (var i = 0; i < note.Content.Length; i++)
+        {
+            if (char.IsHighSurrogate(note.Content[i]))
+            {
+                Assert.True(i + 1 < note.Content.Length && char.IsLowSurrogate(note.Content[i + 1]),
+                    "Content ends with a lone high surrogate.");
+            }
+            else if (char.IsLowSurrogate(note.Content[i]))
+            {
+                Assert.True(i > 0 && char.IsHighSurrogate(note.Content[i - 1]),
+                    "Content contains a lone low surrogate.");
+            }
+        }
+    }
+
+    private sealed class RecordingBroadcaster : hotjob.Services.Notifications.INotificationBroadcaster
+    {
+        private readonly List<(string UserId, string Title)> entries = [];
+
+        public IReadOnlyList<string> UserIdsFor(string title) =>
+            entries.Where(entry => entry.Title == title).Select(entry => entry.UserId).ToList();
+
+        public Task NotifyAsync(string userId, string title, CancellationToken cancellationToken = default)
+        {
+            entries.Add((userId, title));
+            return Task.CompletedTask;
+        }
+    }
 }

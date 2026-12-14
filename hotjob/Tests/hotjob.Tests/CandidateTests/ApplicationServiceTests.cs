@@ -56,7 +56,7 @@ public sealed class ApplicationServiceTests
         var activeIds = new List<string>();
         for (var index = 0; index < 2; index++)
         {
-            var user = await fx.SeedUserAsync($"active{index}-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+            var user = await fx.SeedUserAsync($"active{index}-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
             fx.Db.Employers.Add(new Employer
             {
                 UserId = user.Id,
@@ -68,7 +68,7 @@ public sealed class ApplicationServiceTests
             activeIds.Add(user.Id);
         }
 
-        var pending = await fx.SeedUserAsync($"pending-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var pending = await fx.SeedUserAsync($"pending-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = pending.Id,
@@ -77,7 +77,7 @@ public sealed class ApplicationServiceTests
             MembershipStatus = MembershipStatus.Pending
         });
 
-        var inactive = await fx.SeedUserAsync($"inactive-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var inactive = await fx.SeedUserAsync($"inactive-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = inactive.Id,
@@ -87,7 +87,7 @@ public sealed class ApplicationServiceTests
             IsActive = false
         });
 
-        var disabled = await fx.SeedUserAsync($"disabled-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var disabled = await fx.SeedUserAsync($"disabled-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         disabled.IsActive = false;
         await fx.UserManager.UpdateAsync(disabled);
         fx.Db.Employers.Add(new Employer
@@ -104,7 +104,7 @@ public sealed class ApplicationServiceTests
             Status = companyStatus
         };
         fx.Db.CompanyProfiles.Add(otherCompany);
-        var otherUser = await fx.SeedUserAsync($"other-{suffix}@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var otherUser = await fx.SeedUserAsync($"other-{suffix}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = otherUser.Id,
@@ -134,7 +134,7 @@ public sealed class ApplicationServiceTests
         string email = "candidate@example.com",
         string fullName = "Lan Nguyen")
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = fullName };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -398,7 +398,7 @@ public sealed class ApplicationServiceTests
     {
         await using var fx = await TestFixture.CreateAsync();
         var clock = new FakeTimeProvider(Start);
-        var ghost = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var ghost = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var job = await SeedJobAsync(fx);
 
         var result = await NewService(fx, clock).ApplyAsync(ghost.Id, job.JobId, 1, null);
@@ -739,6 +739,281 @@ public sealed class ApplicationServiceTests
     }
 
     /// <summary>Rejects the application (status only) once, at transaction start.</summary>
+
+    [Fact]
+    public async Task ApplyAsync_DisabledCandidate_IsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var user = await fx.UserManager.FindByIdAsync(userId);
+        user!.IsActive = false;
+        await fx.UserManager.UpdateAsync(user);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+        Assert.Equal(0, await fx.Db.Applications.CountAsync());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_PickedDateExpiry_StillOpenDuringVietnamDay()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        // Midnight ticks from a Vietnam date picker on 27 Oct: at 08:00 UTC
+        // (15:00 ICT) the picked day is still open.
+        var pickedMidnight = DateTime.SpecifyKind(Start.Date, DateTimeKind.Unspecified);
+        var job = await SeedJobAsync(fx, expiry: pickedMidnight);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+    }
+
+    [Fact]
+    public async Task ApplyAsync_JobClosedAfterPrecheck_ReturnsConflict()
+    {
+        var connectionString =
+            $"Data Source=apply-close-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        DetachAll(fx);
+
+        var race = new CloseJobAtTransactionStartInterceptor(connectionString) { JobId = job.JobId };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Equal(0, await racingFx.Db.Applications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task WithdrawAsync_NotifiesActiveEmployersAndCancelsScheduledInterview()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var applicationId = await SeedApplicationAsync(
+            fx, job.JobId, resumeId, candidateId, ApplicationStatus.Interviewing);
+        var interviewId = await SeedInterviewAsync(fx, applicationId, InterviewStatus.Scheduled);
+        DetachAll(fx);
+        var push = new RecordingBroadcaster();
+        var service = new ApplicationService(fx.Db, clock, NullLogger<ApplicationService>.Instance, push);
+
+        var result = await service.WithdrawAsync(userId, applicationId);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(ApplicationStatus.Withdrawn,
+            (await fx.Db.Applications.AsNoTracking().SingleAsync(row => row.Id == applicationId)).CurrentStatus);
+        Assert.Equal(InterviewStatus.Cancelled,
+            (await fx.Db.Interviews.AsNoTracking().SingleAsync(row => row.Id == interviewId)).Status);
+        var notifications = await fx.Db.Notifications.AsNoTracking().ToListAsync();
+        Assert.Equal(2, notifications.Count);
+        Assert.All(notifications, notification =>
+        {
+            Assert.Equal(NotificationKinds.ApplicationWithdrawn, notification.Kind);
+            Assert.Contains(notification.UserId, job.ActiveEmployerUserIds);
+        });
+        Assert.Equal(job.ActiveEmployerUserIds.OrderBy(id => id, StringComparer.Ordinal),
+            push.UserIds.OrderBy(id => id, StringComparer.Ordinal));
+    }
+
+
+    [Fact]
+    public async Task ApplyAsync_EmployerMemberOfJobCompany_Rejected_UnrelatedCandidateStillApplies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var job = await SeedJobAsync(fx);
+
+        var dualUserId = job.ActiveEmployerUserIds[0];
+        var dualCandidate = new Candidate { UserId = dualUserId, FullName = "Dual Profile" };
+        fx.Db.Candidates.Add(dualCandidate);
+        await fx.Db.SaveChangesAsync();
+        var dualResumeId = await SeedResumeAsync(fx, dualCandidate.Id);
+        DetachAll(fx);
+
+        var rejected = await NewService(fx, clock).ApplyAsync(dualUserId, job.JobId, dualResumeId, null);
+
+        Assert.False(rejected.Success);
+        Assert.Equal(ServiceErrorType.Conflict, rejected.ErrorType);
+        Assert.Contains("your own company", string.Join(" ", rejected.Errors));
+        Assert.Equal(0, await fx.Db.Applications.AsNoTracking().CountAsync());
+
+        var (unrelatedUserId, unrelatedCandidateId) = await SeedCandidateAsync(fx, "unrelated-apply@example.com");
+        var unrelatedResumeId = await SeedResumeAsync(fx, unrelatedCandidateId);
+        DetachAll(fx);
+
+        var allowed = await NewService(fx, clock).ApplyAsync(unrelatedUserId, job.JobId, unrelatedResumeId, null);
+
+        Assert.True(allowed.Success, string.Join("; ", allowed.Errors));
+        Assert.Equal(1, await fx.Db.Applications.AsNoTracking().CountAsync());
+    }
+
+    [Fact]
+    public async Task ApplyAsync_FreezesJobSnapshot_LaterJobSkillEditDoesNotChangeIt()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        var skill = new Skill { Name = "C# snapshot", Category = "Backend" };
+        fx.Db.Skills.Add(skill);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.JobSkills.Add(new JobSkill
+        {
+            JobPostingId = job.JobId,
+            SkillId = skill.Id,
+            ImportanceWeight = 2.5,
+            MinYears = 3
+        });
+        var jobRow = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.JobId);
+        jobRow.ExperienceRequired = 4;
+        await fx.Db.SaveChangesAsync();
+        DetachAll(fx);
+
+        var result = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var stored = await fx.Db.Applications.AsNoTracking().SingleAsync();
+        Assert.False(string.IsNullOrWhiteSpace(stored.JobSnapshotJson));
+        var snapshot = JsonSerializer.Deserialize<JobSnapshot>(stored.JobSnapshotJson!);
+        Assert.NotNull(snapshot);
+        Assert.Equal(4, snapshot!.ExperienceRequired);
+        var frozenSkill = Assert.Single(snapshot.Skills);
+        Assert.Equal(skill.Id, frozenSkill.SkillId);
+        Assert.Equal(2.5, frozenSkill.ImportanceWeight);
+        Assert.Equal(3, frozenSkill.MinYears);
+        var frozenJson = stored.JobSnapshotJson;
+
+        var editedSkill = await fx.Db.JobSkills.SingleAsync();
+        editedSkill.ImportanceWeight = 9;
+        editedSkill.MinYears = 0;
+        jobRow = await fx.Db.JobPostings.SingleAsync(row => row.Id == job.JobId);
+        jobRow.ExperienceRequired = 1;
+        await fx.Db.SaveChangesAsync();
+
+        var afterEdit = await fx.Db.Applications.AsNoTracking().SingleAsync();
+        Assert.Equal(frozenJson, afterEdit.JobSnapshotJson);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_ErasureLandingAfterPrecheck_ReturnsConflictAndWritesNothing()
+    {
+        var connectionString =
+            $"Data Source=apply-erasure-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var clock = new FakeTimeProvider(Start);
+        var (userId, candidateId) = await SeedCandidateAsync(fx);
+        var resumeId = await SeedResumeAsync(fx, candidateId);
+        var job = await SeedJobAsync(fx);
+        DetachAll(fx);
+
+        var race = new EraseCandidateAtTransactionStartInterceptor(connectionString)
+        {
+            CandidateId = candidateId,
+            UserId = userId
+        };
+        await using var racingFx = await TestFixture.CreateAsync(
+            services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(race)),
+            connectionString);
+        race.Arm();
+
+        var result = await NewService(racingFx, clock).ApplyAsync(userId, job.JobId, resumeId, null);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("no longer make changes", string.Join(" ", result.Errors));
+        Assert.Equal(0, await racingFx.Db.Applications.AsNoTracking().CountAsync());
+        Assert.Equal(0, await racingFx.Db.Notifications.AsNoTracking().CountAsync());
+    }
+
+    private sealed class EraseCandidateAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int CandidateId { get; init; }
+        public string UserId { get; init; } = string.Empty;
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                var placeholder = $"deleted-{UserId}@deleted.invalid";
+                await db.Users
+                    .Where(user => user.Id == UserId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(user => user.IsActive, false)
+                        .SetProperty(user => user.Email, placeholder),
+                        cancellationToken);
+                await db.Candidates
+                    .Where(candidate => candidate.Id == CandidateId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(candidate => candidate.FullName, "Deleted user"),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+    private sealed class CloseJobAtTransactionStartInterceptor(string connectionString) : DbTransactionInterceptor
+    {
+        private int armed;
+
+        public int JobId { get; init; }
+
+        public void Arm() => Interlocked.Exchange(ref armed, 1);
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(
+            DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<DbTransaction> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                await using var db = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>()
+                        .UseSqlite(connectionString)
+                        .Options);
+                await db.JobPostings
+                    .Where(job => job.Id == JobId)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(job => job.Status, JobStatus.Draft),
+                        cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
     private sealed class RejectApplicationInterceptor(string connectionString) : DbTransactionInterceptor
     {
         private int armed;

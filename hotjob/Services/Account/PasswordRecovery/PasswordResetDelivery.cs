@@ -22,6 +22,14 @@ public sealed class PasswordResetDelivery(
             var user = await userManager.FindByEmailAsync(job.Email);
             if (user is null || !user.IsActive || !await userManager.HasPasswordAsync(user)) return;
 
+            // Rotate first so links mailed earlier stop validating.
+            var stampResult = await userManager.UpdateSecurityStampAsync(user);
+            if (!stampResult.Succeeded)
+            {
+                logger.LogWarning("Password reset delivery stamp rotation failed.");
+                return;
+            }
+
             var rawToken = await userManager.GeneratePasswordResetTokenAsync(user);
             var token = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(rawToken));
             var url = PasswordResetLink.Build(job.BaseUrl, user.Email!, token);

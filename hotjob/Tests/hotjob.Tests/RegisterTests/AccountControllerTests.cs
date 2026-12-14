@@ -39,7 +39,7 @@ public sealed class AccountControllerTests
     private static RegisterAccountRequest AnyRequest() => new()
     {
         Email = "a@b.com",
-        Password = "Str0ng!Pass",
+        Password = "Str0ng!Pass1",
         FullName = "Name",
         AccountType = AccountType.Candidate
     };

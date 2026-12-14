@@ -32,7 +32,7 @@ public sealed class AuthNavigationUiTests
         var form = ui.GetField<LoginRequest>(page, "form");
         Assert.NotNull(form);
         form.Email = "auth@example.test";
-        form.Password = "Str0ng!Pass";
+        form.Password = "Str0ng!Pass1";
         return ui;
     }
 

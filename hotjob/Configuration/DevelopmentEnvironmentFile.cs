@@ -24,8 +24,14 @@ public static class DevelopmentEnvironmentFile
             if (text.StartsWith("export ", StringComparison.Ordinal)) text = text[7..].TrimStart();
             var parts = text.Split('=', 2);
             if (parts.Length != 2 || string.IsNullOrWhiteSpace(parts[0])) continue;
-            values[parts[0].Trim().Replace("__", ":")] = parts[1].Trim().Trim('"', '\'');
+            var raw = parts[1].Trim();
+            if (raw.Length >= 2 && ((raw[0] == '"' && raw[^1] == '"') || (raw[0] == '\'' && raw[^1] == '\'')))
+                raw = raw[1..^1];
+            values[parts[0].Trim().Replace("__", ":")] = raw;
         }
-        configuration.AddInMemoryCollection(values);
+        // Existing configuration (command line, environment) wins over .env.local.
+        var additions = values.Where(entry => configuration[entry.Key] is null)
+            .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
+        configuration.AddInMemoryCollection(additions);
     }
 }

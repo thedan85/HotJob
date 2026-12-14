@@ -53,10 +53,20 @@ public sealed class AuthService(
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Validation, "Email and password are required.");
         }
 
-        // Generic message on purpose: no account-enumeration oracle.
+        // Generic message on purpose: no account-enumeration oracle. Verify the
+        // password before any disabled/locked disclosure, and run exactly one
+        // PBKDF2 verification on every path so timing cannot branch either.
         var user = await userManager.FindByEmailAsync(request.Email.Trim());
         if (user is null)
         {
+            DummyVerify(request.Password);
+            return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Invalid email or password.");
+        }
+
+        if (!await userManager.CheckPasswordAsync(user, request.Password))
+        {
+            if (!await userManager.IsLockedOutAsync(user))
+                await userManager.AccessFailedAsync(user);
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Invalid email or password.");
         }
 
@@ -72,17 +82,21 @@ public sealed class AuthService(
                 ServiceErrorType.Unauthorized, "Account is temporarily locked. Try again later.");
         }
 
-        if (!await userManager.CheckPasswordAsync(user, request.Password))
-        {
-            await userManager.AccessFailedAsync(user);
-            return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Invalid email or password.");
-        }
-
         await userManager.ResetAccessFailedCountAsync(user);
         if (!user.EmailConfirmed)
             return ServiceResult<AuthTokens>.Fail(
                 ServiceErrorType.Unauthorized, "Please verify your email before signing in. You can request another verification email.");
         return await IssueTokensAsync(user, cancellationToken);
+    }
+
+    private static readonly string DummyPasswordHash =
+        new PasswordHasher<ApplicationUser>().HashPassword(new ApplicationUser(), "HotJob-dummy-timing-password");
+
+    private void DummyVerify(string password)
+    {
+        var hasher = userManager.PasswordHasher
+            ?? new PasswordHasher<ApplicationUser>();
+        hasher.VerifyHashedPassword(new ApplicationUser(), DummyPasswordHash, password);
     }
 
     public Task<ServiceResult<AuthTokens>> LoginWithGoogleAsync(
@@ -210,10 +224,15 @@ public sealed class AuthService(
 
         if (stored.RevokedAtUtc is not null)
         {
-            // Reuse of a rotated token signals possible theft: revoke every session.
-            await RevokeAllForUserAsync(stored.UserId, "ReuseDetected", now, cancellationToken);
-            logger.LogWarning(
-                "Refresh token reuse detected for user {UserId}. All sessions revoked.", stored.UserId);
+            // Only reuse of a rotated token signals possible theft. Logout or
+            // password-reset revocations must not kill a newer session when a
+            // stale client retries an old token.
+            if (string.Equals(stored.RevokedReason, "Rotated", StringComparison.Ordinal))
+            {
+                await RevokeAllForUserAsync(stored.UserId, "ReuseDetected", now, cancellationToken);
+                logger.LogWarning(
+                    "Refresh token reuse detected for user {UserId}. All sessions revoked.", stored.UserId);
+            }
             return ServiceResult<AuthTokens>.Fail(ServiceErrorType.Unauthorized, "Invalid refresh token.");
         }
 
@@ -330,6 +349,13 @@ public sealed class AuthService(
                 .SingleOrDefaultAsync(token => token.TokenHash == hash, cancellationToken);
             if (stored is not null)
             {
+                // A token belonging to another user must not log that user out.
+                if (!string.IsNullOrWhiteSpace(currentUserId)
+                    && !string.Equals(currentUserId, stored.UserId, StringComparison.Ordinal))
+                {
+                    return ServiceResult.Fail(ServiceErrorType.Unauthorized, "Not authenticated.");
+                }
+
                 userId = stored.UserId;
             }
         }
@@ -340,6 +366,17 @@ public sealed class AuthService(
         }
 
         await RevokeAllForUserAsync(userId, "Logout", timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
+
+        // Rotate the stamp so other circuits/JWTs fail within one revalidation tick,
+        // not only at next sign-in.
+        var user = await userManager.FindByIdAsync(userId);
+        if (user is not null)
+        {
+            var stampResult = await userManager.UpdateSecurityStampAsync(user);
+            if (!stampResult.Succeeded)
+                logger.LogWarning("Security stamp rotation failed on logout for user {UserId}.", userId);
+        }
+
         return ServiceResult.Ok();
     }
 

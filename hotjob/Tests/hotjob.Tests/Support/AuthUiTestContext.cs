@@ -37,6 +37,7 @@ internal sealed class AuthUiOptions
     public INotificationInboxService? Inbox { get; set; }
     public IAdminBroadcastService? AdminBroadcastService { get; set; }
     public IJobAlertService? JobAlertService { get; set; }
+    public bool GateAuthStateReads { get; set; }
 }
 
 /// <summary>
@@ -74,6 +75,8 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     public AuthJavaScript JavaScript { get; }
     public TestFixture Fixture => fixture;
     public HotJobAuthStateProvider Provider => services.GetRequiredService<HotJobAuthStateProvider>();
+    public GatedAuthStateProvider? GatedAuthProvider =>
+        services.GetService<AuthenticationStateProvider>() as GatedAuthStateProvider;
     public NotificationCircuitState State => services.GetRequiredService<NotificationCircuitState>();
     public NotificationFeed Feed => services.GetRequiredService<NotificationFeed>();
     public INotificationRealtime Realtime => services.GetRequiredService<INotificationRealtime>();
@@ -104,8 +107,16 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
         collection.AddSingleton(session);
         collection.AddSingleton<hotjob.Services.Authentication.ITokenService>(fixture.TokenService);
         collection.AddSingleton<HotJobAuthStateProvider>();
-        collection.AddSingleton<AuthenticationStateProvider>(
-            s => s.GetRequiredService<HotJobAuthStateProvider>());
+        if (options.GateAuthStateReads)
+        {
+            collection.AddSingleton<AuthenticationStateProvider>(
+                s => new GatedAuthStateProvider(s.GetRequiredService<HotJobAuthStateProvider>()));
+        }
+        else
+        {
+            collection.AddSingleton<AuthenticationStateProvider>(
+                s => s.GetRequiredService<HotJobAuthStateProvider>());
+        }
         collection.AddSingleton<NavigationManager>(navigation);
         collection.AddSingleton<IJSRuntime>(javaScript);
         collection.AddSingleton<IComponentActivator>(activator);
@@ -204,7 +215,8 @@ internal sealed class AuthUiTestContext : IAsyncDisposable
     /// </summary>
     public async Task WaitForHtmlAsync(Func<string, bool> predicate, TimeSpan? timeout = null)
     {
-        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(10));
+        // 10s proved too tight for a render effect when the full suite runs in parallel.
+        var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
         while (true)
         {
             using var watch = new ChangeWatcher(State);
@@ -346,4 +358,42 @@ internal sealed class AuthJavaScript : IJSRuntime
 
     private async Task<TValue> Cast<TValue>(Task<AuthApiResult> task) =>
         (TValue)(object)Mint(await task);
+}
+
+/// <summary>
+/// Delegating auth-state provider that can hold the next principal read at a gate,
+/// so a test can switch identity while a page operation sits between its fresh
+/// principal recheck and its service call. The gated read still delegates to the
+/// real provider, so a switch during the gate is observed on release.
+/// </summary>
+internal sealed class GatedAuthStateProvider : AuthenticationStateProvider
+{
+    private readonly HotJobAuthStateProvider inner;
+    private int armed;
+    private int entered;
+
+    public GatedAuthStateProvider(HotJobAuthStateProvider inner)
+    {
+        this.inner = inner;
+        inner.AuthenticationStateChanged += state => NotifyAuthenticationStateChanged(state);
+    }
+
+    public TaskCompletionSource Started { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public TaskCompletionSource Release { get; } =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public void Arm() => Volatile.Write(ref armed, 1);
+
+    public override async Task<AuthenticationState> GetAuthenticationStateAsync()
+    {
+        if (Volatile.Read(ref armed) == 1 && Interlocked.CompareExchange(ref entered, 1, 0) == 0)
+        {
+            Started.TrySetResult();
+            await Release.Task;
+        }
+
+        return await inner.GetAuthenticationStateAsync();
+    }
 }

@@ -27,6 +27,7 @@ public abstract class ApiControllerBase : ControllerBase
             ServiceErrorType.Conflict => Conflict(ToErrorPayload(result)),
             ServiceErrorType.NotFound => NotFound(ToErrorPayload(result)),
             ServiceErrorType.Unauthorized => Unauthorized(ToErrorPayload(result)),
+            ServiceErrorType.ServiceUnavailable => StatusCode(StatusCodes.Status503ServiceUnavailable, ToErrorPayload(result)),
             _ => BadRequest(ToErrorPayload(result))
         };
 

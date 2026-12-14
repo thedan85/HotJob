@@ -39,7 +39,7 @@ public sealed class EmployerAdminService(
 
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = SqlLike.Contains(search);
+            var term = SqlLike.Contains(search.Trim());
             query = query.Where(e =>
                 EF.Functions.Like(e.FullName, term, SqlLike.EscapeCharacter) ||
                 (e.User.Email != null && EF.Functions.Like(e.User.Email, term, SqlLike.EscapeCharacter)) ||
@@ -123,6 +123,8 @@ public sealed class EmployerAdminService(
             return ServiceResult.Fail(ServiceErrorType.NotFound, "Employer not found.");
         if (employer.MembershipStatus != MembershipStatus.Pending)
             return ServiceResult.Fail(ServiceErrorType.Conflict, $"Only pending employers can be approved (current status: {employer.MembershipStatus}).");
+        if (!employer.IsActive)
+            return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is deactivated; reactivate before approving.");
 
         var companyName = employer.Company?.CompanyName ?? string.Empty;
         var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -213,12 +215,29 @@ public sealed class EmployerAdminService(
         if (!employer.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is already deactivated.");
 
+        var recipientActive = await dbContext.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == employer.UserId && user.IsActive, cancellationToken);
+        var now = DateTime.UtcNow;
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             employer.IsActive = false;
-            employer.DeactivatedAt = DateTime.UtcNow;
+            employer.DeactivatedAt = now;
             employer.DeactivatedByAdminId = adminUserId;
             employer.DeactivationReason = trimmed;
+            if (recipientActive)
+            {
+                dbContext.Notifications.Add(new Notification
+                {
+                    UserId = employer.UserId,
+                    Title = "Account deactivated",
+                    Content = trimmed is null
+                        ? "Your employer account was deactivated by an administrator."
+                        : $"Your employer account was deactivated by an administrator. Reason: {trimmed}",
+                    Kind = NotificationKinds.EmployerDeactivated,
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -229,6 +248,9 @@ public sealed class EmployerAdminService(
                     ? $"Deactivated employer '{employer.FullName}'."
                     : $"Deactivated employer '{employer.FullName}': {trimmed}");
         }, cancellationToken);
+
+        if (recipientActive && broadcaster is not null)
+            await broadcaster.NotifyAsync(employer.UserId, "Account deactivated", cancellationToken);
 
         logger.LogInformation("Admin {AdminId} deactivated employer {EmployerId}.", adminUserId, employerId);
         return ServiceResult.Ok();
@@ -250,12 +272,27 @@ public sealed class EmployerAdminService(
         if (employer.IsActive)
             return ServiceResult.Fail(ServiceErrorType.Conflict, "Employer is already active.");
 
+        var recipientActive = await dbContext.Users.AsNoTracking()
+            .AnyAsync(user => user.Id == employer.UserId && user.IsActive, cancellationToken);
+        var now = DateTime.UtcNow;
         await AdminWriteTransaction.RunAsync(dbContext, async () =>
         {
             employer.IsActive = true;
             employer.DeactivatedAt = null;
             employer.DeactivatedByAdminId = null;
             employer.DeactivationReason = null;
+            if (recipientActive)
+            {
+                dbContext.Notifications.Add(new Notification
+                {
+                    UserId = employer.UserId,
+                    Title = "Account reactivated",
+                    Content = "Your employer account was reactivated by an administrator.",
+                    Kind = NotificationKinds.EmployerReactivated,
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
             await dbContext.SaveChangesAsync(cancellationToken);
 
             await auditService.LogAsync(
@@ -264,6 +301,9 @@ public sealed class EmployerAdminService(
                 employer.Id.ToString(),
                 $"Reactivated employer '{employer.FullName}'.");
         }, cancellationToken);
+
+        if (recipientActive && broadcaster is not null)
+            await broadcaster.NotifyAsync(employer.UserId, "Account reactivated", cancellationToken);
 
         logger.LogInformation("Admin {AdminId} reactivated employer {EmployerId}.", adminUserId, employerId);
         return ServiceResult.Ok();

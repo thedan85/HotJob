@@ -13,6 +13,7 @@
 @inject AuthSession AuthSession
 @inject NavigationManager Navigation
 @inject CircuitDbGate CircuitDbGate
+@inject hotjob.Services.Account.PasswordRecovery.PasswordResetCallerContext CallerContext
 
 <PageTitle>Candidate Premium | HotJob</PageTitle>
 
@@ -182,6 +183,8 @@
     private string? actionMessage;
     private string? actionError;
 
+    private string ClientIp => CallerContext.IpAddress == "unknown" ? string.Empty : CallerContext.IpAddress;
+
     private bool CanBuy => plan is not null && !isLoading && !isBuying && string.IsNullOrWhiteSpace(loadError);
     private string PlanPrice => plan is null ? string.Empty : $"{plan.Price.ToString("N0", CultureInfo.InvariantCulture)} VND";
 
@@ -196,14 +199,21 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true)
             {
-                await LoadAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 
@@ -257,7 +267,7 @@
         {
             var userId = await GetUserIdAsync();
             var result = await CircuitDbGate.RunAsync(() => BillingService.CreateCandidatePremiumCheckoutAsync(
-                userId, Plan.PremiumMonthlyCode, "127.0.0.1"));
+                userId, Plan.PremiumMonthlyCode, ClientIp));
             if (!result.Success || result.Data is null)
             {
                 actionError = result.Errors.FirstOrDefault() ?? "Could not start the payment.";

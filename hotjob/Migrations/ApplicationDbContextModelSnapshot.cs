@@ -227,8 +227,14 @@ namespace hotjob.Migrations
                     b.Property<int>("CurrentStatus")
                         .HasColumnType("int");
 
+                    b.Property<bool>("IsSynthetic")
+                        .HasColumnType("tinyint(1)");
+
                     b.Property<int>("JobPostingId")
                         .HasColumnType("int");
+
+                    b.Property<string>("JobSnapshotJson")
+                        .HasColumnType("longtext");
 
                     b.Property<int>("ResumeId")
                         .HasColumnType("int");
@@ -274,6 +280,10 @@ namespace hotjob.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("varchar(255)");
 
+                    b.Property<string>("InternalNotes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("varchar(1000)");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
                         .HasColumnType("varchar(1000)");
@@ -300,6 +310,10 @@ namespace hotjob.Migrations
 
                     b.Property<int>("ApplicationId")
                         .HasColumnType("int");
+
+                    b.Property<string>("InternalNotes")
+                        .HasMaxLength(2000)
+                        .HasColumnType("varchar(2000)");
 
                     b.Property<DateTime>("InterviewDate")
                         .HasColumnType("datetime(6)");
@@ -356,6 +370,9 @@ namespace hotjob.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime(6)");
 
+                    b.Property<int?>("DurationDaysSnapshot")
+                        .HasColumnType("int");
+
                     b.Property<int?>("JobPostingId")
                         .HasColumnType("int");
 
@@ -377,6 +394,9 @@ namespace hotjob.Migrations
                     b.Property<int>("Purpose")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("RefundLeaseExpiresAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<DateTime?>("RefundedAt")
                         .HasColumnType("datetime(6)");
 
@@ -391,6 +411,10 @@ namespace hotjob.Migrations
                     b.Property<string>("VnpPayDate")
                         .HasMaxLength(14)
                         .HasColumnType("varchar(14)");
+
+                    b.Property<string>("VnpRefundRequestId")
+                        .HasMaxLength(32)
+                        .HasColumnType("varchar(32)");
 
                     b.Property<string>("VnpRefundTransactionNo")
                         .HasMaxLength(50)
@@ -426,7 +450,10 @@ namespace hotjob.Migrations
 
                     b.HasIndex("Status", "PaidAt");
 
-                    b.ToTable("Payments");
+                    b.ToTable("Payments", t =>
+                        {
+                            t.HasCheckConstraint("CK_Payments_PurposeShape", "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)");
+                        });
                 });
 
             modelBuilder.Entity("hotjob.Models.Billing.Plan", b =>
@@ -522,6 +549,12 @@ namespace hotjob.Migrations
 
                     MySqlPropertyBuilderExtensions.UseMySqlIdentityColumn(b.Property<int>("Id"));
 
+                    b.Property<int>("AlertsFanOutAttempts")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("AlertsFanOutCompletedAt")
+                        .HasColumnType("datetime(6)");
+
                     b.Property<int>("CompanyProfileId")
                         .HasColumnType("int");
 
@@ -603,7 +636,10 @@ namespace hotjob.Migrations
 
                     b.HasIndex("Status", "ExpiryDate");
 
-                    b.ToTable("JobPostings");
+                    b.ToTable("JobPostings", t =>
+                        {
+                            t.HasCheckConstraint("CK_JobPostings_SalaryRange", "SalaryMin IS NULL OR SalaryMax IS NULL OR SalaryMin <= SalaryMax");
+                        });
                 });
 
             modelBuilder.Entity("hotjob.Models.Job.JobSkill", b =>
@@ -666,6 +702,16 @@ namespace hotjob.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<bool>("IsSynthetic")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<bool>("IsTrusted")
+                        .HasColumnType("tinyint(1)");
+
+                    b.Property<string>("ModelFileHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("varchar(64)");
+
                     b.Property<string>("ModelFilePath")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
@@ -710,6 +756,11 @@ namespace hotjob.Migrations
                     b.Property<bool>("IsRead")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<int?>("JobAlertJobKey")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("int")
+                        .HasComputedColumnSql("CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END", true);
+
                     b.Property<string>("Kind")
                         .HasMaxLength(40)
                         .HasColumnType("varchar(40)");
@@ -738,12 +789,12 @@ namespace hotjob.Migrations
 
                     b.HasIndex("UserId", "IsRead");
 
+                    b.HasIndex("UserId", "JobAlertJobKey")
+                        .IsUnique();
+
                     b.HasIndex("UserId", "CreatedAt", "Id");
 
                     b.HasIndex("UserId", "Kind", "CreatedAt");
-
-                    b.HasIndex("UserId", "Kind", "RelatedJobPostingId")
-                        .IsUnique();
 
                     b.ToTable("Notifications");
                 });
@@ -854,6 +905,11 @@ namespace hotjob.Migrations
                     b.Property<bool>("IsPrimary")
                         .HasColumnType("tinyint(1)");
 
+                    b.Property<int?>("PrimaryCandidateId")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("int")
+                        .HasComputedColumnSql("CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END", true);
+
                     b.Property<string>("Summary")
                         .HasMaxLength(2000)
                         .HasColumnType("varchar(2000)");
@@ -866,6 +922,9 @@ namespace hotjob.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CandidateId");
+
+                    b.HasIndex("PrimaryCandidateId")
+                        .IsUnique();
 
                     b.ToTable("Resumes");
                 });
@@ -972,7 +1031,10 @@ namespace hotjob.Migrations
                     b.HasIndex("CompanyProfileId", "CandidateId")
                         .IsUnique();
 
-                    b.ToTable("Reviews");
+                    b.ToTable("Reviews", t =>
+                        {
+                            t.HasCheckConstraint("CK_Reviews_RatingScore", "RatingScore >= 1 AND RatingScore <= 5");
+                        });
                 });
 
             modelBuilder.Entity("hotjob.Models.ReviewReport", b =>

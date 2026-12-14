@@ -32,4 +32,21 @@ public sealed class ResumeContactRedactorTests
     {
         Assert.False(new ResumeContactRedactor(new NoElapsedTimeProvider()).Redact("fake@example.test").Success);
     }
+    [Fact]
+    public void Redact_RemovesLabeledDobAndKeywordlessAddressLines()
+    {
+        var text = """
+            Jane Candidate
+            Skills: C#
+            DOB: 15/03/1998
+            Home address: 45 Tran Hung Dao, Hue
+            2020-2022 Backend Developer
+            """;
+        var result = new ResumeContactRedactor(new NoElapsedTimeProvider()).Redact(text);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.DoesNotContain("1998", result.Data);
+        Assert.DoesNotContain("Tran Hung Dao", result.Data);
+        Assert.Contains("Backend Developer", result.Data);
+    }
 }

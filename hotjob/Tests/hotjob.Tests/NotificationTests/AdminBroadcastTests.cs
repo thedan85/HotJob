@@ -43,6 +43,7 @@ public sealed class AdminBroadcastTests
     {
         await using var fx = await BroadcastTestSupport.CreateAsync();
         await BroadcastTestSupport.SignInAdminAsync(fx);
+        await BroadcastTestSupport.SeedUserAsync(fx, "candidate", AppRoles.Candidate);
         var push = new RecordingBroadcaster();
 
         var request = BroadcastTestSupport.Request();
@@ -212,7 +213,7 @@ public sealed class AdminBroadcastTests
         Assert.True(result.Success, string.Join("; ", result.Errors));
         var expected = audience switch
         {
-            "All" => new[] { admin.Id, candidate.Id, employer.Id, dual.Id },
+            "All" => new[] { candidate.Id, employer.Id, dual.Id },
             "Candidate" => new[] { candidate.Id, dual.Id },
             _ => new[] { employer.Id, dual.Id }
         };
@@ -253,7 +254,7 @@ public sealed class AdminBroadcastTests
             services => services.AddDbContext<ApplicationDbContext>(options => options.AddInterceptors(batches)));
         var admin = await BroadcastTestSupport.SignInAdminAsync(fx);
 
-        var extraUsers = Enumerable.Range(0, totalRecipients - 1)
+        var extraUsers = Enumerable.Range(0, totalRecipients)
             .Select(i =>
             {
                 var email = $"recipient-{i:D5}-{Guid.NewGuid():N}@example.com";
@@ -269,6 +270,12 @@ public sealed class AdminBroadcastTests
             })
             .ToList();
         fx.Db.Users.AddRange(extraUsers);
+        await fx.Db.SaveChangesAsync();
+        // "All" reaches Candidate role holders only; the pure admin is not a recipient.
+        if (!await fx.RoleManager.RoleExistsAsync(AppRoles.Candidate))
+            Assert.True((await fx.RoleManager.CreateAsync(new Microsoft.AspNetCore.Identity.IdentityRole(AppRoles.Candidate))).Succeeded);
+        var candidateRoleId = await fx.Db.Roles.Where(role => role.Name == AppRoles.Candidate).Select(role => role.Id).SingleAsync();
+        fx.Db.UserRoles.AddRange(extraUsers.Select(user => new Microsoft.AspNetCore.Identity.IdentityUserRole<string> { UserId = user.Id, RoleId = candidateRoleId }));
         await fx.Db.SaveChangesAsync();
         batches.Arm();
 
@@ -363,7 +370,7 @@ internal static class BroadcastTestSupport
     internal static async Task<ApplicationUser> SignInAdminAsync(TestFixture fx, string? email = null)
     {
         var admin = await fx.SeedUserAsync(
-            email ?? $"admin-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Admin);
+            email ?? $"admin-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Admin);
         // HttpContextAccessor is AsyncLocal: setting it inside an async helper is lost to the caller.
         // The circuit provider is a plain field and survives the helper boundary.
         fx.SignInAdminOnCircuit(admin.Id, admin.Email!);
@@ -377,7 +384,7 @@ internal static class BroadcastTestSupport
     {
         var user = await fx.SeedUserAsync(
             $"{prefix}-{Guid.NewGuid():N}@example.com",
-            "Str0ng!Pass",
+            "Str0ng!Pass1",
             roles.FirstOrDefault() ?? AppRoles.Candidate);
         foreach (var role in roles.Skip(1))
             Assert.True((await fx.UserManager.AddToRoleAsync(user, role)).Succeeded);

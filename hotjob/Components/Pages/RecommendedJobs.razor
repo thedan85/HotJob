@@ -112,8 +112,8 @@
                                 <div class="job-side">
                                     @if (job.MatchPercentage is >= 20)
                                     {
-                                        <span class="match-badge @MatchBadgeClass(job.MatchPercentage)" title="Skill coverage against this resume">
-                                            @($"{job.MatchPercentage.Value:0}% skill coverage")
+                                        <span class="match-badge @MatchBadgeClass(job.MatchPercentage.HasValue ? Math.Floor(job.MatchPercentage.Value) : null)" title="Skill coverage against this resume">
+                                            @($"{Math.Floor(job.MatchPercentage.Value):0}% skill coverage")
                                         </span>
                                     }
                                     else if (job.MatchPercentage is null && job.MatchedSkillCount > 0)
@@ -177,14 +177,21 @@
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true && state.User.IsInRole("Candidate"))
             {
-                await LoadAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 
@@ -237,42 +244,51 @@
         hasLoaded = true;
         isLoading = true;
         loadError = null;
-        var userId = await GetUserIdAsync();
-
-        if (resumes.Count == 0)
+        try
         {
-            var resumeResult = await CircuitDbGate.RunAsync(() => ResumeService.ListAsync(userId));
-            if (resumeResult.Success && resumeResult.Data is not null)
+            var userId = await GetUserIdAsync();
+
+            if (resumes.Count == 0)
             {
-                resumes = resumeResult.Data.ToList();
-                selectedResumeId = resumes.FirstOrDefault(resume => resume.IsPrimary)?.Id
-                    ?? resumes.FirstOrDefault()?.Id
-                    ?? 0;
+                var resumeResult = await CircuitDbGate.RunAsync(() => ResumeService.ListAsync(userId));
+                if (resumeResult.Success && resumeResult.Data is not null)
+                {
+                    resumes = resumeResult.Data.ToList();
+                    selectedResumeId = resumes.FirstOrDefault(resume => resume.IsPrimary)?.Id
+                        ?? resumes.FirstOrDefault()?.Id
+                        ?? 0;
+                }
+                else
+                {
+                    loadError = resumeResult.Errors.FirstOrDefault() ?? "We could not load your resumes.";
+                    return;
+                }
             }
-            else
+
+            if (selectedResumeId > 0)
             {
-                loadError = resumeResult.Errors.FirstOrDefault() ?? "We could not load your resumes.";
-                isLoading = false;
-                return;
+                var result = await CircuitDbGate.RunAsync(
+                    () => JobService.GetJobsMatchingResumeAsync(
+                        userId, selectedResumeId, null, null, 1, page, PageSize));
+                if (result.Success && result.Data is not null)
+                {
+                    paged = result.Data;
+                }
+                else
+                {
+                    loadError = result.Errors.FirstOrDefault() ?? "We could not load your matches.";
+                }
             }
         }
-
-        if (selectedResumeId > 0)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var result = await CircuitDbGate.RunAsync(
-                () => JobService.GetJobsMatchingResumeAsync(
-                    userId, selectedResumeId, null, null, 1, page, PageSize));
-            if (result.Success && result.Data is not null)
-            {
-                paged = result.Data;
-            }
-            else
-            {
-                loadError = result.Errors.FirstOrDefault() ?? "We could not load your matches.";
-            }
+            hasLoaded = false;
+            loadError = ex.Message;
         }
-
-        isLoading = false;
+        finally
+        {
+            isLoading = false;
+        }
     }
 
     private async Task ChangeResumeAsync(ChangeEventArgs eventArgs)

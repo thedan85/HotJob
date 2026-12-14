@@ -55,9 +55,12 @@ public interface IMatchScoreService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Trains from finished applications and promotes the model only when its
-    /// hold-out accuracy is at least the active model's. Safe to call with too
-    /// little data: it reports "insufficient data" and keeps the weighted rule.
+    /// Trains from finished real applications (apply-time snapshots only; synthetic,
+    /// deactivated and erased users excluded) and promotes the model only when its
+    /// candidate-grouped hold-out accuracy beats the active model's on a usable
+    /// hold-out. Requires an administrator id and writes an admin audit entry.
+    /// Safe to call with too little data: it reports "insufficient data" and keeps
+    /// the weighted rule.
     /// </summary>
     Task<ServiceResult<MatchTrainingResultDto>> TrainAsync(
         string? trainedByUserId,

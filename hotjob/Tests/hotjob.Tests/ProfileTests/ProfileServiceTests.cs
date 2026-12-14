@@ -16,7 +16,7 @@ public sealed class ProfileServiceTests
         var register = await fx.Service.RegisterAsync(new RegisterAccountRequest
         {
             Email = "candidate@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Candidate",
             AccountType = AccountType.Candidate
         });
@@ -115,11 +115,62 @@ public sealed class ProfileServiceTests
         var result = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
         {
             CurrentPassword = "Wrong123!",
-            NewPassword = "New123!Pass"
+            NewPassword = "New123!Pass1"
         });
 
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    [Fact]
+    public async Task ChangePassword_WrongCurrentRepeatedly_LocksAccount()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync();
+        var maxAttempts = fx.UserManager.Options.Lockout.MaxFailedAccessAttempts;
+
+        for (var i = 0; i < maxAttempts; i++)
+        {
+            var attempt = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
+            {
+                CurrentPassword = "Wr0ng!Pass99",
+                NewPassword = "New123!Pass1"
+            });
+            Assert.False(attempt.Success);
+            Assert.Equal(ServiceErrorType.Unauthorized, attempt.ErrorType);
+        }
+
+        fx.Db.ChangeTracker.Clear();
+        var reloaded = await fx.UserManager.FindByIdAsync(user.Id);
+        Assert.NotNull(reloaded);
+        Assert.True(await fx.UserManager.IsLockedOutAsync(reloaded!));
+
+        // Even the correct current password is now rejected.
+        var locked = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
+        {
+            CurrentPassword = "Str0ng!Pass1",
+            NewPassword = "New123!Pass1"
+        });
+        Assert.False(locked.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, locked.ErrorType);
+    }
+
+    [Fact]
+    public async Task ChangePassword_SameAsCurrent_Rejected()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var user = await fx.SeedUserAsync();
+
+        var result = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
+        {
+            CurrentPassword = "Str0ng!Pass1",
+            NewPassword = "Str0ng!Pass1"
+        });
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains("differ from your current password", result.Errors.Single(), StringComparison.OrdinalIgnoreCase);
+        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass1"));
     }
 
     [Fact]
@@ -130,13 +181,13 @@ public sealed class ProfileServiceTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
 
         var result = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
         {
-            CurrentPassword = "Str0ng!Pass",
-            NewPassword = "New123!Pass"
+            CurrentPassword = "Str0ng!Pass1",
+            NewPassword = "New123!Pass1"
         });
 
         Assert.True(result.Success);
@@ -152,13 +203,13 @@ public sealed class ProfileServiceTests
         var login = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         Assert.True(login.Success);
 
         var result = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
         {
-            CurrentPassword = "Str0ng!Pass",
+            CurrentPassword = "Str0ng!Pass1",
             NewPassword = "weak"
         });
 
@@ -167,7 +218,7 @@ public sealed class ProfileServiceTests
         Assert.Contains(
             "Password must contain an uppercase letter, lowercase letter, number, and special character.",
             result.Errors);
-        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass"));
+        Assert.True(await fx.UserManager.CheckPasswordAsync(user, "Str0ng!Pass1"));
         Assert.True((await fx.AuthService.GetSessionAsync(login.Data!.RefreshToken)).Success);
     }
 
@@ -179,20 +230,20 @@ public sealed class ProfileServiceTests
         var first = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         var second = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         Assert.True(first.Success);
         Assert.True(second.Success);
 
         var result = await fx.Service.ChangePasswordAsync(user.Id, new ChangePasswordRequest
         {
-            CurrentPassword = "Str0ng!Pass",
-            NewPassword = "New123!Pass"
+            CurrentPassword = "Str0ng!Pass1",
+            NewPassword = "New123!Pass1"
         });
 
         Assert.True(result.Success);
@@ -210,12 +261,12 @@ public sealed class ProfileServiceTests
         var oldPasswordLogin = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         var newPasswordLogin = await fx.AuthService.LoginAsync(new LoginRequest
         {
             Email = "user@example.com",
-            Password = "New123!Pass"
+            Password = "New123!Pass1"
         });
         Assert.False(oldPasswordLogin.Success);
         Assert.True(newPasswordLogin.Success);
@@ -253,7 +304,7 @@ public sealed class ProfileServiceTests
         fx.Service.RegisterAsync(new RegisterAccountRequest
         {
             Email = email,
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Candidate",
             AccountType = AccountType.Candidate
         });

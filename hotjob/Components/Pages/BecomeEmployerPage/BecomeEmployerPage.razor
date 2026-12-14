@@ -10,6 +10,7 @@
 @using hotjob.Services.Account
 @using hotjob.Services.Authentication
 @using hotjob.Services.Common
+@using hotjob.Models.Users
 @using hotjob.Services.Company
 @inject AuthSession AuthSession
 @inject IAccountService AccountService
@@ -195,9 +196,9 @@
                 }
             });
         }
-        catch (Exception exception) when (disposed && (exception is ObjectDisposedException or InvalidOperationException))
+        catch (Exception)
         {
-            // The circuit is gone; there is nothing left to update.
+            // The circuit is gone or the auth-state read faulted; there is nothing left to update: async void, nothing may escape.
         }
     }
 
@@ -276,10 +277,19 @@
             isLoading = true;
             isLoadingCompanies = true;
 
-            var retryState = await LoadOnceAsync(state, loadKey, currentUserId);
-
-            isInitializing = false;
-            isLoadingCompanies = false;
+            AuthenticationState? retryState;
+            try
+            {
+                retryState = await LoadOnceAsync(state, loadKey, currentUserId);
+            }
+            finally
+            {
+                // LoadOnceAsync excludes OperationCanceledException; a fault here must not
+                // strand the flags or every later notification becomes a pending no-op.
+                isInitializing = false;
+                isLoading = false;
+                isLoadingCompanies = false;
+            }
             if (retryState is null || disposed)
             {
                 break;
@@ -317,26 +327,49 @@
         try
         {
             userId = currentUserId;
-            alreadyEmployer = state.User.IsInRole("Employer");
             loadedFor = loadKey;
+
+            // The loaded profile decides, not the role claim alone: a Rejected
+            // membership can upgrade again. With no employer row on file, fall
+            // back to the claim (role without a row cannot happen in normal flow).
+            var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
+            if (profile.Success && profile.Data!.Employer is { } employerProfile)
+            {
+                alreadyEmployer = employerProfile.MembershipStatus is MembershipStatus.Active or MembershipStatus.Pending;
+            }
+            else
+            {
+                alreadyEmployer = state.User.IsInRole("Employer");
+            }
+
+            if (profile.Success)
+            {
+                form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
+                form.Position = profile.Data.Candidate?.Position;
+            }
 
             if (!alreadyEmployer)
             {
-                var profile = await CircuitDbGate.RunAsync(() => AccountService.GetProfileAsync(currentUserId));
-                if (profile.Success)
+                var loadedCompanies = new List<CompanyListItemDto>();
+                var companiesPage = 1;
+                var companiesLoaded = false;
+                while (true)
                 {
-                    form.FullName = profile.Data!.Candidate?.FullName ?? profile.Data.Employer?.FullName ?? state.User.Identity?.Name ?? string.Empty;
-                    form.Position = profile.Data.Candidate?.Position;
-                }
+                    var pageNumber = companiesPage;
+                    var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = pageNumber }));
+                    if (!result.Success)
+                    {
+                        if (!companiesLoaded)
+                            message ??= "We could not load the companies you can join right now. You can still create a new company below.";
+                        break;
+                    }
 
-                var result = await CircuitDbGate.RunAsync(() => CompanyService.ListAsync(new CompanyListQuery { Page = 1 }));
-                if (result.Success)
-                {
-                    companies = result.Data!.Items;
-                }
-                else
-                {
-                    message ??= "We could not load the companies you can join right now. You can still create a new company below.";
+                    companiesLoaded = true;
+                    loadedCompanies.AddRange(result.Data!.Items);
+                    companies = loadedCompanies;
+                    if (loadedCompanies.Count >= result.Data.TotalCount || result.Data.Items.Count == 0)
+                        break;
+                    companiesPage++;
                 }
             }
 
@@ -433,9 +466,8 @@
             return;
         }
 
-        if (state.User.IsInRole("Employer"))
+        if (alreadyEmployer)
         {
-            alreadyEmployer = true;
             message = "You are already an employer.";
             return;
         }

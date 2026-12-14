@@ -24,6 +24,16 @@ public class ModelTrainingLog
     /// <summary>Whether this run's model is the one currently used for scoring.</summary>
     public bool IsActive { get; set; }
 
+    /// <summary>True when the run trained on synthetic demo data. Synthetic rows are excluded from training, so real runs are false.</summary>
+    public bool IsSynthetic { get; set; }
+
+    /// <summary>True only for logs written by current training code. Legacy logs (written before snapshot training) are untrusted: startup reconciliation retires them and their model file.</summary>
+    public bool IsTrusted { get; set; }
+
+    /// <summary>SHA-256 hex of the promoted model file. Reconciliation matches the serving file by content hash, so a copied file with fresh timestamps still matches its log.</summary>
+    [MaxLength(64)]
+    public string? ModelFileHash { get; set; }
+
     /// <summary>User who triggered the training run. Null for scheduled runs.</summary>
     public Users.ApplicationUser? TrainedBy { get; set; }
 }

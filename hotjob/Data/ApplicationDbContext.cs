@@ -76,6 +76,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Employer>().Property(x => x.IsActive).HasDefaultValue(true).HasSentinel(true);
 
         modelBuilder.Entity<Resume>().HasOne(x => x.Candidate).WithMany(x => x.Resumes).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
+        // One primary per candidate, portable to MySQL (no partial indexes there): a stored generated
+        // column carries CandidateId only for the primary row; NULLs stay distinct in the unique index.
+        // Backfill before migration: demote duplicate primaries per candidate (keep the earliest) first.
+        var primaryColumnSql = Database.ProviderName is { } provider && provider.Contains("MySql")
+            ? "CASE WHEN `IsPrimary` = 1 THEN `CandidateId` ELSE NULL END"
+            : "CASE WHEN \"IsPrimary\" = 1 THEN \"CandidateId\" ELSE NULL END";
+        modelBuilder.Entity<Resume>().Property(x => x.PrimaryCandidateId).HasComputedColumnSql(primaryColumnSql, stored: true);
+        modelBuilder.Entity<Resume>().HasIndex(x => x.PrimaryCandidateId).IsUnique();
         modelBuilder.Entity<Education>().HasOne(x => x.Resume).WithMany(x => x.Educations).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<WorkExperience>().HasOne(x => x.Resume).WithMany(x => x.WorkExperiences).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Cascade);
 
@@ -92,6 +100,14 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<JobPosting>().HasOne(x => x.ModeratedBy).WithMany().HasForeignKey(x => x.ModeratedByAdminId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMin).HasPrecision(18, 2);
         modelBuilder.Entity<JobPosting>().Property(x => x.SalaryMax).HasPrecision(18, 2);
+        // SQLite stores decimals as TEXT, so compare CASTed values there; MySQL compares decimals natively.
+        // Migrated databases get no enforcement until the consolidated migration lands; validate legacy
+        // rows first (salary range, rating 1-5, payment shape) or the migration will fail.
+        var salaryRangeSql = Database.ProviderName is { } salaryProvider && salaryProvider.Contains("MySql")
+            ? "SalaryMin IS NULL OR SalaryMax IS NULL OR SalaryMin <= SalaryMax"
+            : "SalaryMin IS NULL OR SalaryMax IS NULL OR CAST(SalaryMin AS REAL) <= CAST(SalaryMax AS REAL)";
+        modelBuilder.Entity<JobPosting>().ToTable(table =>
+            table.HasCheckConstraint("CK_JobPostings_SalaryRange", salaryRangeSql));
 
         modelBuilder.Entity<JobCategoryMapping>().HasKey(x => new { x.JobPostingId, x.JobCategoryId });
         modelBuilder.Entity<JobCategoryMapping>().HasOne(x => x.JobPosting).WithMany(x => x.CategoryMappings).HasForeignKey(x => x.JobPostingId).OnDelete(DeleteBehavior.Cascade);
@@ -118,6 +134,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Review>().HasOne(x => x.Candidate).WithMany(x => x.Reviews).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Review>().HasOne(x => x.DeletedBy).WithMany().HasForeignKey(x => x.DeletedByAdminId).OnDelete(DeleteBehavior.SetNull);
         modelBuilder.Entity<Review>().HasIndex(x => new { x.CompanyProfileId, x.CandidateId }).IsUnique();
+        modelBuilder.Entity<Review>().ToTable(table =>
+            table.HasCheckConstraint("CK_Reviews_RatingScore", "RatingScore >= 1 AND RatingScore <= 5"));
 
         modelBuilder.Entity<ReviewReport>().HasOne(x => x.Review).WithMany(x => x.Reports).HasForeignKey(x => x.ReviewId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<ReviewReport>().HasOne(x => x.Reporter).WithMany().HasForeignKey(x => x.ReporterUserId).OnDelete(DeleteBehavior.Cascade);
@@ -132,11 +150,20 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
 
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.IsRead });
         modelBuilder.Entity<Notification>().HasIndex(x => new { x.UserId, x.Kind, x.CreatedAt });
-        // ponytail: MySQL and SQLite both treat NULLs as distinct in a unique index, so the
-        // many notifications without a related job are unaffected. Job alerts have both
-        // values set, making (candidate, job) unique; the service also checks first.
+        // Portable JobAlert-only uniqueness: a stored generated column carries the job id
+        // for JobAlert rows and NULL for every other kind (NULLs stay distinct), so other
+        // kinds may repeat for the same job on MySQL and SQLite alike. The service also
+        // checks first. Migration DDL (MySQL): ADD COLUMN JobAlertJobKey int NULL
+        // GENERATED ALWAYS AS (CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId
+        // ELSE NULL END) STORED, drop the old (UserId, Kind, RelatedJobPostingId) unique
+        // index, then CREATE UNIQUE INDEX on (UserId, JobAlertJobKey).
         modelBuilder.Entity<Notification>()
-            .HasIndex(x => new { x.UserId, x.Kind, x.RelatedJobPostingId })
+            .Property(x => x.JobAlertJobKey)
+            .HasComputedColumnSql(
+                "CASE WHEN Kind = 'JobAlert' THEN RelatedJobPostingId ELSE NULL END",
+                stored: true);
+        modelBuilder.Entity<Notification>()
+            .HasIndex(x => new { x.UserId, x.JobAlertJobKey })
             .IsUnique();
         modelBuilder.Entity<Notification>()
             .HasOne(x => x.RelatedJob).WithMany().HasForeignKey(x => x.RelatedJobPostingId)
@@ -192,6 +219,12 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Payment>(payment =>
         {
             payment.Property(x => x.Amount).HasPrecision(18, 0);
+            // Purpose values: 0=EmployerPlan, 1=EmployerFeatured, 2=CandidatePremium. JobPostingId stays
+            // unrestricted for EmployerFeatured because deleting the job sets it null (SetNull FK below).
+            payment.ToTable(table => table.HasCheckConstraint("CK_Payments_PurposeShape",
+                "(Purpose = 0 AND CompanyProfileId IS NOT NULL AND PlanId IS NOT NULL AND CandidateId IS NULL AND JobPostingId IS NULL) " +
+                "OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) " +
+                "OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)"));
             payment.HasIndex(x => x.VnpTxnRef).IsUnique();
             payment.HasIndex(x => new { x.Status, x.PaidAt });
             payment.HasIndex(x => x.CompanyProfileId);

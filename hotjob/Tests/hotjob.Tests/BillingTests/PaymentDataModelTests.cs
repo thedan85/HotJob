@@ -32,7 +32,7 @@ public sealed class PaymentDataModelTests
 
     private static async Task<(string UserId, CompanyProfile Company)> SeedCompanyAsync(TestFixture fx, string email = "owner@example.com")
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var company = new CompanyProfile { CompanyName = $"Co {Guid.NewGuid():N}", Status = CompanyStatus.Approved };
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
@@ -165,11 +165,13 @@ public sealed class PaymentDataModelTests
     public async Task Payment_DuplicateVnpTxnRef_IsRejected()
     {
         await using var fx = await TestFixture.CreateAsync();
+        await SeedPlansAsync(fx);
+        var starter = await PlanAsync(fx, Plan.StarterCode);
         var (userId, company) = await SeedCompanyAsync(fx);
-        fx.Db.Payments.Add(NewPayment(userId, "TXN-1", company.Id));
+        fx.Db.Payments.Add(NewPayment(userId, "TXN-1", company.Id, planId: starter.Id));
         await fx.Db.SaveChangesAsync();
 
-        fx.Db.Payments.Add(NewPayment(userId, "TXN-1", company.Id));
+        fx.Db.Payments.Add(NewPayment(userId, "TXN-1", company.Id, planId: starter.Id));
 
         await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());
     }
@@ -243,8 +245,10 @@ public sealed class PaymentDataModelTests
     public async Task DeletingCompanyWithPayments_IsBlocked_AndHistorySurvives()
     {
         await using var fx = await TestFixture.CreateAsync();
+        await SeedPlansAsync(fx);
+        var starter = await PlanAsync(fx, Plan.StarterCode);
         var (userId, company) = await SeedCompanyAsync(fx);
-        fx.Db.Payments.Add(NewPayment(userId, "TXN-C", company.Id));
+        fx.Db.Payments.Add(NewPayment(userId, "TXN-C", company.Id, planId: starter.Id));
         await fx.Db.SaveChangesAsync();
 
         fx.Db.ChangeTracker.Clear();
@@ -260,8 +264,10 @@ public sealed class PaymentDataModelTests
     public async Task DeletingPayerUser_IsBlocked_AndHistorySurvives()
     {
         await using var fx = await TestFixture.CreateAsync();
+        await SeedPlansAsync(fx);
+        var starter = await PlanAsync(fx, Plan.StarterCode);
         var (userId, company) = await SeedCompanyAsync(fx);
-        fx.Db.Payments.Add(NewPayment(userId, "TXN-U", company.Id));
+        fx.Db.Payments.Add(NewPayment(userId, "TXN-U", company.Id, planId: starter.Id));
         await fx.Db.SaveChangesAsync();
 
         var user = await fx.UserManager.FindByIdAsync(userId);
@@ -281,7 +287,9 @@ public sealed class PaymentDataModelTests
         var candidate = new Candidate { UserId = user.Id, FullName = "Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
-        fx.Db.Payments.Add(NewPayment(user.Id, "TXN-D", candidateId: candidate.Id, purpose: PaymentPurpose.CandidatePremium));
+        await SeedPlansAsync(fx);
+        var premium = await PlanAsync(fx, Plan.PremiumMonthlyCode);
+        fx.Db.Payments.Add(NewPayment(user.Id, "TXN-D", candidateId: candidate.Id, planId: premium.Id, purpose: PaymentPurpose.CandidatePremium));
         await fx.Db.SaveChangesAsync();
 
         fx.Db.ChangeTracker.Clear();
@@ -330,8 +338,10 @@ public sealed class PaymentDataModelTests
     public async Task Payment_ConcurrentPendingToPaidClaim_OnlyFirstWriterWins()
     {
         await using var fx = await TestFixture.CreateAsync();
+        await SeedPlansAsync(fx);
+        var starter = await PlanAsync(fx, Plan.StarterCode);
         var (userId, company) = await SeedCompanyAsync(fx);
-        fx.Db.Payments.Add(NewPayment(userId, "TXN-R", company.Id));
+        fx.Db.Payments.Add(NewPayment(userId, "TXN-R", company.Id, planId: starter.Id));
         await fx.Db.SaveChangesAsync();
 
         var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(fx.Connection).Options;

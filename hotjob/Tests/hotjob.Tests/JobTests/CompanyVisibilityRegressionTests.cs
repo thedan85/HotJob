@@ -31,13 +31,13 @@ namespace hotjob.Tests.JobTests;
 /// </summary>
 public sealed class CompanyVisibilityRegressionTests
 {
-    private static JobService CreateJobService(TestFixture fx) => new(
+    private static JobService CreateJobService(TestFixture fx, TimeProvider? clock = null) => new(
         fx.Db,
-        new JobPostingRepository(fx.Db),
+        new JobPostingRepository(fx.Db, clock),
         new EntitlementService(fx.Db, TimeProvider.System),
         new StubJobAlertService(),
         NullLogger<JobService>.Instance,
-        TimeProvider.System);
+        clock ?? TimeProvider.System);
 
     private static CompanyProfile AddCompany(TestFixture fx, CompanyStatus status) =>
         new() { CompanyName = $"Visibility Co {Guid.NewGuid():N}", Status = status };
@@ -113,7 +113,7 @@ public sealed class CompanyVisibilityRegressionTests
         await fx.Db.SaveChangesAsync();
 
         var employerUser = await fx.SeedUserAsync(
-            $"guard-{companyStatus}-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Employer);
+            $"guard-{companyStatus}-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Employer);
         fx.Db.Employers.Add(new Employer
         {
             UserId = employerUser.Id,
@@ -123,7 +123,7 @@ public sealed class CompanyVisibilityRegressionTests
             IsOwner = true
         });
         var candidateUser = await fx.SeedUserAsync(
-            $"cand-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+            $"cand-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = candidateUser.Id, FullName = "Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -160,7 +160,7 @@ public sealed class CompanyVisibilityRegressionTests
         fx.Db.CompanyProfiles.Add(company);
         await fx.Db.SaveChangesAsync();
 
-        var user = await fx.SeedUserAsync($"history-{Guid.NewGuid():N}@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync($"history-{Guid.NewGuid():N}@example.com", "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "History Cand" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -281,6 +281,27 @@ public sealed class CompanyVisibilityRegressionTests
         Assert.Equal(1, savedAfter.Data.TotalCount);
         Assert.Equal(jobCount, await fx.Db.JobPostings.CountAsync());
         Assert.Equal(bookmarkCount, await fx.Db.SavedJobs.CountAsync());
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResume_UsesInjectedClock_ForVisibility()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(
+            fx, $"match-clock-{Guid.NewGuid():N}@example.com", ("C#", 3));
+        var skill = await MatchTestData.GetOrCreateSkillAsync(fx, "C#");
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, [(skill.Id, 10)], title: "Timed match");
+        job.ExpiryDate = new DateTime(2026, 6, 1);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var service = CreateJobService(fx, clock);
+
+        var result = await service.GetJobsMatchingResumeAsync(candidate.UserId, resume.Id, null, null, 1, 1, 20);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(job.Id, Assert.Single(result.Data!.Items).Id);
     }
 
     [Theory]
@@ -480,7 +501,7 @@ public sealed class CompanyVisibilityRegressionTests
     [InlineData(JobStatus.Expired, true)]
     [InlineData(JobStatus.Published, true)]
     [InlineData(JobStatus.Published, false)]
-    public async Task CompanyActivity_HidesAndRestoresSavedJobsAndAlertFeed_WithoutFilteringJobState(
+    public async Task CompanyActivity_HidesAndRestoresSavedOpenJobsAndAlertFeed(
         JobStatus status, bool expired)
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -511,11 +532,24 @@ public sealed class CompanyVisibilityRegressionTests
             fx.Db, new StubMatchScoreService(), Options.Create(new JobAlertsOptions()),
             TimeProvider.System, NullLogger<JobAlertService>.Instance);
 
+        // L52 semantics: only open jobs (Published + unexpired) appear in saved jobs.
+        var open = status == JobStatus.Published && !expired;
         var before = await jobs.GetSavedJobsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(status, Assert.Single(before.Data!.Items).Status);
+        if (open)
+        {
+            Assert.Equal(status, Assert.Single(before.Data!.Items).Status);
+        }
+        else
+        {
+            Assert.Empty(before.Data!.Items);
+            Assert.Equal(0, before.Data.TotalCount);
+        }
         var feedBefore = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(2, feedBefore.Data!.TotalCount);
-        Assert.Equal(1, feedBefore.Data.UnreadCount);
+        // M17: only Published, unexpired jobs keep their alerts visible; the legacy
+        // null-job alert always stays. Saved jobs above keep the company-only filter.
+        var alertVisible = status == JobStatus.Published && !expired;
+        Assert.Equal(alertVisible ? 2 : 1, feedBefore.Data!.TotalCount);
+        Assert.Equal(alertVisible ? 1 : 0, feedBefore.Data.UnreadCount);
 
         company.IsActive = false;
         await fx.Db.SaveChangesAsync();
@@ -532,16 +566,27 @@ public sealed class CompanyVisibilityRegressionTests
         await fx.Db.SaveChangesAsync();
 
         var restored = await jobs.GetSavedJobsAsync(candidate.UserId, 1, 20);
-        var item = Assert.Single(restored.Data!.Items);
-        Assert.Equal(1, restored.Data.TotalCount);
-        Assert.Equal(job.Id, item.JobId);
-        Assert.Equal(status, item.Status);
-        Assert.Equal(expiry, item.ExpiryDate);
-        Assert.Equal(savedAt, item.SavedAt);
+        if (open)
+        {
+            var item = Assert.Single(restored.Data!.Items);
+            Assert.Equal(1, restored.Data.TotalCount);
+            Assert.Equal(job.Id, item.JobId);
+            Assert.Equal(status, item.Status);
+            Assert.Equal(expiry, item.ExpiryDate);
+            Assert.Equal(savedAt, item.SavedAt);
+        }
+        else
+        {
+            Assert.Empty(restored.Data!.Items);
+            Assert.Equal(0, restored.Data.TotalCount);
+        }
         var feedRestored = await alerts.GetAlertsAsync(candidate.UserId, 1, 20);
-        Assert.Equal(2, feedRestored.Data!.TotalCount);
-        Assert.Equal(1, feedRestored.Data.UnreadCount);
-        Assert.Contains(feedRestored.Data.Alerts, row => row.Id == alert.Id && row.JobPostingId == job.Id);
+        Assert.Equal(alertVisible ? 2 : 1, feedRestored.Data!.TotalCount);
+        Assert.Equal(alertVisible ? 1 : 0, feedRestored.Data.UnreadCount);
+        if (alertVisible)
+        {
+            Assert.Contains(feedRestored.Data.Alerts, row => row.Id == alert.Id && row.JobPostingId == job.Id);
+        }
         Assert.Equal(1, await fx.Db.SavedJobs.CountAsync());
         Assert.Equal(2, await fx.Db.Notifications.CountAsync());
     }

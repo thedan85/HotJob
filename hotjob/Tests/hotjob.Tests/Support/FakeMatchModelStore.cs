@@ -16,8 +16,12 @@ public sealed class FakeMatchModelStore(string? version = null, double probabili
 
     public bool IsModelAvailable => ModelVersion is not null;
 
+    /// <summary>How many times a prediction was requested through this double.</summary>
+    public int PredictCallCount { get; private set; }
+
     public bool TryPredict(MatchFeatures features, out double probability)
     {
+        PredictCallCount++;
         probability = Probability;
         return ModelVersion is not null;
     }
@@ -25,4 +29,13 @@ public sealed class FakeMatchModelStore(string? version = null, double probabili
     public void Save(ITransformer model, DataViewSchema schema) => ModelVersion ??= "saved";
 
     public void Invalidate() => ModelVersion = null;
+
+    /// <summary>How many times the serving model was retired through this double.</summary>
+    public int RetireCallCount { get; private set; }
+
+    public void RetireServingModel()
+    {
+        RetireCallCount++;
+        ModelVersion = null;
+    }
 }

@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace hotjob.Services.Billing;
 
 /// <summary>Strongly-typed <c>Billing</c> configuration section.</summary>
-public sealed class BillingOptions
+public sealed class BillingOptions : IValidatableObject
 {
     public const string SectionName = "Billing";
 
@@ -18,4 +18,14 @@ public sealed class BillingOptions
     /// <summary>Lifetime of a VNPay checkout before it is marked expired.</summary>
     [Range(1, 120)]
     public int PaymentWindowMinutes { get; set; } = 15;
+
+    public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
+    {
+        if (FeaturedPrice != decimal.Truncate(FeaturedPrice))
+        {
+            yield return new ValidationResult(
+                "Billing:FeaturedPrice must be a whole number of VND.",
+                [nameof(FeaturedPrice)]);
+        }
+    }
 }

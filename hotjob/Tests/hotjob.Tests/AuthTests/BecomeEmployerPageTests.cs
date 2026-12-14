@@ -97,6 +97,33 @@ public sealed class BecomeEmployerPageTests
     }
 
     [Fact]
+    public async Task DirectLoadThenSignIn_LoadsAllCompanyPages()
+    {
+        await using var fixture = await TestFixture.CreateAsync();
+        for (var i = 1; i <= 21; i++)
+        {
+            fixture.Db.CompanyProfiles.Add(new CompanyProfile
+            {
+                CompanyName = $"Company {i:00}",
+                Status = CompanyStatus.Approved,
+                IsActive = true
+            });
+        }
+
+        await fixture.Db.SaveChangesAsync();
+        var user = await fixture.SeedUserAsync("joiner-many@example.com");
+
+        var ui = await AuthUiTestContext.CreateAsync(new AuthUiOptions { Fixture = fixture });
+        await using var context = ui;
+        await ui.RenderAsync(typeof(BecomeEmployerPage));
+        SignInAs(ui, fixture, user, AppRoles.Candidate);
+
+        // Page size is 20: the 21st company only appears if later pages load too.
+        var html = await WaitForHtmlContaining(ui, "Company 21");
+        Assert.Contains("Company 01", html);
+    }
+
+    [Fact]
     public async Task CompanyModeCards_RenderBothOptionsAndSwitchFields()
     {
         await using var fixture = await TestFixture.CreateAsync();

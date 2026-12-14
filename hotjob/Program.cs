@@ -26,6 +26,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using hotjob.Configuration;
+using System.Security.Cryptography;
 using hotjob.Services.Email;
 using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Account.EmailVerification;
@@ -41,7 +42,8 @@ builder.Services.AddSingleton<VerificationResendQueue>();
 builder.Services.AddSingleton(sp => new VerificationResendService(
     sp.GetRequiredService<VerificationResendQueue>(),
     new PasswordResetRateLimiter(sp.GetRequiredService<TimeProvider>()),
-    sp.GetRequiredService<PublicBaseUrlProvider>()));
+    sp.GetRequiredService<PublicBaseUrlProvider>(),
+    sp.GetRequiredService<ILogger<VerificationResendService>>()));
 builder.Services.AddHostedService<VerificationResendWorker>();
 
 builder.Services.AddRazorComponents()
@@ -100,7 +102,7 @@ builder.Services.AddSwaggerGen(options =>
     }
 });
 builder.Services.AddAuthorization();
-builder.Services.AddAuthorizationCore();
+builder.Services.AddAuthRateLimiter();
 builder.Services.AddCascadingAuthenticationState();
 builder.Services.AddHttpContextAccessor();
 builder.Services.Configure<SeedOptions>(
@@ -139,7 +141,7 @@ var jwtAudience = jwtSection["Audience"];
 builder.Services.AddIdentity<ApplicationUser, IdentityRole>(options =>
     {
         options.User.RequireUniqueEmail = true;
-        options.Password.RequiredLength = 6;
+        options.Password.RequiredLength = 12;
         options.Password.RequireDigit = true;
         options.Password.RequireUppercase = true;
         options.Password.RequireLowercase = true;
@@ -199,6 +201,8 @@ builder.Services.AddScoped<ICompanyRepository, CompanyRepository>();
 builder.Services.AddScoped<hotjob.Services.Company.ICompanyService, hotjob.Services.Company.CompanyService>();
 builder.Services.AddScoped<IJobService, JobService>();
 builder.Services.AddHostedService<hotjob.Services.Job.JobExpiryService>();
+builder.Services.AddHostedService<hotjob.Services.JobAlerts.JobAlertFanOutSweepService>();
+builder.Services.AddHostedService<hotjob.Services.Billing.PaymentExpiryService>();
 builder.Services.AddScoped<IApplicantService, ApplicantService>();
 builder.Services.AddScoped<IInterviewService, InterviewService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
@@ -211,16 +215,17 @@ builder.Services.AddResumeParsing(builder.Configuration);
 builder.Services.AddScoped<hotjob.Services.Candidate.IApplicationService, hotjob.Services.Candidate.ApplicationService>();
 builder.Services.AddSingleton<hotjob.Services.Candidate.ICvFileStorage>(services =>
     new hotjob.Services.Candidate.CvFileStorage(
-        Path.Combine(
-            builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
-            "uploads",
-            "cv"),
+        Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv"),
         services.GetRequiredService<ILogger<hotjob.Services.Candidate.CvFileStorage>>()));
 builder.Services.AddScoped<IAccountService, AccountService>();
 builder.Services.AddSingleton<hotjob.Services.Account.EmailChange.EmailChangeChallengeStore>();
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.EmailChangeEmail>();
 builder.Services.AddScoped<hotjob.Services.Account.EmailChange.IEmailChangeService, hotjob.Services.Account.EmailChange.EmailChangeService>();
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddSingleton<hotjob.Services.Authentication.CvDownloadTicketService>(services =>
+    new hotjob.Services.Authentication.CvDownloadTicketService(
+        services.GetRequiredService<IOptions<JwtOptions>>(),
+        services.GetRequiredService<TimeProvider>()));
 builder.Services.AddScoped<IAuthService, AuthService>();
 builder.Services.AddScoped<AuthSession>();
 builder.Services.AddScoped<HotJobAuthStateProvider>();
@@ -262,6 +267,28 @@ builder.Services.AddScoped<hotjob.Services.Admin.IReviewAdminService, hotjob.Ser
 
 var app = builder.Build();
 
+// CVs live in private storage now; move any legacy wwwroot uploads once so
+// no file remains reachable as a static asset.
+try
+{
+    var legacyRoot = Path.Combine(
+        builder.Environment.WebRootPath ?? Path.Combine(builder.Environment.ContentRootPath, "wwwroot"),
+        "uploads", "cv");
+    var privateRoot = Path.Combine(builder.Environment.ContentRootPath, "App_Data", "cv");
+    if (Directory.Exists(legacyRoot)
+        && !string.Equals(Path.GetFullPath(legacyRoot), Path.GetFullPath(privateRoot), StringComparison.OrdinalIgnoreCase))
+    {
+        LegacyCvMigrator.Migrate(legacyRoot, privateRoot);
+    }
+}
+catch (Exception exception)
+{
+    // Fail startup rather than serve with CVs still reachable as static files.
+    throw new InvalidOperationException(
+        "Legacy CV migration out of wwwroot failed; refusing to start with anonymously downloadable CVs.",
+        exception);
+}
+
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var services = scope.ServiceProvider;
@@ -271,27 +298,70 @@ await using (var scope = app.Services.CreateAsyncScope())
 
     await db.Database.MigrateAsync(cancellationToken);
 
+    try
+    {
+        var matchScoreService = services.GetRequiredService<hotjob.Services.ML.IMatchScoreService>();
+        if (matchScoreService is hotjob.Services.ML.MatchScoreService concreteMatchScoreService)
+        {
+            await concreteMatchScoreService.ReconcileModelFileAsync(cancellationToken);
+        }
+    }
+    catch (Exception exception) when (exception is not OperationCanceledException)
+    {
+        // Weighted coverage serves without a model; never crash-loop startup over it.
+        logger.LogCritical(exception, "Match model reconciliation failed; continuing startup without the model signal.");
+    }
+
     await DatabaseSeeder.SeedAsync(
         db,
         logger,
         cancellationToken);
-    await IdentitySeeder.SeedAsync(
+    // Roles always seed so a fresh database is usable (registration self-creates
+    // Candidate/Employer, but nobody creates Admin). Admin USERS are gated:
+    // Development, or a one-off production bootstrap - run once with
+    // Seed:Enabled=true and Seed__Admins__0__Email/__Password supplied from the
+    // environment, then restart with Seed:Enabled=false. The demo dataset
+    // (configured demo users fall back to known dev defaults if copied) seeds
+    // ONLY in Development: keep Seed:Demo passwords empty outside Development.
+    await IdentitySeeder.SeedRolesAsync(
         services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
+        logger,
+        cancellationToken);
+    var seedOptions = services.GetRequiredService<IOptions<SeedOptions>>().Value;
+    if (app.Environment.IsDevelopment() || seedOptions.Enabled)
+    {
+        await IdentitySeeder.SeedAsync(
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+                db,
+            seedOptions,
+            logger,
+            cancellationToken);
+    }
+    else
+    {
+        logger.LogInformation("Admin user seeding skipped: not Development and Seed:Enabled is false. For first-admin bootstrap, run once with Seed:Enabled=true.");
+    }
+
+    if (app.Environment.IsDevelopment())
+    {
+        await DemoSeeder.SeedAsync(
             db,
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
-    await DemoSeeder.SeedAsync(
-        db,
-        services.GetRequiredService<UserManager<ApplicationUser>>(),
-        services.GetRequiredService<RoleManager<IdentityRole>>(),
-        services.GetRequiredService<IOptions<SeedOptions>>().Value,
-        logger,
-        cancellationToken);
+            services.GetRequiredService<UserManager<ApplicationUser>>(),
+            services.GetRequiredService<RoleManager<IdentityRole>>(),
+            seedOptions,
+            logger,
+            cancellationToken,
+            seedCatalog: true);
+    }
 }
 
 // Configure the HTTP request pipeline.
+// Opt-in trusted-proxy handling (default off): enable ForwardedHeaders with
+// KnownProxies/KnownNetworks naming the actual proxy hops before any
+// proxied deploy. Never trust-all. Runs first so RemoteIpAddress is the
+// real client IP when rate limiting partitions by IP.
+app.UseAuthForwardedHeaders(builder.Configuration);
 if (!app.Environment.IsDevelopment())
 {
     app.UseWhen(
@@ -322,6 +392,8 @@ app.UseExceptionHandler();
 app.UseCors("Frontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseAuthEmailPartition();
+app.UseRateLimiter();
 app.UseAntiforgery();
 
 app.MapControllers();
@@ -341,3 +413,47 @@ app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
 app.Run();
+
+internal static class LegacyCvMigrator
+{
+    public static void Migrate(string legacyRoot, string privateRoot)
+    {
+        foreach (var legacyFile in Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories))
+        {
+            var destination = Path.Combine(privateRoot, Path.GetRelativePath(legacyRoot, legacyFile));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (!File.Exists(destination))
+            {
+                File.Move(legacyFile, destination);
+            }
+            else if (SameContentHash(destination, legacyFile))
+            {
+                // Destination was already migrated by an earlier partial run:
+                // verify by SHA256 (same length is not enough), then remove
+                // the anonymously served copy.
+                File.Delete(legacyFile);
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"CV migration destination already exists with different content: {destination}");
+            }
+        }
+
+        if (Directory.EnumerateFiles(legacyRoot, "*", SearchOption.AllDirectories).Any())
+            throw new InvalidOperationException("Legacy CV files remain under wwwroot after migration.");
+    }
+
+    private static bool SameContentHash(string firstPath, string secondPath)
+    {
+        if (new FileInfo(firstPath).Length != new FileInfo(secondPath).Length)
+            return false;
+        return HashFile(firstPath).AsSpan().SequenceEqual(HashFile(secondPath));
+    }
+
+    private static byte[] HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SHA256.HashData(stream);
+    }
+}

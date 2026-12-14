@@ -1,3 +1,6 @@
+using System.Reflection;
+using System.Security.Claims;
+using hotjob.Components.Pages.Admin;
 using hotjob.Data;
 using hotjob.DTOs.Employer;
 using hotjob.Models;
@@ -14,7 +17,9 @@ using hotjob.Services.JobAlerts;
 using hotjob.Services.ML;
 using hotjob.Services.Notifications;
 using hotjob.Tests.Support;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -293,7 +298,7 @@ public sealed class MatchScoreSemanticsTests
         await using var fx = await TestFixture.CreateAsync();
         using var temp = new TempModelDirectory();
         var clock = new FakeTimeProvider(Start);
-        var owner = await fx.SeedUserAsync("task5-hr@example.com", "Str0ng!Pass", AppRoles.Employer);
+        var owner = await fx.SeedUserAsync("task5-hr@example.com", "Str0ng!Pass1", AppRoles.Employer);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         fx.Db.Employers.Add(new Employer
         {
@@ -411,6 +416,86 @@ public sealed class MatchScoreSemanticsTests
         var application = await MatchTestData.CreateApplicationAsync(
             fx, job, resume, candidate, ApplicationStatus.Pending);
         return (application.Id, job.Id, resume.Id);
+    }
+
+    [Fact]
+    public void DisplayedPercentages_AreFloored_NotRounded()
+    {
+        var jobs = ReadSource("hotjob/Components/Pages/Jobs.razor");
+        var detail = ReadSource("hotjob/Components/Pages/JobDetail.razor");
+        var recommended = ReadSource("hotjob/Components/Pages/RecommendedJobs.razor");
+        var interviews = ReadSource("hotjob/Components/Pages/Employer/Interviews.razor");
+
+        // 59.6% must display as 59%, matching the raw threshold comparisons (default 60).
+        Assert.Contains("Math.Floor(match)", jobs);
+        Assert.DoesNotContain("match.ToString(", jobs);
+        Assert.Contains("Math.Floor(matchScore.MatchPercentage)", detail);
+        Assert.DoesNotContain("matchScore.MatchPercentage.ToString(\"0\")", detail);
+        Assert.Contains("Math.Floor(job.MatchPercentage.Value)", recommended);
+        Assert.DoesNotContain("job.MatchPercentage.Value:0", recommended);
+        Assert.Contains("Math.Floor(a.MatchPercentage.Value)", interviews);
+        Assert.DoesNotContain("a.MatchPercentage.Value.ToString(\"0\")", interviews);
+
+        // Badge classes and the alert notification share the same floored display
+        // value (69.6 shows 69 and does not earn the 70+ badge), while eligibility
+        // thresholds keep comparing the raw percentage.
+        var alerts = ReadSource("hotjob/Services/JobAlerts/JobAlertService.cs");
+        Assert.Contains("Math.Floor(score)", alerts);
+        Assert.Contains("MatchBadgeClass(Math.Floor(match))", jobs);
+        Assert.Contains("Math.Floor(job.MatchPercentage.Value) : null", recommended);
+    }
+
+    [Fact]
+    public void AdminModel_KnownActiveLogWithoutServingModel_IsNotReportedActive()
+    {
+        var adminModel = ReadSource("hotjob/Components/Pages/Admin/AdminModel.razor");
+
+        Assert.Contains("IsModelAvailable", adminModel);
+        Assert.Contains("Not serving", adminModel);
+    }
+
+    // P7 (AdminModel half): the endpoint authorization gate must reject anonymous
+    // and non-admin prerender requests before the component (and its training-log
+    // load) executes. The component-type policy is the same one
+    // AuthorizationMiddleware evaluates for the /admin/model endpoint.
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(AppRoles.Candidate, false)]
+    [InlineData(AppRoles.Employer, false)]
+    [InlineData(AppRoles.Admin, true)]
+    public async Task AdminModel_EndpointPolicy_OnlyAdminsPass(string? role, bool expected)
+    {
+        var authorizeData = typeof(AdminModel).GetCustomAttributes<AuthorizeAttribute>(inherit: true).ToList();
+        Assert.Contains(authorizeData, attribute => attribute.Roles == AppRoles.Admin);
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAuthorization();
+        await using var provider = services.BuildServiceProvider();
+        var policyProvider = provider.GetRequiredService<IAuthorizationPolicyProvider>();
+        var authorizationService = provider.GetRequiredService<IAuthorizationService>();
+        var policy = await AuthorizationPolicy.CombineAsync(policyProvider, authorizeData);
+        Assert.NotNull(policy);
+
+        var principal = role is null
+            ? new ClaimsPrincipal(new ClaimsIdentity())
+            : new ClaimsPrincipal(new ClaimsIdentity(
+                [new Claim(ClaimTypes.Role, role)], "TestJwt"));
+        var result = await authorizationService.AuthorizeAsync(principal, resource: null, policy!);
+        Assert.Equal(expected, result.Succeeded);
+    }
+
+    [Fact]
+    public void Docs_DescribeCoveragePrimarySemantics()
+    {
+        var spec = ReadSource("docs/specs/ml-matchscore.md");
+        var synthetic = ReadSource("docs/ml-synthetic-training.md");
+
+        Assert.Contains("skill-coverage:v1", spec);
+        Assert.DoesNotContain("nhân 100 ra MatchPercentage", spec);
+        Assert.DoesNotContain("AlgorithmUsed là FastTreeBinary", spec);
+        Assert.DoesNotContain("Calculated with the trained ML model (FastTreeBinary)", synthetic);
+        Assert.Contains("skill coverage", synthetic, StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ReadSource(string relativePath)

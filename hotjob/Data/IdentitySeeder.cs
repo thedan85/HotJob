@@ -1,5 +1,6 @@
 using hotjob.Models.Users;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
 namespace hotjob.Data;
@@ -16,6 +17,9 @@ public static class AppRoles
 public sealed class SeedOptions
 {
     public const string SectionName = "Seed";
+
+    /// <summary>Explicit opt-in to identity/demo seeding outside Development.</summary>
+    public bool Enabled { get; set; }
 
     public List<SeedAdminAccount> Admins { get; set; } = [];
 
@@ -73,16 +77,7 @@ public static class IdentitySeeder
 
         try
         {
-            foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
-                {
-                    var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
-                    result.ThrowIfFailed();
-                    logger.LogInformation("Created role {Role}.", role);
-                }
-            }
+            await SeedRolesAsync(roleManager, logger, cancellationToken).ConfigureAwait(false);
 
             // The legacy single-admin settings are honoured alongside the Admins list
             // (they were previously shadowed whenever the list was non-empty).
@@ -104,7 +99,8 @@ public static class IdentitySeeder
                          !string.IsNullOrWhiteSpace(admin.Email) &&
                          !string.IsNullOrWhiteSpace(admin.Password)))
             {
-                if (await userManager.FindByEmailAsync(adminSeed.Email).ConfigureAwait(false) is null)
+                var existingAdmin = await userManager.FindByEmailAsync(adminSeed.Email).ConfigureAwait(false);
+                if (existingAdmin is null)
                 {
                     var admin = new ApplicationUser
                     {
@@ -115,6 +111,12 @@ public static class IdentitySeeder
                     (await userManager.CreateAsync(admin, adminSeed.Password).ConfigureAwait(false)).ThrowIfFailed();
                     (await userManager.AddToRoleAsync(admin, AppRoles.Admin).ConfigureAwait(false)).ThrowIfFailed();
                     logger.LogInformation("Seeded admin account {Email}.", adminSeed.Email);
+                }
+                else if (!await userManager.IsInRoleAsync(existingAdmin, AppRoles.Admin).ConfigureAwait(false))
+                {
+                    // Repair a crash between CreateAsync and AddToRoleAsync.
+                    await EnsureRoleAsync(userManager, dbContext, existingAdmin, AppRoles.Admin, logger, adminSeed.Email).ConfigureAwait(false);
+                    logger.LogInformation("Repaired missing Admin role for {Email}.", adminSeed.Email);
                 }
             }
 
@@ -146,6 +148,29 @@ public static class IdentitySeeder
                 await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 logger.LogInformation("Seeded candidate account {Email}.", seed.CandidateEmail);
             }
+            else
+            {
+                // Repair a crash between CreateAsync, AddToRoleAsync and the profile insert.
+                if (!await userManager.IsInRoleAsync(candidateUser, AppRoles.Candidate).ConfigureAwait(false))
+                {
+                    await EnsureRoleAsync(userManager, dbContext, candidateUser, AppRoles.Candidate, logger, seed.CandidateEmail).ConfigureAwait(false);
+                }
+                if (!await dbContext.Candidates.AnyAsync(c => c.UserId == candidateUser.Id, cancellationToken).ConfigureAwait(false))
+                {
+                    dbContext.Candidates.Add(new Candidate { UserId = candidateUser.Id, FullName = "Demo Candidate" });
+                    try
+                    {
+                        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                        logger.LogInformation("Repaired missing candidate profile for {Email}.", seed.CandidateEmail);
+                    }
+                    catch (DbUpdateException)
+                    {
+                        // Another instance seeded the profile concurrently; the unique UserId index kept one row.
+                        dbContext.ChangeTracker.Clear();
+                        logger.LogWarning("Candidate profile repair for {Email} raced another instance; continuing.", seed.CandidateEmail);
+                    }
+                }
+            }
         }
         catch (OperationCanceledException)
         {
@@ -155,6 +180,52 @@ public static class IdentitySeeder
         {
             logger.LogError(ex, "Identity seeding failed.");
             throw;
+        }
+    }
+
+    // Multi-instance startup: a rival instance may add the role between our check and insert.
+    // Duplicate-role results and unique violations there are success-equivalent, not startup failures.
+    private static async Task EnsureRoleAsync(
+        UserManager<ApplicationUser> userManager, ApplicationDbContext dbContext, ApplicationUser user, string role, ILogger logger, string email)
+    {
+        try
+        {
+            var result = await userManager.AddToRoleAsync(user, role).ConfigureAwait(false);
+            if (!result.Succeeded
+                && result.Errors.Any(error => error.Code == "UserAlreadyInRole"
+                    || error.Description.Contains("already", StringComparison.OrdinalIgnoreCase)))
+            {
+                logger.LogWarning("Role {Role} for {Email} was added by a concurrent instance; continuing.", role, email);
+                return;
+            }
+            result.ThrowIfFailed();
+        }
+        catch (DbUpdateException)
+        {
+            // A failed role insert can leave a poisoned tracked user that poisons the next SaveChanges.
+            dbContext.ChangeTracker.Clear();
+            logger.LogWarning("Role repair for {Email} raced another instance; continuing.", email);
+        }
+    }
+
+    /// <summary>Creates the application roles if missing. Safe to run in every environment.</summary>
+    public static async Task SeedRolesAsync(
+        RoleManager<IdentityRole> roleManager,
+        ILogger logger,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(roleManager);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        foreach (var role in new[] { AppRoles.Admin, AppRoles.Candidate, AppRoles.Employer })
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await roleManager.RoleExistsAsync(role).ConfigureAwait(false))
+            {
+                var result = await roleManager.CreateAsync(new IdentityRole(role)).ConfigureAwait(false);
+                result.ThrowIfFailed();
+                logger.LogInformation("Created role {Role}.", role);
+            }
         }
     }
 

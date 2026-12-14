@@ -6,6 +6,7 @@ using hotjob.Services.Account.PasswordRecovery;
 using hotjob.Services.Account.EmailVerification;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace hotjob.Controllers;
 
@@ -107,9 +108,10 @@ public sealed class AccountController(IAccountService accountService) : Controll
     /// <summary>Register a Candidate or Employer account. Employer joins an existing company (CompanyProfileId) or creates one (CompanyName).</summary>
     /// <response code="201">Created. Returns user id, profile flags, company id.</response>
     /// <response code="400">Validation failed (email, password rules, company selection).</response>
-    /// <response code="409">Email or company name already exists.</response>
+    /// <response code="409">Company name already exists.</response>
     [HttpPost("register")]
     [AllowAnonymous]
+    [EnableRateLimiting("auth")]
     [ProducesResponseType(typeof(RegisteredAccountResponse), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(IReadOnlyList<string>), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(IReadOnlyList<string>), StatusCodes.Status409Conflict)]
@@ -163,6 +165,7 @@ public sealed class AccountController(IAccountService accountService) : Controll
             ServiceErrorType.Conflict => new ConflictObjectResult(result.Errors),
             ServiceErrorType.NotFound => new NotFoundObjectResult(result.Errors),
             ServiceErrorType.Unauthorized => new UnauthorizedObjectResult(result.Errors),
+            ServiceErrorType.ServiceUnavailable => new ObjectResult(result.Errors) { StatusCode = StatusCodes.Status503ServiceUnavailable },
             _ => new BadRequestObjectResult(result.Errors)
         };
 }

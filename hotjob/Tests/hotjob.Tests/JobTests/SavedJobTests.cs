@@ -13,13 +13,13 @@ namespace hotjob.Tests.JobTests;
 
 public sealed class SavedJobTests
 {
-    private static JobService CreateService(TestFixture fx) =>
+    private static JobService CreateService(TestFixture fx, TimeProvider? clock = null) =>
         new(
             fx.Db,
             new JobPostingRepository(fx.Db),
             new EntitlementService(fx.Db, TimeProvider.System),
             new StubJobAlertService(),
-            NullLogger<JobService>.Instance, TimeProvider.System);
+            NullLogger<JobService>.Instance, clock ?? TimeProvider.System);
 
     private static async Task<Candidate> SeedCandidateAsync(TestFixture fx) =>
         (await MatchTestData.CreateCandidateAsync(fx, $"{Guid.NewGuid():N}@example.com")).Candidate;
@@ -78,6 +78,27 @@ public sealed class SavedJobTests
     }
 
     [Fact]
+    public async Task SaveJob_UsesInjectedClock_ForVisibilityAndSavedAt()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var candidate = await SeedCandidateAsync(fx);
+        var jobId = await SeedJobAsync(fx);
+        // Expiry after the fake "now" but before the real one: visibility proves the injected clock.
+        var seeded = await fx.Db.JobPostings.SingleAsync(j => j.Id == jobId);
+        seeded.ExpiryDate = new DateTime(2026, 6, 1);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        var fakeNow = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var service = CreateService(fx, new FakeTimeProvider(fakeNow));
+
+        var saved = await service.SaveJobAsync(candidate.UserId, jobId);
+
+        Assert.True(saved.Success, string.Join("; ", saved.Errors));
+        var row = await fx.Db.SavedJobs.AsNoTracking().SingleAsync();
+        Assert.Equal(fakeNow.UtcDateTime, row.SavedAt);
+    }
+
+    [Fact]
     public async Task SaveDraftJob_ReturnsNotFound()
     {
         await using var fx = await TestFixture.CreateAsync();
@@ -133,6 +154,29 @@ public sealed class SavedJobTests
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.NotFound, result.ErrorType);
         Assert.Equal(0, await fx.Db.SavedJobs.CountAsync());
+    }
+
+    [Fact]
+    public async Task GetSavedJobs_ExcludesJobSentBackForReview()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var candidate = await SeedCandidateAsync(fx);
+        var jobId = await SeedJobAsync(fx);
+        var service = CreateService(fx);
+        Assert.True((await service.SaveJobAsync(candidate.UserId, jobId)).Success);
+
+        // The employer edits the posting; it leaves Published for re-review.
+        var job = fx.Db.JobPostings.Single(j => j.Id == jobId);
+        job.Title = "Unreviewed new title";
+        job.Status = JobStatus.PendingApproval;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var list = await service.GetSavedJobsAsync(candidate.UserId, 1, 20);
+
+        Assert.True(list.Success, string.Join("; ", list.Errors));
+        Assert.Equal(0, list.Data!.TotalCount);
+        Assert.Empty(list.Data.Items);
     }
 
     [Fact]

@@ -30,7 +30,7 @@ internal static class MatchTestData
         string email,
         params (string Name, int Years)[] skills)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = "Match Candidate" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -61,7 +61,7 @@ internal static class MatchTestData
 
     public static async Task<Employer> CreateEmployerAsync(TestFixture fx, int companyId, string email)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Employer);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Employer);
         var employer = new Employer
         {
             UserId = user.Id,

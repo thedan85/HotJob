@@ -469,7 +469,7 @@ public sealed class MembershipNotificationTests
     [Theory]
     [InlineData("owner")]
     [InlineData("admin")]
-    public async Task InactiveEmployerTarget_StillNotifiesActiveUser(string path)
+    public async Task InactiveEmployerTarget_RejectStillNotifiesActiveUser(string path)
     {
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
         var team = await SeedTeamAsync(fx, memberEmployerActive: false);
@@ -477,10 +477,12 @@ public sealed class MembershipNotificationTests
         Detach(fx);
         var push = new RecordingBroadcaster();
 
+        // A deactivated employer cannot be approved (it must be reactivated first), but a
+        // rejection decision still notifies the active user who owns the account.
         ServiceResult result;
         if (path == "owner")
             result = await OwnerService(fx, new FakeTimeProvider(Clock), push)
-                .ApproveMemberAsync(team.OwnerId, team.MemberId);
+                .RejectMemberAsync(team.OwnerId, team.MemberId);
         else
             result = await AdminService(fx, new FakeTimeProvider(Clock), push)
                 .RejectAsync(team.MemberId, adminId!, PrivateReason);

@@ -20,6 +20,9 @@ public class Resume
 
     public bool IsPrimary { get; set; }
 
+    /// <summary>Stored generated column: CandidateId when primary, else null. Never set in code; unique index enforces one primary per candidate on MySQL and SQLite.</summary>
+    public int? PrimaryCandidateId { get; set; }
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Candidate owning this resume.</summary>

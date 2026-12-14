@@ -1,3 +1,4 @@
+using System.Text.Json;
 using hotjob.Data;
 using hotjob.DTOs.ML;
 using hotjob.Models.Application;
@@ -5,7 +6,10 @@ using hotjob.Models.Job;
 using hotjob.Models.Resume;
 using hotjob.Models.Users;
 using hotjob.Services.Common;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.EntityFrameworkCore;
 
 namespace hotjob.Services.ML;
@@ -29,6 +33,8 @@ public sealed class SyntheticMatchTrainingService(
     UserManager<ApplicationUser> userManager,
     IMatchScoreService matchScoreService,
     TimeProvider timeProvider,
+    IWebHostEnvironment environment,
+    IConfiguration configuration,
     ILogger<SyntheticMatchTrainingService> logger) : ISyntheticMatchTrainingService
 {
     private const int CandidateCount = 14;
@@ -42,13 +48,21 @@ public sealed class SyntheticMatchTrainingService(
         string? trainedByUserId,
         CancellationToken cancellationToken = default)
     {
+        // Defence in depth: the HTTP endpoint checks the same guard, but no direct
+        // service caller may seed demo rows outside Development with the flag on.
+        if (!environment.IsDevelopment()
+            || !configuration.GetValue<bool>("DevTools:SyntheticTrainingEnabled"))
+        {
+            return ServiceResult<SyntheticMatchTrainingResultDto>.Fail(
+                ServiceErrorType.Validation,
+                "Synthetic training is available only in Development with DevTools:SyntheticTrainingEnabled enabled.");
+        }
+
         var jobs = await dbContext.JobPostings
             .AsNoTracking()
-            .Where(job => job.Status != JobStatus.Closed
-                && job.Status != JobStatus.Expired
+            .Where(job => job.Status == JobStatus.Published
                 && job.JobSkills.Any())
-            .OrderBy(job => job.Status == JobStatus.Published ? 0 : 1)
-            .ThenBy(job => job.Id)
+            .OrderBy(job => job.Id)
             .Take(RequiredJobs)
             .Select(job => new
             {
@@ -56,6 +70,9 @@ public sealed class SyntheticMatchTrainingService(
                 job.ExperienceRequired,
                 SkillIds = job.JobSkills.OrderBy(skill => skill.SkillId)
                     .Select(skill => skill.SkillId)
+                    .ToList(),
+                Skills = job.JobSkills.OrderBy(skill => skill.SkillId)
+                    .Select(skill => new { skill.SkillId, skill.ImportanceWeight, skill.MinYears })
                     .ToList()
             })
             .ToListAsync(cancellationToken);
@@ -175,6 +192,26 @@ public sealed class SyntheticMatchTrainingService(
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
+        var syntheticResumeIds = resumesByCandidate.Values.Select(resume => resume.Id).ToList();
+        var syntheticSkillRows = await dbContext.ResumeSkills
+            .AsNoTracking()
+            .Where(skill => syntheticResumeIds.Contains(skill.ResumeId))
+            .Select(skill => new
+            {
+                skill.ResumeId,
+                skill.SkillId,
+                SkillName = skill.Skill.Name,
+                skill.YearsOfExperience
+            })
+            .ToListAsync(cancellationToken);
+        var skillsByResumeId = syntheticSkillRows
+            .GroupBy(skill => skill.ResumeId)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderBy(skill => skill.SkillId)
+                    .Select(skill => new SnapshotSkill(skill.SkillId, skill.SkillName, skill.YearsOfExperience))
+                    .ToArray());
+
         var existingApplications = await dbContext.Applications
             .Where(application => candidateIds.Contains(application.CandidateId))
             .Select(application => new { application.CandidateId, application.JobPostingId })
@@ -201,6 +238,18 @@ public sealed class SyntheticMatchTrainingService(
                     continue;
                 }
 
+                var resumeSnapshot = new ResumeSnapshot(
+                    resume.Title,
+                    resume.Summary,
+                    resume.FileUrl,
+                    [],
+                    [],
+                    skillsByResumeId.GetValueOrDefault(resume.Id, []));
+                var jobSnapshot = new JobSnapshot(
+                    job.ExperienceRequired,
+                    job.Skills
+                        .Select(skill => new JobSnapshotSkill(skill.SkillId, skill.ImportanceWeight, skill.MinYears))
+                        .ToArray());
                 dbContext.Applications.Add(new Application
                 {
                     JobPostingId = job.Id,
@@ -208,7 +257,10 @@ public sealed class SyntheticMatchTrainingService(
                     CandidateId = candidate.Id,
                     CurrentStatus = status,
                     AppliedAt = now,
-                    SnapshotSummary = "Synthetic application created by the dev-only ML seed."
+                    SnapshotSummary = "Synthetic application created by the dev-only ML seed.",
+                    SnapshotJson = JsonSerializer.Serialize(resumeSnapshot),
+                    JobSnapshotJson = JsonSerializer.Serialize(jobSnapshot),
+                    IsSynthetic = true
                 });
                 applicationCreated++;
             }

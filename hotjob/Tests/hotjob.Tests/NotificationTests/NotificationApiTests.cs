@@ -321,6 +321,9 @@ public sealed class NotificationApiTests
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
         var admin = await fx.SeedUserAsync(
             $"route-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        // "All" targets candidate/employer inboxes only; seed one real recipient.
+        await fx.SeedUserAsync(
+            $"route-candidate-{Guid.NewGuid():N}@example.com", role: AppRoles.Candidate);
         await using var app = await CreateAppAsync(fx);
         using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
 
@@ -451,6 +454,8 @@ public sealed class NotificationApiTests
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: NamedConnection());
         var admin = await fx.SeedUserAsync(
             $"padded-admin-{Guid.NewGuid():N}@example.com", role: AppRoles.Admin);
+        await fx.SeedUserAsync(
+            $"padded-candidate-{Guid.NewGuid():N}@example.com", role: AppRoles.Candidate);
         await using var app = await CreateAppAsync(fx);
         using var client = CreateClient(app, admin.Id, AppRoles.Admin, admin.Email);
         var paddedTitle = " " + new string('a', 200) + " ";

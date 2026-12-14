@@ -23,6 +23,9 @@ public sealed class MatchTrainingRow
 
     /// <summary>1 when the resume has every required skill, else 0.</summary>
     public float HasAllRequired { get; set; }
+
+    /// <summary>Candidate id the row came from. Grouping key for the train/test split only; never a feature.</summary>
+    public int GroupId { get; set; }
 }
 
 /// <summary>Prediction produced by the FastTree binary classifier.</summary>
@@ -56,6 +59,9 @@ public interface IMatchModelStore
 
     /// <summary>Drops the in-memory model so the next call reloads it from disk.</summary>
     void Invalidate();
+
+    /// <summary>Quarantines the serving model file and drops the in-memory model (retired/untrusted run).</summary>
+    void RetireServingModel();
 }
 
 /// <summary>
@@ -68,6 +74,7 @@ public sealed class MatchModelStore : IMatchModelStore
     private readonly ILogger<MatchModelStore> logger;
     private readonly object sync = new();
     private ITransformer? model;
+    private PredictionEngine<MatchTrainingRow, MatchPrediction>? predictionEngine;
     private string? modelVersion;
     private bool loadAttempted;
 
@@ -122,8 +129,10 @@ public sealed class MatchModelStore : IMatchModelStore
 
             try
             {
-                using var engine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
-                var prediction = engine.Predict(new MatchTrainingRow
+                // ponytail: one engine per loaded model under the lock; creating one per call
+                // serialised every score behind engine setup. Recreated only on load/save/invalidate.
+                predictionEngine ??= mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
+                var prediction = predictionEngine.Predict(new MatchTrainingRow
                 {
                     MatchedWeightRatio = (float)features.MatchedWeightRatio,
                     MatchedCountRatio = (float)features.MatchedCountRatio,
@@ -138,8 +147,13 @@ public sealed class MatchModelStore : IMatchModelStore
                 // ponytail: a model that loaded but cannot predict is treated like a corrupt
                 // file — log once and let every caller use the weighted rule.
                 logger.LogWarning(exception, "Match model at {ModelPath} could not score; using weighted rule.", ModelFilePath);
+                predictionEngine?.Dispose();
+                predictionEngine = null;
                 model = null;
                 modelVersion = null;
+                // Leave the latch unset so the next call reloads from disk instead of
+                // staying disabled for the life of the process after one transient failure.
+                loadAttempted = false;
                 return false;
             }
         }
@@ -156,17 +170,32 @@ public sealed class MatchModelStore : IMatchModelStore
             }
 
             var temporaryPath = $"{ModelFilePath}.{Guid.NewGuid():N}.tmp";
+            PredictionEngine<MatchTrainingRow, MatchPrediction>? newEngine = null;
             try
             {
                 using (var stream = File.Create(temporaryPath))
                 {
                     mlContext.Model.Save(trainedModel, schema, stream);
+                    // Flush to disk before the rename so a power loss cannot leave a
+                    // truncated file visible under the final name.
+                    stream.Flush(true);
                 }
 
+                // Build the engine before replacing the file: if this fails, the old
+                // file and the old in-memory model stay consistent with each other.
+                newEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(trainedModel);
                 File.Move(temporaryPath, ModelFilePath, overwrite: true);
+                predictionEngine?.Dispose();
+                predictionEngine = newEngine;
+                newEngine = null;
                 model = trainedModel;
                 modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
                 loadAttempted = true;
+            }
+            catch
+            {
+                newEngine?.Dispose();
+                throw;
             }
             finally
             {
@@ -182,9 +211,48 @@ public sealed class MatchModelStore : IMatchModelStore
     {
         lock (sync)
         {
+            predictionEngine?.Dispose();
+            predictionEngine = null;
             model = null;
             modelVersion = null;
             loadAttempted = false;
+        }
+    }
+
+    public void RetireServingModel()
+    {
+        lock (sync)
+        {
+            predictionEngine?.Dispose();
+            predictionEngine = null;
+            model = null;
+            modelVersion = null;
+            loadAttempted = false;
+
+            if (!File.Exists(ModelFilePath))
+            {
+                return;
+            }
+
+            // Quarantine instead of delete so an operator can inspect or restore it.
+            var quarantinePath = $"{ModelFilePath}.retired-{DateTime.UtcNow.Ticks:x}";
+            try
+            {
+                File.Move(ModelFilePath, quarantinePath);
+                logger.LogWarning("Retired match model at {ModelPath}; quarantined to {QuarantinePath}.", ModelFilePath, quarantinePath);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(exception, "Could not quarantine retired match model at {ModelPath}; deleting it.", ModelFilePath);
+                try
+                {
+                    File.Delete(ModelFilePath);
+                }
+                catch (Exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // ponytail: nothing else safe to do; the in-memory model is already dropped.
+                }
+            }
         }
     }
 
@@ -195,9 +263,9 @@ public sealed class MatchModelStore : IMatchModelStore
             return;
         }
 
-        loadAttempted = true;
         if (!File.Exists(ModelFilePath))
         {
+            // Stay unlatched: a model file added later must be picked up on the next call.
             return;
         }
 
@@ -205,10 +273,16 @@ public sealed class MatchModelStore : IMatchModelStore
         {
             model = mlContext.Model.Load(ModelFilePath, out _);
             modelVersion = VersionFor(File.GetLastWriteTimeUtc(ModelFilePath));
+            predictionEngine?.Dispose();
+            predictionEngine = null;
+            predictionEngine = mlContext.Model.CreatePredictionEngine<MatchTrainingRow, MatchPrediction>(model);
+            loadAttempted = true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             logger.LogWarning(exception, "Match model at {ModelPath} is unreadable; using weighted rule.", ModelFilePath);
+            predictionEngine?.Dispose();
+            predictionEngine = null;
             model = null;
             modelVersion = null;
         }

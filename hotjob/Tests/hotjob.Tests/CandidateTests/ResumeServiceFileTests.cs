@@ -1,3 +1,4 @@
+using hotjob.Tests.Support.ResumeParsing;
 using System.Text.Json;
 using hotjob.Models.Application;
 using hotjob.Services.Candidate;
@@ -29,7 +30,7 @@ public sealed partial class ResumeServiceTests
         var originalUrl = await UploadPdfAsync(service, userId, created.Data!.Id);
         await AddSnapshotAsync(fx, candidateId, created.Data.Id, originalUrl, snapshotKind);
 
-        await using var content = new MemoryStream("%PDF-1.4 replacement"u8.ToArray());
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
         var result = await service.UploadFileAsync(userId, created.Data.Id, "new.pdf", content.Length, content);
 
         Assert.True(result.Success);
@@ -166,7 +167,7 @@ public sealed partial class ResumeServiceTests
         Assert.Equal(originalJson, unchanged.SnapshotJson);
         Assert.Equal(originalSnapshotUrl, unchanged.SnapshotFileUrl);
         if (keepFile)
-            Assert.Equal("%PDF-1.4 attachment", await File.ReadAllTextAsync(files.PathFor(url)));
+            Assert.StartsWith("%PDF-", await File.ReadAllTextAsync(files.PathFor(url)));
     }
 
     [Theory]
@@ -237,7 +238,7 @@ public sealed partial class ResumeServiceTests
         Assert.True(await fx.Db.Resumes.AsNoTracking().AnyAsync(row => row.Id == created.Data.Id));
         Assert.Equal(originalJson, (await fx.Db.Applications.AsNoTracking().SingleAsync()).SnapshotJson);
         Assert.Equal(url, (await fx.Db.Applications.AsNoTracking().SingleAsync()).SnapshotFileUrl);
-        Assert.Equal("%PDF-1.4 attachment", await File.ReadAllTextAsync(files.PathFor(url)));
+        Assert.StartsWith("%PDF-", await File.ReadAllTextAsync(files.PathFor(url)));
     }
 
     [Fact]
@@ -271,7 +272,7 @@ public sealed partial class ResumeServiceTests
         var url = await UploadPdfAsync(originalService, userId, created.Data!.Id);
         var logger = new CleanupLogger();
         var service = new ResumeService(fx.Db, new FailingCleanupStorage(false, storage), TimeProvider.System, logger);
-        await using var replacement = new MemoryStream("%PDF-1.4 replacement"u8.ToArray());
+        await using var replacement = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
 
         var result = await service.UploadFileAsync(userId, created.Data.Id, "new.pdf", replacement.Length, replacement);
 
@@ -309,15 +310,141 @@ public sealed partial class ResumeServiceTests
         Assert.DoesNotContain("sensitive", warning);
     }
 
-    private sealed class FailingCleanupStorage(bool canceled, ICvFileStorage? inner = null) : ICvFileStorage
+
+    [Fact]
+    public async Task RemoveResumeFileAsync_IgnoresMalformedSnapshotsOfOtherCandidates()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "owner-filter@example.test");
+        var (_, otherCandidateId) = await SeedCandidateAsync(fx, "other-filter@example.test");
+        var service = NewService(fx, files.Root);
+        var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+        var url = await UploadPdfAsync(service, userId, created.Data!.Id);
+        fx.Db.Applications.Add(new Application
+        {
+            CandidateId = otherCandidateId,
+            ResumeId = created.Data.Id,
+            JobPostingId = await SeedJobAsync(fx),
+            SnapshotJson = "{broken " + url
+        });
+        await fx.Db.SaveChangesAsync();
+
+        var result = await service.RemoveResumeFileAsync(userId, created.Data.Id);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False(File.Exists(files.PathFor(url)));
+    }
+
+    [Fact]
+    public async Task UploadFileAsync_DisabledCandidate_IsUnauthorized()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, "disabled-upload@example.test");
+        var service = NewService(fx, files.Root);
+        var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+        var user = await fx.UserManager.FindByIdAsync(userId);
+        user!.IsActive = false;
+        await fx.UserManager.UpdateAsync(user);
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("cv"));
+
+        var result = await service.UploadFileAsync(userId, created.Data!.Id, "cv.pdf", content.Length, content);
+
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Unauthorized, result.ErrorType);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UploadFileAsync_DrainDeleteFailure_KeepsPlainRetry_UnlessDeleteSucceeded(bool deleteSucceeds)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        using var files = new TestCvDirectory();
+        var (userId, _) = await SeedCandidateAsync(fx, deleteSucceeds ? "drain-ok@example.test" : "drain-fail@example.test");
+        var real = new CvFileStorage(files.Root, Microsoft.Extensions.Logging.Abstractions.NullLogger<CvFileStorage>.Instance);
+        var storage = new DrainStorage(real, deleteSucceeds);
+        var service = new ResumeService(fx.Db, storage, TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ResumeService>.Instance);
+        var created = await service.CreateAsync(userId, await SimpleInputAsync(fx, "CV"));
+        var url = await UploadPdfAsync(service, userId, created.Data!.Id);
+        var resume = await fx.Db.Resumes.FindAsync(created.Data.Id);
+        resume!.FileUrl = null;
+        await fx.Db.SaveChangesAsync();
+        storage.Pending.Add("recheck:" + url);
+
+        await using var replacement = new MemoryStream(ResumeDocumentFactory.Pdf("replacement"));
+        var result = await service.UploadFileAsync(userId, created.Data.Id, "new.pdf", replacement.Length, replacement);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        if (deleteSucceeds)
+        {
+            Assert.Contains(url, storage.Completed);
+            Assert.DoesNotContain(url, storage.Pending);
+            Assert.False(File.Exists(files.PathFor(url)));
+        }
+        else
+        {
+            Assert.DoesNotContain(url, storage.Completed);
+            Assert.Contains(url, storage.Pending);
+            Assert.True(File.Exists(files.PathFor(url)));
+        }
+    }
+    private sealed class DrainStorage(ICvFileStorage inner, bool deleteSucceeds) : ICvFileStorage
+    {
+        public List<string> Pending { get; } = [];
+        public List<string> Completed { get; } = [];
+
+        public Task<ServiceResult<string>> SaveAsync(
+            int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
+            inner.SaveAsync(candidateId, fileName, length, content, cancellationToken);
+
+        public async Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            if (deleteSucceeds)
+                return await inner.DeleteAsync(relativeUrl, cancellationToken);
+            // Mirrors real CvFileStorage: an IO failure records a plain retry entry.
+            Pending.Add(relativeUrl!);
+            return false;
+        }
+
+        public bool TryResolvePath(string? relativeUrl, out string fullPath) =>
+            inner.TryResolvePath(relativeUrl, out fullPath);
+
+        public Task RecordPendingDeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            if (!string.IsNullOrWhiteSpace(relativeUrl))
+                Pending.Add("recheck:" + relativeUrl);
+            return Task.CompletedTask;
+        }
+
+        public Task<IReadOnlyList<string>> ReadPendingRecheckUrlsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<string>>(Pending
+                .Where(line => line.StartsWith("recheck:", StringComparison.Ordinal))
+                .Select(line => line["recheck:".Length..])
+                .Distinct(StringComparer.Ordinal).ToList());
+
+        public Task CompletePendingRecheckAsync(string? relativeUrl, CancellationToken cancellationToken = default)
+        {
+            Completed.Add(relativeUrl!);
+            Pending.RemoveAll(line => string.Equals(line, relativeUrl, StringComparison.Ordinal)
+                || string.Equals(line, "recheck:" + relativeUrl, StringComparison.Ordinal));
+            return Task.CompletedTask;
+        }
+    }
+        private sealed class FailingCleanupStorage(bool canceled, ICvFileStorage? inner = null) : ICvFileStorage
     {
         public Task<ServiceResult<string>> SaveAsync(
             int candidateId, string? fileName, long length, Stream content, CancellationToken cancellationToken = default) =>
             inner?.SaveAsync(candidateId, fileName, length, content, cancellationToken)
                 ?? throw new NotSupportedException();
 
-        public Task DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
+        public Task<bool> DeleteAsync(string? relativeUrl, CancellationToken cancellationToken = default) =>
             throw (canceled ? new OperationCanceledException("sensitive") : new IOException("sensitive"));
+
+        public bool TryResolvePath(string? relativeUrl, out string fullPath) =>
+            inner?.TryResolvePath(relativeUrl, out fullPath) ?? throw new NotSupportedException();
     }
 
     private sealed class CleanupLogger : ILogger<ResumeService>
@@ -336,7 +463,7 @@ public sealed partial class ResumeServiceTests
 
     private static async Task<string> UploadPdfAsync(ResumeService service, string userId, int resumeId)
     {
-        await using var content = new MemoryStream("%PDF-1.4 attachment"u8.ToArray());
+        await using var content = new MemoryStream(ResumeDocumentFactory.Pdf("attachment"));
         var result = await service.UploadFileAsync(userId, resumeId, "cv.pdf", content.Length, content);
         Assert.True(result.Success, string.Join("; ", result.Errors));
         return result.Data!.FileUrl!;

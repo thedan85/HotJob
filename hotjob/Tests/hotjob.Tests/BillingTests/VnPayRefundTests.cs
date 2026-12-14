@@ -17,7 +17,8 @@ public sealed class VnPayRefundTests
     {
         TmnCode = "TESTCODE",
         HashSecret = Secret,
-        ApiUrl = ApiUrl
+        ApiUrl = ApiUrl,
+        ReturnUrl = "https://localhost:5001/api/vnpay/return"
     };
 
     private static Payment PaidPayment() => new()
@@ -83,6 +84,18 @@ public sealed class VnPayRefundTests
             request["vnp_RequestId"], "2.1.0", "refund", "TESTCODE", "02", "HJ261128010203abcdef1234", "50000000",
             "14600001", "20261128080203", "admin-id", "20261129100000", "127.0.0.1", "Hoan tien HJ261128010203abcdef1234");
         Assert.Equal(VnPayService.ComputeHash(data, Secret), request["vnp_SecureHash"]);
+    }
+
+    [Fact]
+    public void BuildRefundRequest_ReusesPersistedRequestId()
+    {
+        var service = new VnPayService(Options.Create(Config()));
+        var payment = PaidPayment();
+        payment.VnpRefundRequestId = "0123456789abcdef0123456789abcdef";
+
+        var request = service.BuildRefundRequest(payment, "admin-id", Now);
+
+        Assert.Equal("0123456789abcdef0123456789abcdef", request["vnp_RequestId"]);
     }
 
     [Fact]

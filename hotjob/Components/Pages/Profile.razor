@@ -16,6 +16,7 @@
 @inject AuthenticationStateProvider AuthenticationStateProvider
 @inject HotJobAuthStateProvider AuthStateProvider
 @inject AuthSession AuthSession
+@inject hotjob.Services.Authentication.CvDownloadTicketService DownloadTickets
 @inject IJSRuntime JS
 @inject IAccountService AccountService
 @inject IResumeService ResumeService
@@ -233,12 +234,12 @@ else
                                     <label class="cv-icon-button cv-upload" title="Upload CV file">
                                         <span aria-hidden="true">@(uploadingResumeId == resume.Id ? "…" : "↑")</span>
                                         <span class="visually-hidden">Upload a CV file for @resume.Title</span>
-                                        <InputFile OnChange="args => UploadAsync(resume.Id, args)" accept=".pdf,.doc,.docx"
+                                        <InputFile OnChange="args => UploadAsync(resume.Id, args)" accept=".pdf,.docx"
                                                    class="cv-file-input" disabled="@(uploadingResumeId is not null || isRemovingResumeFile)" />
                                     </label>
                                     @if (resume.FileUrl is not null)
                                     {
-                                        <a class="profile-btn profile-btn-secondary profile-btn-small" href="@resume.FileUrl" target="_blank" rel="noopener noreferrer" aria-label="View CV @resume.Title">View CV</a>
+                                        <a class="profile-btn profile-btn-secondary profile-btn-small" href="@DownloadTickets.UrlFor(AuthSession.Tokens?.UserId, AuthSession.Tokens?.StampFingerprint, resume.FileUrl)" target="_blank" rel="noopener noreferrer" aria-label="View CV @resume.Title">View CV</a>
                                     }
                                     @if (pendingDeleteId != resume.Id)
                                     {
@@ -469,14 +470,21 @@ else
 
     private async void OnAuthenticationStateChanged(Task<AuthenticationState> task)
     {
-        var state = await task;
-        if (state.User.Identity?.IsAuthenticated == true)
+        try
         {
-            await InvokeAsync(async () =>
+            var state = await task;
+            if (state.User.Identity?.IsAuthenticated == true)
             {
-                await LoadAsync();
-                StateHasChanged();
-            });
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception)
+        {
+            // A faulted auth-state task or load must not tear down the circuit: async void, nothing may escape.
         }
     }
 

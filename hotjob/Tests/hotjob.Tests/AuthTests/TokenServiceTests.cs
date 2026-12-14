@@ -62,6 +62,28 @@ public sealed class TokenServiceTests
     }
 
     [Fact]
+    public void CreateAccessToken_UsesInjectedClock()
+    {
+        var fakeNow = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        var clock = new FakeTimeProvider(fakeNow);
+        var service = new TokenService(Options.Create(new JwtOptions
+        {
+            SecretKey = "test-secret-key-at-least-32-chars-long",
+            Issuer = "HotJobTest",
+            Audience = "HotJobTestClient",
+            AccessTokenMinutes = 60,
+            RefreshTokenDays = 7
+        }), clock);
+
+        var token = service.CreateAccessToken(new ApplicationUser { Id = "u", Email = "u@e.c" }, [], out var expiresAt);
+
+        Assert.Equal(fakeNow.UtcDateTime.AddMinutes(60), expiresAt);
+        var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
+        Assert.Equal(fakeNow.UtcDateTime, jwt.ValidFrom);
+        Assert.Equal(fakeNow.UtcDateTime.AddMinutes(60), jwt.ValidTo);
+    }
+
+    [Fact]
     public void GenerateRefreshToken_IsUnique_AndUrlSafe()
     {
         var service = CreateService();
@@ -100,7 +122,7 @@ public sealed class TokenServiceTests
         var register = await fx.Service.RegisterAsync(new DTOs.Authentication.RegisterAccountRequest
         {
             Email = "pipeline@example.com",
-            Password = "Str0ng!Pass",
+            Password = "Str0ng!Pass1",
             FullName = "Pipeline User",
             AccountType = DTOs.Authentication.AccountType.Candidate
         });
@@ -116,7 +138,7 @@ public sealed class TokenServiceTests
         var login = await fx.AuthService.LoginAsync(new DTOs.Authentication.LoginRequest
         {
             Email = "pipeline@example.com",
-            Password = "Str0ng!Pass"
+            Password = "Str0ng!Pass1"
         });
         Assert.True(login.Success, string.Join("; ", login.Errors));
         Assert.Contains(AppRoles.Candidate, login.Data!.Roles);

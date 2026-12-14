@@ -31,6 +31,10 @@ public sealed class RegistrationVerificationDelivery(
             var user = await users.FindByIdAsync(userId);
             if (user is null || !user.IsActive || user.EmailConfirmed || string.IsNullOrWhiteSpace(user.Email))
                 return false;
+            // Rotate first so links mailed earlier stop validating.
+            var stampResult = await users.UpdateSecurityStampAsync(user);
+            if (!stampResult.Succeeded) return false;
+
             var raw = await users.GenerateEmailConfirmationTokenAsync(user);
             var token = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(raw));
             var link = EmailVerificationLink.Build(baseUrl, user.Id, token);

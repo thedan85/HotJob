@@ -35,7 +35,7 @@ public sealed class CandidateServiceTests
 
     private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(TestFixture fx, string email)
     {
-        var user = await fx.SeedUserAsync(email, "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync(email, "Str0ng!Pass1", AppRoles.Candidate);
         var candidate = new Candidate { UserId = user.Id, FullName = $"Name {email}" };
         fx.Db.Candidates.Add(candidate);
         await fx.Db.SaveChangesAsync();
@@ -172,7 +172,7 @@ public sealed class CandidateServiceTests
     public async Task GetMyApplications_NoCandidateProfile_NotFound()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("ghost@example.com", "Str0ng!Pass1", AppRoles.Candidate);
 
         var result = await Service(fx).GetMyApplicationsAsync(user.Id);
 
@@ -396,7 +396,7 @@ public sealed class CandidateServiceTests
     public async Task GetMyApplicationsPage_NoCandidateProfile_NotFound()
     {
         await using var fx = await TestFixture.CreateAsync();
-        var user = await fx.SeedUserAsync("ghost-page@example.com", "Str0ng!Pass", AppRoles.Candidate);
+        var user = await fx.SeedUserAsync("ghost-page@example.com", "Str0ng!Pass1", AppRoles.Candidate);
 
         var result = await Service(fx).GetMyApplicationsPageAsync(
             user.Id, new MyApplicationsQuery());

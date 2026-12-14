@@ -71,7 +71,8 @@ public sealed class PasswordResetRequestTests
             Assert.Contains("1 hour", message.Body);
             Assert.Contains("&amp;token=", message.Body);
             var link = WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Match(message.Body, "href=\"([^\"]+)\"").Groups[1].Value);
-            var query = QueryHelpers.ParseQuery(new Uri(link).Query);
+            Assert.Empty(new Uri(link).Query);
+            var query = QueryHelpers.ParseQuery(new Uri(link).Fragment.TrimStart('#'));
             Assert.Equal(email, query["email"]);
             var token = System.Text.Encoding.UTF8.GetString(WebEncoders.Base64UrlDecode(query["token"].ToString()));
             Assert.True(await fx.UserManager.VerifyUserTokenAsync(user!,
@@ -141,6 +142,25 @@ public sealed class PasswordResetRequestTests
     }
 
     [Fact]
+    public async Task Request_QueueFull_LogsDroppedEnqueue()
+    {
+        var sender = new FakeEmailSender();
+        var log = new RecordingLogger<PasswordResetService>();
+        await using var fx = await RecoveryFixture.CreateAsync(sender, services =>
+            services.AddSingleton<ILogger<PasswordResetService>>(log));
+        var service = fx.GetService<IPasswordResetService>();
+        var queue = fx.GetService<PasswordResetQueue>();
+        for (var i = 0; i < 100; i++) queue.TryEnqueue(new("full@example.test", "https://example.test/"));
+
+        var result = await service.RequestPasswordResetAsync("valid@example.test", "https://example.test/");
+
+        Assert.True(result.Success);
+        Assert.Equal(PasswordResetService.RequestNotice, result.Data);
+        Assert.Contains(log.Messages, message => message.Contains("queue full", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("valid@example.test", log.Text);
+    }
+
+    [Fact]
     public async Task ConfiguredLifetime_IsAppliedToIdentityAndEmail()
     {
         var sender = new FakeEmailSender();
@@ -158,7 +178,7 @@ public sealed class PasswordResetRequestTests
             await fx.GetService<PasswordResetDelivery>().DeliverAsync(job, CancellationToken.None);
         var message = Assert.Single(sender.Messages);
         Assert.Contains("30 minutes", message.Body);
-        Assert.Contains("https://public.example/app/reset-password?", message.Body);
+        Assert.Contains("https://public.example/app/reset-password#", message.Body);
         Assert.DoesNotContain("fallback.test", message.Body);
     }
 

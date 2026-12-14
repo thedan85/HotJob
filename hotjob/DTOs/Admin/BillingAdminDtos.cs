@@ -51,6 +51,10 @@ public sealed record AdminPaymentListItemDto(
     /// <summary>A real VNPay purchase that is still Paid can be refunded.</summary>
     public bool CanRefund =>
         Status == nameof(PaymentStatus.Paid) && !IsManualGrant && Amount > 0 && !string.IsNullOrEmpty(VnpTransactionNo);
+
+    /// <summary>A refund stuck in Refunding (crash/timeout) can be resumed with its persisted request id.</summary>
+    public bool CanResumeRefund =>
+        Status == nameof(PaymentStatus.Refunding) && !IsManualGrant && Amount > 0 && !string.IsNullOrEmpty(VnpTransactionNo);
 }
 
 public sealed record AdminPlanDto(
