@@ -230,10 +230,8 @@ public sealed class BillingService(
         var configuredTmnCode = vnPay.TmnCode;
         var merchantMismatch = !string.IsNullOrEmpty(configuredTmnCode)
             && !string.Equals(callback.TmnCode, configuredTmnCode, StringComparison.Ordinal);
-        // VNPay 2.1.0 sends vnp_CurrCode on the payment request but not on the
-        // return/IPN payload, so only reject a currency that was actually sent.
-        var currencyMismatch = !string.IsNullOrEmpty(callback.CurrCode)
-            && !string.Equals(callback.CurrCode, "VND", StringComparison.OrdinalIgnoreCase);
+        var currencyMismatch = !string.Equals(
+            callback.CurrCode, "VND", StringComparison.OrdinalIgnoreCase);
         if (merchantMismatch || currencyMismatch)
         {
             logger.LogWarning(
