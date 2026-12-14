@@ -1,3 +1,4 @@
+using System.Data;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
@@ -440,7 +441,7 @@ public sealed class CompanyAdminService(
                 {
                     // Rejecting/suspending the company takes its jobs off the market: close
                     // their open applications (and scheduled interviews) in this transaction.
-                    // The helper locks the affected job rows first, so an application landing
+                    // The helper locks all company job rows first, so an application landing
                     // concurrently cannot survive the company decision.
                     candidateIds = await JobClosure.RejectOpenApplicationsForCompanyAsync(
                         dbContext, original.Id, closureActorUserId, closureHistoryNote, now, cancellationToken);
@@ -465,7 +466,10 @@ public sealed class CompanyAdminService(
                     AuditTargetTypes.Company,
                     original.Id.ToString(),
                     auditDetail);
-            }, cancellationToken);
+            }, cancellationToken,
+            // READ COMMITTED so the cascade's post-lock application projection sees rows an
+            // ApplyAsync committed while waiting for a job lock, not a stale REPEATABLE READ view.
+            closureHistoryNote is null ? null : IsolationLevel.ReadCommitted);
         }
         catch (DbUpdateConcurrencyException) when (lostRace)
         {

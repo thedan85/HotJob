@@ -551,6 +551,73 @@ public sealed class EmployerJobCrudTests
         Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
     }
 
+    // shortcut: shared-cache SQLite serializes writers at database level rather than row
+    // level, so this proves committed-closer visibility but not MySQL row-lock waits;
+    // upgrade to a two-connection MySQL race test when MySQL test infrastructure exists.
+    [Theory]
+    [InlineData("skills")]
+    [InlineData("categories")]
+    public async Task Assign_WhenCloserCommitsWhileWaitingForJobLock_RejectsAndKeepsClosed(string kind)
+    {
+        var connectionString =
+            $"Data Source=assign-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        fx.Db.ChangeTracker.Clear();
+
+        // Closer on its own connection: lock + Closed inside a transaction it holds open.
+        var closerOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).Options;
+        await using var closerDb = new ApplicationDbContext(closerOptions);
+        await using var closerTx = await closerDb.Database.BeginTransactionAsync();
+        await JobClosure.LockJobRowAsync(closerDb, jobId, default);
+        await closerDb.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Closed));
+
+        var assignOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).Options;
+        await using var assignDb = new ApplicationDbContext(assignOptions);
+        var assignSvc = new JobService(
+            assignDb,
+            new JobPostingRepository(assignDb),
+            new EntitlementService(assignDb, TimeProvider.System),
+            new StubJobAlertService(),
+            NullLogger<JobService>.Instance,
+            TimeProvider.System);
+        var assignTask = Task.Run(() => kind == "skills"
+            ? assignSvc.AssignSkillsAsync(userId, jobId,
+                new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] })
+            : assignSvc.AssignCategoriesAsync(userId, jobId,
+                new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] }));
+
+        await Task.Delay(500);
+        Assert.False(assignTask.IsCompleted, "Assign finished while the closer held the job lock.");
+        await closerTx.CommitAsync();
+
+        var result = await assignTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(result.Success);
+        Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+        Assert.Contains(JobStatus.Closed.ToString(), string.Join("; ", result.Errors));
+
+        // The closer committed independently: the assign rollback must not undo it.
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills).Include(job => job.CategoryMappings)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal(JobStatus.Closed, stored.Status);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+        Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
+    }
+
     [Fact]
     public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
     {

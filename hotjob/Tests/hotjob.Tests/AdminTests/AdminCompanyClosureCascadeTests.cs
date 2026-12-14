@@ -1,11 +1,15 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.Models;
 using hotjob.Models.Application;
 using hotjob.Models.Job;
 using hotjob.Models.Users;
-using hotjob.Services.Job;
+using hotjob.Services.Admin;
+using hotjob.Services.Candidate;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace hotjob.Tests.AdminTests;
 
@@ -90,68 +94,86 @@ public sealed class AdminCompanyClosureCascadeTests
         Assert.DoesNotContain(notifications, n => n.UserId == offeredCandidate.UserId);
     }
 
+    // shortcut: SQLite shared-cache has no row locks or REPEATABLE READ read views, so this
+    // two-context race cannot reproduce the MySQL snapshot/lock behaviour exactly; upgrade
+    // to a two-connection MySQL integration test when MySQL test infrastructure exists.
     [Fact]
-    public async Task CompanyCascade_ApplicationLandingDuringCascade_IsClosedAfterJobLock()
+    public async Task DeactivateCompany_ApplicationCommittedDuringDecision_IsClosed()
     {
-        // Shared-cache SQLite: two contexts, two connections, one database. The apply-side
-        // transaction touch-locks the job row (mirroring ApplyAsync), inserts a new
-        // application and stays uncommitted; the cascade must wait on that lock, then see
-        // and close the new application instead of finishing on a stale fresh query.
         var connectionString =
-            $"Data Source=company-cascade-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+            $"Data Source=company-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
         var adminId = await SignInAdminAsync(fx);
         var company = await MatchTestData.CreateCompanyAsync(fx);
+        var owner = await MatchTestData.CreateEmployerAsync(fx, company.Id, "owner@example.com");
         var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Backend dev");
-        var (existingCandidate, existingResume) = await MatchTestData.CreateCandidateAsync(fx, "existing@example.com", ("C#", 2));
-        var (raceCandidate, raceResume) = await MatchTestData.CreateCandidateAsync(fx, "race@example.com", ("C#", 3));
-        var existing = await MatchTestData.CreateApplicationAsync(
-            fx, job, existingResume, existingCandidate, ApplicationStatus.Pending);
+        var (candidate, resume) = await MatchTestData.CreateCandidateAsync(fx, "race@example.com", ("C#", 2));
         fx.Db.ChangeTracker.Clear();
 
+        // Real ApplyAsync, paused by the gate immediately after it touch-locks the job row
+        // inside its transaction (company share lock already taken). The job has no
+        // pre-existing application, so only the lock ordering can save this application.
+        var gate = new GateAfterJobLockInterceptor();
         var applyOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString)
-            .Options;
+            .UseSqlite(connectionString).AddInterceptors(gate).Options;
         await using var applyDb = new ApplicationDbContext(applyOptions);
-        await using var applyTx = await applyDb.Database.BeginTransactionAsync();
-        await JobClosure.LockJobRowAsync(applyDb, job.Id, job.ExpiryDate, default);
-        var raceApp = new Application
-        {
-            JobPostingId = job.Id,
-            ResumeId = raceResume.Id,
-            CandidateId = raceCandidate.Id,
-            CurrentStatus = ApplicationStatus.Pending
-        };
-        applyDb.Applications.Add(raceApp);
-        await applyDb.SaveChangesAsync();
-        var raceAppId = raceApp.Id;
+        var applySvc = new ApplicationService(applyDb, TimeProvider.System, NullLogger<ApplicationService>.Instance);
+        var applyTask = Task.Run(() => applySvc.ApplyAsync(candidate.UserId, job.Id, resume.Id, null));
+        await gate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        var cascadeOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString)
-            .Options;
-        await using var cascadeDb = new ApplicationDbContext(cascadeOptions);
-        var cascade = Task.Run(async () =>
-        {
-            await using var cascadeTx = await cascadeDb.Database.BeginTransactionAsync();
-            var ids = await JobClosure.RejectOpenApplicationsForCompanyAsync(
-                cascadeDb, company.Id, adminId, ApplicationHistoryNotes.CompanyDeactivatedByAdmin, DateTime.UtcNow, default);
-            await cascadeDb.SaveChangesAsync();
-            await cascadeTx.CommitAsync();
-            return ids;
-        });
-
+        var companyOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(connectionString).Options;
+        await using var companyDb = new ApplicationDbContext(companyOptions);
+        var companySvc = new CompanyAdminService(
+            companyDb,
+            new AdminAuditService(companyDb, fx.HttpContextAccessor, fx.AuthStateProvider),
+            NullLogger<CompanyAdminService>.Instance,
+            TimeProvider.System);
+        var companyTask = Task.Run(() => companySvc.DeactivateAsync(company.Id, adminId, "Fraud reports."));
         await Task.Delay(500);
-        Assert.False(cascade.IsCompleted, "Cascade finished before the apply transaction committed; it did not wait on the job lock.");
-        await applyTx.CommitAsync();
+        Assert.False(companyTask.IsCompleted, "Company decision finished while ApplyAsync held its locks.");
+        gate.Release.TrySetResult();
 
-        var candidateIds = await cascade.WaitAsync(TimeSpan.FromSeconds(30));
-        Assert.Contains(existingCandidate.UserId, candidateIds);
-        Assert.Contains(raceCandidate.UserId, candidateIds);
+        var applyResult = await applyTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(applyResult.Success, string.Join("; ", applyResult.Errors));
+        var companyResult = await companyTask.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.True(companyResult.Success, string.Join("; ", companyResult.Errors));
 
         fx.Db.ChangeTracker.Clear();
-        var applications = await fx.Db.Applications.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.CurrentStatus);
-        Assert.Equal(ApplicationStatus.Rejected, applications[existing.Id]);
-        Assert.Equal(ApplicationStatus.Rejected, applications[raceAppId]);
-        Assert.Equal(2, await fx.Db.ApplicationStatusHistories.CountAsync());
+        var app = Assert.Single(await fx.Db.Applications.AsNoTracking()
+            .Where(application => application.JobPostingId == job.Id).ToListAsync());
+        Assert.Equal(ApplicationStatus.Rejected, app.CurrentStatus);
+        var history = Assert.Single(await fx.Db.ApplicationStatusHistories.AsNoTracking().ToListAsync(),
+            row => row.Status == ApplicationStatus.Rejected);
+        Assert.Equal(app.Id, history.ApplicationId);
+        Assert.Equal(ApplicationHistoryNotes.CompanyDeactivatedByAdmin, history.Notes);
+        var note = Assert.Single(await fx.Db.Notifications.AsNoTracking()
+            .Where(n => n.UserId == candidate.UserId).ToListAsync());
+        Assert.Equal("Application closed", note.Title);
+        Assert.Equal(job.Id, note.RelatedJobPostingId);
+        Assert.Contains(await fx.Db.Notifications.AsNoTracking().ToListAsync(), n => n.UserId == owner.UserId);
+    }
+
+    private sealed class GateAfterJobLockInterceptor : DbCommandInterceptor
+    {
+        public TaskCompletionSource Locked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int done;
+
+        public override async ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("ExpiryDate", StringComparison.OrdinalIgnoreCase)
+                && Interlocked.Exchange(ref done, 1) == 0)
+            {
+                Locked.TrySetResult();
+                await Release.Task;
+            }
+            return result;
+        }
     }
 }

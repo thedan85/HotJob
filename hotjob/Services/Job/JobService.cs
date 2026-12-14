@@ -683,7 +683,7 @@ public sealed class JobService(
         {
             // Lock the job row and recheck inside the transaction: a close/reject/expiry that
             // landed after the pre-transaction load must not let this edit through.
-            await JobClosure.LockJobRowAsync(dbContext, job.Id, job.ExpiryDate, cancellationToken);
+            await JobClosure.LockJobRowAsync(dbContext, job.Id, cancellationToken);
             var currentStatus = await ReloadJobStatusAsync(job.Id, job.CompanyProfileId, cancellationToken);
             if (currentStatus is null)
             {
@@ -756,7 +756,7 @@ public sealed class JobService(
         try
         {
             // Lock the job row and recheck inside the transaction (see AssignCategoriesAsync).
-            await JobClosure.LockJobRowAsync(dbContext, job.Id, job.ExpiryDate, cancellationToken);
+            await JobClosure.LockJobRowAsync(dbContext, job.Id, cancellationToken);
             var currentStatus = await ReloadJobStatusAsync(job.Id, job.CompanyProfileId, cancellationToken);
             if (currentStatus is null)
             {
