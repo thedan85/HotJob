@@ -678,7 +678,9 @@ public sealed class BillingService(
             // Lease lands in the same conditional claim save: a concurrent replay that loads
             // Refunding afterwards sees the held lease and backs off instead of racing the
             // gateway while this claimer is still in flight.
-            refundLeaseExpiry = PaymentRefundLease.LeaseExpiry(now.UtcDateTime);
+            // Expiry from the clock at claim time, not callback-entry now: a pre-claim stall
+            // longer than the lease duration must not birth an already-expired lease.
+            refundLeaseExpiry = PaymentRefundLease.LeaseExpiry(timeProvider.GetUtcNow().UtcDateTime);
             payment.RefundLeaseExpiresAt = refundLeaseExpiry;
             try
             {
@@ -705,7 +707,7 @@ public sealed class BillingService(
             }
 
             refundLeaseExpiry = await PaymentRefundLease.TryAcquireAsync(
-                dbContext, payment.Id, now.UtcDateTime, cancellationToken);
+                dbContext, payment.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
             if (refundLeaseExpiry is null)
             {
                 logger.LogInformation(

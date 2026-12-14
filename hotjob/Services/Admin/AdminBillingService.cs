@@ -799,7 +799,7 @@ public sealed class AdminBillingService(
         if (resumingRefund)
         {
             refundLeaseExpiry = await PaymentRefundLease.TryAcquireAsync(
-                dbContext, payment.Id, now.UtcDateTime, cancellationToken);
+                dbContext, payment.Id, clock.GetUtcNow().UtcDateTime, cancellationToken);
             if (refundLeaseExpiry is null)
             {
                 return ServiceResult<AdminRefundResultDto>.Fail(ServiceErrorType.Conflict, "This payment is already being refunded.");

@@ -1212,25 +1212,31 @@ public sealed class BillingServiceTests
         };
         var billing = BillingWith(h.Fixture, fake, h.Clock);
         var winnerTask = billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
-        await entered.Task;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // A replay on a fresh context loads Refunding with the claimer's lease held.
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(h.Fixture.Connection).Options;
-        await using var loserContext = new ApplicationDbContext(options);
-        var loserFake = new ScriptedVnPay(h.VnPay);
-        var loser = new BillingService(
-            loserContext, loserFake,
-            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
-            h.Clock, NullLogger<BillingService>.Instance);
-        var loserResult = await loser.ProcessCallbackAsync(Callback(checkout.Data.TxnRef, 20_000_000));
+            // A replay on a fresh context loads Refunding with the claimer's lease held.
+            var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(h.Fixture.Connection).Options;
+            await using var loserContext = new ApplicationDbContext(options);
+            var loserFake = new ScriptedVnPay(h.VnPay);
+            var loser = new BillingService(
+                loserContext, loserFake,
+                Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+                h.Clock, NullLogger<BillingService>.Instance);
+            var loserResult = await loser.ProcessCallbackAsync(Callback(checkout.Data.TxnRef, 20_000_000));
 
-        Assert.Equal("97", loserResult.RspCode);
-        Assert.False(loserResult.Granted);
-        Assert.Empty(loserFake.RefundRequestIds);
-        Assert.Single(fake.RefundRequestIds);
+            Assert.Equal("97", loserResult.RspCode);
+            Assert.False(loserResult.Granted);
+            Assert.Empty(loserFake.RefundRequestIds);
+            Assert.Single(fake.RefundRequestIds);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
 
-        release.TrySetResult();
         var winnerResult = await winnerTask;
 
         Assert.Equal("00", winnerResult.RspCode);
@@ -1273,6 +1279,58 @@ public sealed class BillingServiceTests
         Assert.Equal(PaymentStatus.Expired, growth.Status);
         Assert.Equal("Superseded by a newer checkout", growth.Note);
         Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, starter.Data!.TxnRef)).Status);
+    }
+
+    // Returns the start time on the first call (callback entry), then jumps the inner clock:
+    // models a longer-than-lease stall between callback entry and the refund claim.
+    private sealed class SteppingTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        private bool _jumped;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            var now = inner.GetUtcNow();
+            if (!_jumped)
+            {
+                _jumped = true;
+                inner.Advance(TimeSpan.FromMinutes(3));
+            }
+
+            return now;
+        }
+    }
+
+    [Fact]
+    public async Task SystemRefundClaim_LeaseExpiryComputedFromClaimTimeNotCallbackEntry()
+    {
+        await using var h = await CreateHarnessAsync();
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        h.Fixture.Db.JobPostings.Remove(job);
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        DateTime? leaseAtGatewayCall = null;
+        var fake = new ScriptedVnPay(h.VnPay)
+        {
+            OnRefundAsync = async () =>
+            {
+                leaseAtGatewayCall = await h.Fixture.Db.Payments.AsNoTracking()
+                    .Where(p => p.Id == checkout.Data!.PaymentId)
+                    .Select(p => p.RefundLeaseExpiresAt)
+                    .FirstAsync();
+            }
+        };
+        var billing = new BillingService(
+            h.Fixture.Db, fake,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            new SteppingTimeProvider(h.Clock), NullLogger<BillingService>.Instance);
+        var result = await billing.ProcessCallbackAsync(Callback(checkout.Data.TxnRef, 20_000_000));
+
+        Assert.Equal("00", result.RspCode);
+        // Callback entry was Start; the claim happened after the simulated 3-minute stall,
+        // so the lease must expire 2 minutes after the claim (Start + 5m), not Start + 2m.
+        Assert.Equal(Start.UtcDateTime.AddMinutes(5), leaseAtGatewayCall);
     }
 
     [Fact]

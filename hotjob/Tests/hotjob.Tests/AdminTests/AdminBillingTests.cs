@@ -1,3 +1,4 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.Models.Admin;
@@ -9,6 +10,7 @@ using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -700,6 +702,30 @@ public sealed class AdminBillingTests
             (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
     }
 
+    // Rendezvous both parallel grant attempts right after their idempotency pre-check queries,
+    // so the overlap is forced instead of depending on thread scheduling.
+    private sealed class PreCheckBarrierInterceptor(System.Threading.Barrier barrier)
+        : DbCommandInterceptor
+    {
+        private int _arrivals;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("ManualGrantIdempotencyKey", StringComparison.Ordinal)
+                && command.CommandText.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
+                && System.Threading.Interlocked.Increment(ref _arrivals) <= 2)
+            {
+                await Task.Run(() => barrier.SignalAndWait(TimeSpan.FromSeconds(30))); 
+            }
+
+            return result;
+        }
+    }
+
     [Fact]
     public async Task ManualGrant_TrueParallelSameKey_BothReturnWinnerOnce()
     {
@@ -716,14 +742,20 @@ public sealed class AdminBillingTests
             fx.Db.ChangeTracker.Clear();
 
             var clock = new FakeTimeProvider(Now);
+            var barrier = new System.Threading.Barrier(2);
+            var interceptor = new PreCheckBarrierInterceptor(barrier);
+            var options1 = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(connectionString).AddInterceptors(interceptor).Options;
+            await using var firstContext = new ApplicationDbContext(options1);
             var service1 = new AdminBillingService(
-                fx.Db,
-                fx.CreateAuditService(),
+                firstContext,
+                new AdminAuditService(firstContext, fx.HttpContextAccessor, fx.AuthStateProvider),
                 Options.Create(new BillingOptions { FeaturedDays = 7 }),
                 new VnPayService(Options.Create(new VnPayOptions())),
                 NullLogger<AdminBillingService>.Instance,
                 clock);
-            var options2 = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options;
+            var options2 = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(connectionString).AddInterceptors(interceptor).Options;
             await using var secondContext = new ApplicationDbContext(options2);
             var service2 = new AdminBillingService(
                 secondContext,
