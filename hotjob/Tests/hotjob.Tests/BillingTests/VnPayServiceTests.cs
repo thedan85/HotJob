@@ -59,6 +59,17 @@ public sealed class VnPayServiceTests
         Assert.False(string.IsNullOrWhiteSpace(query["vnp_SecureHash"]));
     }
 
+    [Theory]
+    [InlineData("::1")]
+    [InlineData("127.0.0.1")]
+    [InlineData("::ffff:127.0.0.1")]
+    public void CreatePaymentUrl_NormalizesLoopbackIpToIpv4(string clientIp)
+    {
+        var url = Service().CreatePaymentUrl(Payment(), clientIp, DateTimeOffset.UtcNow);
+
+        Assert.Equal("127.0.0.1", ParseQuery(url)["vnp_IpAddr"]);
+    }
+
     [Fact]
     public void ValidateCallback_AcceptsUrlBuiltByThisService()
     {

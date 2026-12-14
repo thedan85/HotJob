@@ -59,6 +59,10 @@ public sealed class VnPayService(
             throw new InvalidOperationException("Client IP address could not be determined.");
         }
 
+        // VNPay expects a dotted IPv4; a browser on IPv6 localhost reports ::1,
+        // which the gateway rejects with a generic processing error.
+        clientIp = NormalizeClientIp(clientIp);
+
         var createdAt = now.ToOffset(VietnamOffset);
         var windowMinutes = billingOptions?.Value.PaymentWindowMinutes is { } configured and > 0
             ? configured
@@ -273,6 +277,21 @@ public sealed class VnPayService(
 
     private static string? GetValue(IReadOnlyDictionary<string, string?> query, string key) =>
         query.TryGetValue(key, out var value) ? value : null;
+
+    private static string NormalizeClientIp(string clientIp)
+    {
+        if (!IPAddress.TryParse(clientIp.Trim(), out var address))
+        {
+            return clientIp.Trim();
+        }
+
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        return IPAddress.IsLoopback(address) ? "127.0.0.1" : address.ToString();
+    }
 
     /// <summary>Converts a VND amount to the integer VNPay expects (amount × 100).</summary>
     public static long ToCents(decimal amount) => checked((long)(amount * 100m));
