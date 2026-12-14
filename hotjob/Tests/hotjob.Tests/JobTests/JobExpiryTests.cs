@@ -189,6 +189,12 @@ public sealed class JobExpiryTests
         }
     }
 
+    private static JobPosting NewJob(
+        int companyId,
+        string title,
+        JobStatus status,
+        DateTime? expiryDate,
+        DateTime? createdAt = null) =>
         new()
         {
             CompanyProfileId = companyId,
