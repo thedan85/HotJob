@@ -27,7 +27,7 @@ Ví dụ: Lan register, HR lập Acme, admin duyệt, HR đăng "Junior .NET Dev
 **State machine:**
 
 - Application: Pending → Viewed → Shortlisted → Interviewing → Offered, đi từng bước một. Reject từ trạng thái mở bất kỳ. Withdrawn chỉ Candidate được đặt, trừ khi đã Offered. Ba trạng thái cuối là terminal.
-- Job: Draft → PendingApproval → Approved → Published → Closed (đóng tay, mass-reject) hoặc Expired (tự động, giữ đơn). Sửa tiêu đề, mô tả, mức lương hoặc loại hình công việc (job type) của tin Approved/Published thì quay về PendingApproval (bị ẩn) chờ duyệt lại.
+- Job: Draft → PendingApproval → Approved → Published → Closed (đóng tay, mass-reject) hoặc Expired (tự động, giữ đơn). PendingApproval có thể bị Admin Reject → Rejected. Tin Rejected/Closed/Expired muốn mở lại hay publish lại thì Employer gửi Publish → quay về PendingApproval chờ duyệt lại (tin bị Admin gỡ kèm ModerationReason thì không mở lại được). Sửa tiêu đề, mô tả, mức lương hoặc loại hình công việc (job type) của tin Approved/Published thì quay về PendingApproval (bị ẩn) chờ duyệt lại.
 - Company: Pending → Approved hoặc Rejected. Member: Pending → Active hoặc Rejected.
 - Interview: Scheduled → Completed hoặc Cancelled.
 

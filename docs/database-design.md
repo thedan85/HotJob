@@ -14,7 +14,7 @@
 | 6 | `WorkExperience` | Models/Resume/WorkExperience.cs | ResumeId → Resumes (cascade) |
 | 7 | `Skill` | Models/Skill.cs | dùng chung |
 | 8 | `ResumeSkill` | Models/Resume/ResumeSkill.cs | PK(ResumeId, SkillId), YearsOfExperience |
-| 9 | `JobPosting` | Models/Job/JobPosting.cs | CompanyProfileId, CreatedByEmployerId (SetNull), Status Draft/Published/Closed/Expired, ExpiryDate |
+| 9 | `JobPosting` | Models/Job/JobPosting.cs | CompanyProfileId, CreatedByEmployerId (SetNull), Status Draft/PendingApproval/Approved/Published/Rejected/Closed/Expired, ExpiryDate |
 | 10 | `JobCategory` | Models/Job/JobCategory.cs | master |
 | 11 | `JobCategoryMapping` | Models/Job/JobCategoryMapping.cs | PK(JobPostingId, JobCategoryId), n-n |
 | 12 | `JobSkill` | Models/Job/JobSkill.cs | PK(JobPostingId, SkillId), ImportanceWeight |

@@ -135,9 +135,9 @@ Dữ liệu seed:
 
 ### 5.1. Tin đang hoạt động
 
-Chỉ tính **Draft + Published**.
+Chỉ tính **Draft + PendingApproval + Approved + Published**.
 
-- `Closed` và `Expired` không tính.
+- `Rejected`, `Closed` và `Expired` không tính.
 - Đóng hoặc xoá tin sẽ giải phóng một lượt.
 - Sửa tin không tính thêm lượt.
 
@@ -434,7 +434,7 @@ Có thể dùng số liệu này để vẽ biểu đồ cột trong báo cáo.
 | Hạn mức | Đã có 1 tin Draft thì không tạo thêm |
 | Hạn mức | Đóng tin thì tạo được tin mới |
 | Hạn mức | Gói hết hạn quay về Free |
-| Hạn mức | Closed/Expired không bị đếm |
+| Hạn mức | Rejected/Closed/Expired không bị đếm; PendingApproval/Approved có bị đếm |
 | VNPay | Tạo URL có đủ tham số |
 | VNPay | Chữ ký hợp lệ |
 | VNPay | Sửa tham số thì chữ ký sai |

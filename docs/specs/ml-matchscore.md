@@ -41,7 +41,7 @@ Với cặp Resume + Job mới chưa nộp:
 
 - Rút 4 feature như mục 1 từ dữ liệu hiện tại.
 - MatchPercentage = MatchedWeightRatio × 100 (mục 2). Upsert vào MatchScores theo cặp JobPostingId + ResumeId, kèm AlgorithmUsed là skill-coverage:v1 và CalculatedAt. Nếu row cache có percentage lệch với dữ liệu hiện tại thì tính lại ngay, để percentage luôn khớp breakdown.
-- Job ở trạng thái Draft/Closed/Expired hoặc đã hết hạn không được chấm cho candidate và không sinh row mới.
+- Đường candidate-facing chỉ chấm job đang Published và chưa hết hạn; job ở Draft/PendingApproval/Approved/Rejected/Closed/Expired hoặc đã hết hạn không được chấm cho candidate và không sinh row mới. Đường employer `EnsureCoverageAsync` không gated theo Published, có thể lưu coverage cho job lịch sử/ứng viên đã nộp đơn.
 - Probability của FastTree chỉ là tín hiệu thô phụ, hiện riêng trong phân tích Premium (chưa hiệu chỉnh). Probability không bao giờ được ghi vào MatchPercentage.
 - Tính lại khi xem job có chọn Resume, hoặc khi skill đổi ở bên Resume hay bên Job.
 

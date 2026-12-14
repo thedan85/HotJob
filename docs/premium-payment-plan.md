@@ -253,11 +253,11 @@ Quyền lợi theo bản tóm tắt (chính xác với code đã triển khai / 
 
 ### 7.5. Hạn mức và phân quyền (contract D7, D8)
 
-- Tin đang hoạt động = Draft + Published. `Closed`/`Expired` không tính. Đóng/xóa tin giải phóng một lượt. Sửa tin không tính thêm lượt.
+- Tin đang tính hạn mức = Draft + PendingApproval + Approved + Published. `Rejected`/`Closed`/`Expired` không tính. Đóng/xóa tin (hoặc bị Reject/Gỡ) giải phóng một lượt. Sửa tin không tính thêm lượt.
 - Gói hiện hành: `PlanId` null → Free; `PlanExpiresAt < now` → Free. Không xóa dữ liệu cũ; chỉ đánh giá lại khi dùng.
 - `Còn lại = JobQuota − số tin đang hoạt động`; nếu ≤ 0 thì chặn tạo tin. Thông báo: "You have used all {used}/{quota} job slots on your plan. Upgrade to post more." (mã lỗi riêng để trang hiển thị nút Upgrade).
 - Chỉ `Owner` (membership Active, công ty Approved) được mua gói/nổi bật/gán gói; member thường chỉ xem.
-- Quota được thực thi ở `JobService.CreateAsync` **và** `UpdateAsync` khi tin chuyển từ Closed/Expired sang Draft/Published (re-open không bypass quota). Công ty cũ vượt quota (legacy) được grandfather: không xóa tin cũ, chỉ chặn tạo/mở lại mới.
+- Quota được thực thi ở `JobService.CreateAsync` **và** `UpdateAsync` khi tin chuyển từ Rejected/Closed/Expired sang Draft hoặc gửi Publish (→ PendingApproval) (re-open không bypass quota). Công ty cũ vượt quota (legacy) được grandfather: không xóa tin cũ, chỉ chặn tạo/mở lại mới.
 
 ### 7.6. Gán gói thủ công (contract D8)
 
@@ -355,7 +355,7 @@ Job không có kỹ năng yêu cầu → không có điểm (UI ẩn badge và c
 
 **4.3. Train model (tín hiệu phụ, không phải điểm chính):** package `Microsoft.ML` + `Microsoft.ML.FastTree`; mỗi application đã kết thúc là một dòng lấy từ snapshot lúc nộp (`Application.SnapshotJson` + `Application.JobSnapshotJson`, không dùng skill sống hiện tại); label 1 = `Offered`, label 0 = `Rejected`/`Withdrawn`, loại trừ application synthetic, user đã tắt/đã xóa (`@example.invalid`, `@deleted.invalid`) và application bị từ chối do đóng/gỡ job; FastTree binary classification trên 4 feature, chia train/test theo nhóm candidate (mọi application của cùng một candidate nằm cùng một phía), đánh giá `AccuracyScore` trên hold-out; lưu file `App_Data/models/matchscore.zip`; ghi `ModelTrainingLogs`. Chỉ train khi có ≥ 50 application đã kết thúc **và** mỗi lớp ≥ 5; nếu không đủ → báo "không đủ dữ liệu", chưa có tín hiệu model phụ. Model mới chỉ được promote khi accuracy **cao hơn** model đang active trên hold-out đủ lớn (hòa thì giữ nguyên model cũ); retrain được serialize bằng một lock tĩnh và ghi log trong một transaction. Promotion không bao giờ đổi `MatchPercentage` hay `AlgorithmUsed`.
 
-**4.4. Chấm điểm:** `MatchPercentage = MatchedWeightRatio × 100` với `AlgorithmUsed = "skill-coverage:v1"`; upsert `MatchScores` theo `(JobPostingId, ResumeId)` kèm `CalculatedAt`; nếu row cache lệch với dữ liệu hiện tại thì tính lại ngay. Tính lại khi xem job có chọn Resume, hoặc khi skill đổi ở bên Resume hay bên Job. Probability của FastTree (nếu có model) chỉ là tín hiệu thô chưa hiệu chỉnh, hiện riêng trong phân tích Premium; nó không bao giờ được ghi vào `MatchPercentage` và không được badge, bộ lọc, sắp xếp hay job alert dùng để quyết định. Job ở trạng thái không mở cho Candidate (Draft/PendingApproval/Closed/Expired hoặc đã hết hạn) không được chấm và không sinh row mới. Điểm cơ bản (%) hiển thị cho mọi người; bản phân tích nâng cao (skill khớp/thiếu theo trọng số, khoảng cách kinh nghiệm, gợi ý cải thiện, tín hiệu model phụ) chỉ dành Premium và **thực thi ở server** (GĐ5).
+**4.4. Chấm điểm:** `MatchPercentage = MatchedWeightRatio × 100` với `AlgorithmUsed = "skill-coverage:v1"`; upsert `MatchScores` theo `(JobPostingId, ResumeId)` kèm `CalculatedAt`; nếu row cache lệch với dữ liệu hiện tại thì tính lại ngay. Tính lại khi xem job có chọn Resume, hoặc khi skill đổi ở bên Resume hay bên Job. Probability của FastTree (nếu có model) chỉ là tín hiệu thô chưa hiệu chỉnh, hiện riêng trong phân tích Premium; nó không bao giờ được ghi vào `MatchPercentage` và không được badge, bộ lọc, sắp xếp hay job alert dùng để quyết định. Đường candidate-facing chỉ chấm job đang Published và chưa hết hạn — job ở bất kỳ trạng thái nào khác (Draft/PendingApproval/Approved/Rejected/Closed/Expired hoặc đã hết hạn) đều không được chấm cho candidate và không sinh row mới. Riêng đường employer `EnsureCoverageAsync` không gated theo Published, có thể tính và lưu coverage cho job lịch sử/đơn ứng viên. Điểm cơ bản (%) hiển thị cho mọi người; bản phân tích nâng cao (skill khớp/thiếu theo trọng số, khoảng cách kinh nghiệm, gợi ý cải thiện, tín hiệu model phụ) chỉ dành Premium và **thực thi ở server** (GĐ5).
 
 **Xong khi:** 2 CV khác nhau cho 2 điểm skill-coverage khác nhau trên cùng một job; train sinh một dòng `ModelTrainingLogs`; sau train `MatchPercentage` vẫn là `skill-coverage:v1` (model chỉ thêm tín hiệu phụ Premium); mất file model thì mất tín hiệu phụ, điểm chính không đổi và không ném exception.
 
@@ -386,12 +386,12 @@ Job không có kỹ năng yêu cầu → không có điểm (UI ẩn badge và c
 ### GĐ6 — Job alerts
 
 **Việc làm:**
-- Khi một tin trở thành Published (tạo Published, Draft→Published, hoặc mở lại), tạo `Notification` cho mỗi ứng viên đang hoạt động có resume tốt nhất đạt ≥ `JobAlerts:MinMatchPercent` (mặc định 60%).
+- Khi một tin Approved được Employer bấm Publish chuyển Approved→Published (kể cả publish lại sau re-review, hoặc mở lại tin Rejected/Closed/Expired qua PendingApproval→Approved→Published), tạo `Notification` cho mỗi ứng viên có tài khoản active và `JobAlertsEnabled = true` (bất kể Premium) có resume tốt nhất đạt ≥ `JobAlerts:MinMatchPercent` (mặc định 60%). Chỉ khâu sinh thông báo mới gated bởi `JobAlertsEnabled`; trang `/job-alerts` miễn phí cho mọi candidate.
 - Một lần duy nhất cho mỗi (ứng viên, tin) — thêm `Kind` và `RelatedJobPostingId` vào `Notification` để loại trùng/lọc.
 - Chỉ trong ứng dụng (in-app); email để sau.
 - Trang `/job-alerts` miễn phí cho mọi ứng viên + liên kết trong nav.
 
-**Xong khi:** đăng tin mới → mọi ứng viên có CV đạt ngưỡng nhận thông báo, không phụ thuộc Premium.
+**Xong khi:** tin Approved được publish → mọi ứng viên enabled (active + `JobAlertsEnabled`) có CV đạt ngưỡng nhận thông báo, không phụ thuộc Premium.
 
 ### GĐ7 — Tìm ứng viên + đẩy hồ sơ
 
@@ -432,7 +432,7 @@ Dùng để vẽ biểu đồ cột hoặc bảng trong báo cáo.
 | Thanh toán | Sai số tiền (04) không thay đổi trạng thái; sai chữ ký (97) / không tìm thấy txn (01) không đổi gì |
 | Thanh toán | Mã phản hồi thất bại → `Failed`; callback `Failed` sau đó không làm giảm hạng `Paid` |
 | Thanh toán | `responseCode=00` nhưng `transactionStatus` khác `00` → không cấp |
-| Hạn mức | Free chỉ tạo 1 tin; đóng tin thì tạo được tin mới; gói hết hạn quay về Free; Closed/Expired không đếm |
+| Hạn mức | Free chỉ tạo 1 tin; đóng tin thì tạo được tin mới; gói hết hạn quay về Free; Rejected/Closed/Expired không đếm, PendingApproval/Approved có đếm |
 | Hạn mức | Mua gói khác thay ngay; mua cùng gói đang active gia hạn (`max(now, expiry) + duration`) |
 | Tin nổi bật | Cộng dồn ngày đúng; tin nổi bật xếp trước tin thường |
 | Phân quyền | Không-owner / công ty khác / tin Draft / FREE / gói không active bị chặn |
