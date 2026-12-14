@@ -54,4 +54,40 @@ public sealed class ParsedResumeNormalizerTests
         Assert.Empty(normalized.Skills);
         Assert.Contains("UnknownTool", normalized.UnrecognizedSkills);
     }
+    [Theory]
+    [InlineData(75, 50)]
+    [InlineData(-3, 0)]
+    [InlineData(7, 7)]
+    public void Skills_YearsAreClampedToSupportedRange(int years, int expected)
+    {
+        var result = new ParsedResumeNormalizer().Normalize(new()
+        {
+            Skills = [new(new() { SkillId = 1, YearsOfExperience = years }, "C#", ResumeParseConfidence.High)]
+        }, Catalog);
+        Assert.Equal(expected, Assert.Single(result.Skills).Value.YearsOfExperience);
+    }
+    [Fact]
+    public void Skills_DuplicateRowsKeepMaxYears()
+    {
+        ParsedResumeDto Draft(params int[] years) => new()
+        {
+            Skills = years.Select(y => new ParsedSkillDto(
+                new ResumeSkillInput { SkillId = 1, YearsOfExperience = y }, "C#", ResumeParseConfidence.High)).ToArray()
+        };
+        Assert.Equal(5, Assert.Single(new ParsedResumeNormalizer().Normalize(Draft(2, 5, 3), Catalog).Skills).Value.YearsOfExperience);
+        Assert.Equal(5, Assert.Single(new ParsedResumeNormalizer().Normalize(Draft(5, 2), Catalog).Skills).Value.YearsOfExperience);
+        ParsedResumeDto DraftWithConfidence(params (int Years, ResumeParseConfidence Confidence)[] rows) => new()
+        {
+            Skills = rows.Select(row => new ParsedSkillDto(
+                new ResumeSkillInput { SkillId = 1, YearsOfExperience = row.Years }, "C#", row.Confidence)).ToArray()
+        };
+        var tied = Assert.Single(new ParsedResumeNormalizer().Normalize(
+            DraftWithConfidence((5, ResumeParseConfidence.Low), (5, ResumeParseConfidence.High)), Catalog).Skills);
+        Assert.Equal(5, tied.Value.YearsOfExperience);
+        Assert.Equal(ResumeParseConfidence.High, tied.Confidence);
+        var biggerLater = Assert.Single(new ParsedResumeNormalizer().Normalize(
+            DraftWithConfidence((5, ResumeParseConfidence.High), (7, ResumeParseConfidence.Low)), Catalog).Skills);
+        Assert.Equal(7, biggerLater.Value.YearsOfExperience);
+        Assert.Equal(ResumeParseConfidence.Low, biggerLater.Confidence);
+    }
 }

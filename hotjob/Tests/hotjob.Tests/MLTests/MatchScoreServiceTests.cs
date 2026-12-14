@@ -49,7 +49,8 @@ public sealed class MatchScoreServiceTests
                 Path.Combine(Path.GetTempPath(), "hotjob-cv-tests", Guid.NewGuid().ToString("N")),
                 NullLogger<CvFileStorage>.Instance),
             clock,
-            NullLogger<ResumeService>.Instance);
+            NullLogger<ResumeService>.Instance,
+            new FakeResumeParserService());
 
     [Fact]
     public async Task ColdStart_UsesWeightedRule_AndPersistsOneScore()

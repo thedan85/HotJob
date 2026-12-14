@@ -155,7 +155,7 @@ public sealed class ProfileAuthorizationTests
             collection.AddSingleton(new CircuitDbGate());
             collection.AddSingleton<IResumeService>(new ResumeService(fx.Db,
                 new CvFileStorage(AppContext.BaseDirectory, NullLogger<CvFileStorage>.Instance),
-                TimeProvider.System, NullLogger<ResumeService>.Instance));
+                TimeProvider.System, NullLogger<ResumeService>.Instance, new FakeResumeParserService()));
             collection.AddSingleton<ICandidateSearchService>(new CandidateSearchService(
                 fx.Db, new ApplicantRepository(fx.Db), TimeProvider.System));
             collection.AddSingleton<NavigationManager>(navigation);

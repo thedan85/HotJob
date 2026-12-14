@@ -70,7 +70,8 @@ public sealed partial class ProfilePremiumBadgeTests
             fx.Db,
             new CvFileStorage(AppContext.BaseDirectory, NullLogger<CvFileStorage>.Instance),
             clock,
-            NullLogger<ResumeService>.Instance));
+            NullLogger<ResumeService>.Instance,
+            new FakeResumeParserService()));
         collection.AddSingleton<ICandidateSearchService>(new CandidateSearchService(
             fx.Db, new ApplicantRepository(fx.Db), clock));
         collection.AddSingleton<NavigationManager>(new ProfileNavigation());

@@ -33,6 +33,7 @@ public sealed class ReviewOptions
     public IReadOnlyList<SkillOptionDto>? Catalog { get; set; }
     public ServiceResult<ParsedResumeDto>? ParseResult { get; set; }
     public Func<ParsedCall, Task<ServiceResult<ParsedResumeDto>>>? ParseHandler { get; set; }
+    public int ExistingResumeCount { get; set; }
 }
 
 public sealed record ParsedCall(string? UserId, string FileName, ResumeParseMode Mode, CancellationToken Token);
@@ -41,6 +42,13 @@ public sealed record ParsedCall(string? UserId, string FileName, ResumeParseMode
 internal sealed class CallbackSink(bool throwOnSaved)
 {
     public List<CvReviewSaveResult> SavedResults { get; } = [];
+    public int ExistingChangedCount { get; private set; }
+
+    public Task ExistingResumesChanged()
+    {
+        ExistingChangedCount++;
+        return Task.CompletedTask;
+    }
     public List<bool> BusyStates { get; } = [];
     public int CancelCount { get; private set; }
 
@@ -105,6 +113,7 @@ internal sealed class ReviewPage : IAsyncDisposable
     public List<CvReviewSaveResult> SavedResults => Sink.SavedResults;
     public List<bool> BusyStates => Sink.BusyStates;
     public int CancelCount => Sink.CancelCount;
+    public int ExistingChangedCount => Sink.ExistingChangedCount;
 
     public ResumeReviewDraft? Draft => GetField<ResumeReviewDraft?>("draft");
     public EditContext? ReviewEditContext => GetField<EditContext?>("editContext");
@@ -193,13 +202,49 @@ internal sealed class ReviewPage : IAsyncDisposable
     {
         options ??= new ReviewOptions();
         var fx = await TestFixture.CreateAsync();
-        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "review@example.test");
+        var (candidate, fixtureResume) = await MatchTestData.CreateCandidateAsync(fx, "review@example.test");
         var catalog = options.Catalog?.ToList() ??
         [
             new SkillOptionDto(1, "C#", null), new SkillOptionDto(2, ".NET", null),
             new SkillOptionDto(3, "Java", null), new SkillOptionDto(4, "SQL", null)
         ];
         foreach (var skill in catalog) await MatchTestData.GetOrCreateSkillAsync(fx, skill.Name);
+
+        var existingResumes = new List<ResumeListItemDto>();
+        if (options.ExistingResumeCount > 0)
+        {
+            var candidateId = await fx.Db.Candidates.AsNoTracking()
+                .Where(row => row.UserId == candidate.UserId).Select(row => row.Id).FirstAsync();
+            var seededSkillId = await fx.Db.Skills.AsNoTracking()
+                .Where(row => row.Name == catalog[0].Name).Select(row => row.Id).FirstAsync();
+            // The fixture candidate already owns one primary resume; count it
+            // as the first existing resume and seed only the remainder.
+            existingResumes.Add(new ResumeListItemDto(
+                fixtureResume.Id, fixtureResume.Title, fixtureResume.Summary, fixtureResume.FileUrl,
+                fixtureResume.IsPrimary, fixtureResume.CreatedAt, 1, 0, 0));
+            for (var index = 1; index < options.ExistingResumeCount; index++)
+            {
+                var resume = new hotjob.Models.Resume.Resume
+                {
+                    CandidateId = candidateId,
+                    Title = $"Existing CV {index + 1}",
+                    IsPrimary = false,
+                    CreatedAt = DateTime.UtcNow.AddMinutes(-index)
+                };
+                fx.Db.Resumes.Add(resume);
+                await fx.Db.SaveChangesAsync();
+                fx.Db.ResumeSkills.Add(new hotjob.Models.Resume.ResumeSkill
+                {
+                    ResumeId = resume.Id,
+                    SkillId = seededSkillId,
+                    YearsOfExperience = 1
+                });
+                await fx.Db.SaveChangesAsync();
+                existingResumes.Add(new ResumeListItemDto(
+                    resume.Id, resume.Title, resume.Summary, resume.FileUrl,
+                    resume.IsPrimary, resume.CreatedAt, 1, 0, 0));
+            }
+        }
 
         var session = new AuthSession();
         if (options.Role is not null)
@@ -227,7 +272,8 @@ internal sealed class ReviewPage : IAsyncDisposable
         collection.AddSingleton<FakeCvFileStorage>();
         collection.AddSingleton<ICvFileStorage>(s => s.GetRequiredService<FakeCvFileStorage>());
         collection.AddSingleton<IResumeService>(s => new ResumeService(
-            fx.Db, s.GetRequiredService<FakeCvFileStorage>(), TimeProvider.System, NullLogger<ResumeService>.Instance));
+            fx.Db, s.GetRequiredService<FakeCvFileStorage>(), TimeProvider.System, NullLogger<ResumeService>.Instance,
+            s.GetRequiredService<IResumeParserService>()));
         collection.AddSingleton<ICandidateSearchService>(new CandidateSearchService(
             fx.Db, new ApplicantRepository(fx.Db), TimeProvider.System));
         collection.AddSingleton<NavigationManager>(new ReviewNavigation());
@@ -246,7 +292,9 @@ internal sealed class ReviewPage : IAsyncDisposable
             : ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["SkillOptions"] = catalog,
+                ["ExistingResumes"] = (IReadOnlyList<ResumeListItemDto>)existingResumes,
                 ["OnSaved"] = EventCallback.Factory.Create<CvReviewSaveResult>(sink, sink.Saved),
+                ["OnExistingResumesChanged"] = EventCallback.Factory.Create(sink, sink.ExistingResumesChanged),
                 ["OnBusyChanged"] = EventCallback.Factory.Create<bool>(sink, sink.BusyChanged),
                 ["OnCancel"] = EventCallback.Factory.Create(sink, sink.Cancelled)
             });

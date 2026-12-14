@@ -173,6 +173,8 @@ else
                 @if (showCvReview)
                 {
                     <CandidateCvReview SkillOptions="skillOptions"
+                                       ExistingResumes="resumes"
+                                       OnExistingResumesChanged="ReloadResumesAsync"
                                        OnSaved="OnCvReviewSaved"
                                        OnBusyChanged="OnCvReviewBusyChanged"
                                        OnCancel="CloseCvReview" />
@@ -192,11 +194,19 @@ else
                 else
                 {
                     <div class="cv-toolbar">
-                        <p>Upload a file from each resume card. New uploads replace the previous file for that resume.</p>
+                        <p>Upload a file from each resume card. A new file re-parses and replaces that resume's summary, experience and skills; if it cannot be read, the resume stays unchanged.</p>
                         <button class="profile-btn profile-btn-primary profile-btn-small" type="button" @onclick="OpenCreateChoice"
                                 disabled="@(showResumeForm || showCvReview || resumes.Count >= 5)">
                             Add CV
                         </button>
+                        @if (resumes.Count >= 5)
+                        {
+                            <button class="profile-btn profile-btn-secondary profile-btn-small" type="button"
+                                    @onclick="StartCvReview" disabled="@(showResumeForm || showCvReview)">
+                                Update a resume from a CV file
+                            </button>
+                            <p class="cv-form-hint" role="status">Resume limit reached. Delete a resume you have not used to apply, or update an existing resume from a CV file.</p>
+                        }
                     </div>
                     <div class="cv-list">
                         @foreach (var resume in resumes)
@@ -249,7 +259,7 @@ else
                                 @if (pendingDeleteId == resume.Id)
                                 {
                                     <div class="cv-confirm" role="group" aria-label="Confirm deleting @resume.Title">
-                                        <span>Delete this resume? This cannot be undone.</span>
+                                        <span>Delete this resume? This cannot be undone. If it was used to apply for a job, it cannot be deleted — update it in place instead.</span>
                                         <button class="profile-btn profile-btn-secondary profile-btn-small" type="button" @onclick="() => { pendingDeleteId = null; }">Cancel</button>
                                         <button class="profile-btn profile-btn-primary profile-btn-small cv-confirm-danger" type="button" disabled="@isRemovingResumeFile" @onclick="() => DeleteResumeAsync(resume.Id)">Confirm delete</button>
                                     </div>
@@ -865,14 +875,14 @@ else
             var userId = await GetUserIdAsync();
             await using var stream = file.OpenReadStream(MaxCvBytes);
             var result = await CircuitDbGate.RunAsync(() =>
-                ResumeService.UploadFileAsync(userId, resumeId, file.Name, file.Size, stream));
+                ResumeService.ReplaceFileAsync(userId, resumeId, file.Name, file.Size, stream));
             if (!result.Success)
             {
-                resumeError = result.Errors.FirstOrDefault() ?? "We could not upload this file.";
+                resumeError = result.Errors.FirstOrDefault() ?? "We could not replace this file.";
                 return;
             }
 
-            resumeMessage = "CV uploaded.";
+            resumeMessage = "CV file replaced. Your resume was updated from the new file.";
             await ReloadResumesAsync();
         }
         catch (IOException)

@@ -23,12 +23,13 @@ public interface IResumeService
         ResumeInput input,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Replaces the caller's resume content (children are replaced atomically).</summary>
+    /// <summary>Replaces the caller's resume content (children are replaced atomically). With preserveZeroSkillYears, a 0-year retained skill keeps its saved years (parse-review flows); by default an explicit 0 is respected.</summary>
     Task<ServiceResult<ResumeDetailDto>> UpdateAsync(
         string? userId,
         int resumeId,
         ResumeInput input,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool preserveZeroSkillYears = false);
 
     /// <summary>Deletes one of the caller's resumes that was never used to apply.</summary>
     Task<ServiceResult> DeleteAsync(
@@ -42,8 +43,17 @@ public interface IResumeService
         int resumeId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Stores a PDF/DOC/DOCX CV file (max 5 MB) and points the resume at it.</summary>
+    /// <summary>Attaches a PDF/DOCX file (max 5 MB) the caller already parsed and reviewed; does not re-parse.</summary>
     Task<ServiceResult<ResumeDetailDto>> UploadFileAsync(
+        string? userId,
+        int resumeId,
+        string? fileName,
+        long length,
+        Stream content,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces a resume's file and re-parses it, updating summary, education, experience and skills atomically. Parse/validation failure leaves the existing resume and file unchanged.</summary>
+    Task<ServiceResult<ResumeDetailDto>> ReplaceFileAsync(
         string? userId,
         int resumeId,
         string? fileName,

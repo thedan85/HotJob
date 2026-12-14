@@ -396,12 +396,16 @@ public sealed class EmployerJobsTaxonomyPageTests
         public Task<ServiceResult<ResumeDetailDto>> CreateAsync(
             string? userId, ResumeInput input, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> UpdateAsync(
-            string? userId, int resumeId, ResumeInput input, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+            string? userId, int resumeId, ResumeInput input, CancellationToken cancellationToken = default,
+            bool preserveZeroSkillYears = false) => throw new NotSupportedException();
         public Task<ServiceResult> DeleteAsync(
             string? userId, int resumeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> SetPrimaryAsync(
             string? userId, int resumeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> UploadFileAsync(
+            string? userId, int resumeId, string? fileName, long length, Stream content,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ServiceResult<ResumeDetailDto>> ReplaceFileAsync(
             string? userId, int resumeId, string? fileName, long length, Stream content,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> RemoveResumeFileAsync(
