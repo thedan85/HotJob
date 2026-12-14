@@ -29,8 +29,10 @@ public static class DevelopmentEnvironmentFile
                 raw = raw[1..^1];
             values[parts[0].Trim().Replace("__", ":")] = raw;
         }
-        // Existing configuration (command line, environment) wins over .env.local.
-        var additions = values.Where(entry => configuration[entry.Key] is null)
+        // Existing configuration (command line, environment) wins over .env.local. Treat an empty
+        // value as unset: appsettings.json keeps emptied secret slots ("SecretKey": "") on purpose,
+        // and without this those keys can never be supplied by .env.local.
+        var additions = values.Where(entry => string.IsNullOrWhiteSpace(configuration[entry.Key]))
             .ToDictionary(entry => entry.Key, entry => entry.Value, StringComparer.OrdinalIgnoreCase);
         configuration.AddInMemoryCollection(additions);
     }
