@@ -37,6 +37,16 @@ internal static class DeepSeekResumeJson
                 warnings.Add("An invalid AI date was omitted.");
                 return null;
             }
+            double? Gpa(JsonElement item)
+            {
+                if (!item.TryGetProperty("gpa", out var value) || value.ValueKind == JsonValueKind.Null) return null;
+                if (value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) && double.IsFinite(number)) return number;
+                var text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                if (text is not null && double.TryParse(text.Split('/')[0].Trim().Replace(',', '.'),
+                        NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed)) return parsed;
+                warnings.Add("An invalid AI GPA was omitted.");
+                return null;
+            }
             IEnumerable<JsonElement> Items(string name, int limit)
             {
                 if (!root.TryGetProperty(name, out var array) || array.ValueKind == JsonValueKind.Null) return [];
@@ -45,7 +55,7 @@ internal static class DeepSeekResumeJson
             var educations = Items("educations", 21).Select(item => new ParsedEducationDto(new()
             {
                 SchoolName = String(item, "schoolName") ?? "", StartDate = Date(item, "startDate"), EndDate = Date(item, "endDate"),
-                Gpa = item.TryGetProperty("gpa", out var gpa) && gpa.ValueKind != JsonValueKind.Null ? gpa.GetDouble() : null,
+                Gpa = Gpa(item),
                 Description = String(item, "description")
             }, String(item, "degree"), String(item, "fieldOfStudy"), ResumeParseConfidence.Medium)).ToArray();
             var work = Items("workExperiences", 21).Select(item => new ParsedWorkExperienceDto(new()
