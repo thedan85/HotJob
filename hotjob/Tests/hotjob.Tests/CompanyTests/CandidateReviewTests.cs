@@ -706,6 +706,104 @@ public sealed class CandidateReviewTests
         Assert.Equal((3, "Okay", false), (stored.RatingScore, stored.ReviewText, stored.IsDeleted));
     }
 
+    /// <summary>Suppresses the first Reviews UPDATE as a MySQL zero-changed no-op, then lands a
+    /// Pending report from a second context just before the next ReviewReports-reading query
+    /// (the folded no-op re-read) executes.</summary>
+    private sealed class PendingBeforeFinalReReadInterceptor(string connectionString, int reviewId, string reporterUserId)
+        : DbCommandInterceptor
+    {
+        private bool suppressed;
+        private bool inserted;
+        public int Stages;
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken)
+        {
+            if (!suppressed
+                && command.CommandText.Contains("UPDATE", StringComparison.Ordinal)
+                && command.CommandText.Contains("\"Reviews\"", StringComparison.Ordinal))
+            {
+                suppressed = true;
+                Stages++;
+                return ValueTask.FromResult(InterceptionResult<int>.SuppressWithResult(0));
+            }
+            return ValueTask.FromResult(result);
+        }
+
+        public override async ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken)
+        {
+            if (suppressed && !inserted && command.CommandText.Contains("ReviewReports", StringComparison.Ordinal))
+            {
+                inserted = true;
+                await using var db2 = new ApplicationDbContext(
+                    new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options);
+                db2.ReviewReports.Add(new ReviewReport
+                {
+                    ReviewId = reviewId,
+                    ReporterUserId = reporterUserId,
+                    Reason = ReviewReportReason.Spam,
+                    Status = ReviewReportStatus.Pending
+                });
+                await db2.SaveChangesAsync(cancellationToken);
+                Stages++;
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_PendingReportLandingBeforeFinalReRead_BlocksNoOpSuccess()
+    {
+        var cs = $"Data Source=review-noop-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, otherId, review) = await SeedReviewAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        var interceptor = new PendingBeforeFinalReReadInterceptor(cs, review.Id, otherId);
+        await using var db2 = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(cs).AddInterceptors(interceptor).Options);
+        var service = new global::hotjob.Services.Company.CompanyService(
+            new CompanyRepository(db2), db2, TimeProvider.System,
+            NullLogger<global::hotjob.Services.Company.CompanyService>.Instance);
+
+        var result = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 3, ReviewText = "Okay" });
+
+        Assert.Equal(2, interceptor.Stages);
+        Assert.Equal(ServiceErrorType.Conflict, result.ErrorType);
+        Assert.Contains("pending reports", Assert.Single(result.Errors), StringComparison.OrdinalIgnoreCase);
+        Assert.Single(await fx.Db.ReviewReports.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task UpdateMyReview_NoOpSuccess_ReloadsStaleTrackedCopySoLaterSaveCannotReplay()
+    {
+        var cs = $"Data Source=review-noop-tracked-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
+        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: cs);
+        var (ownerId, _, review) = await SeedReviewAsync(fx);
+        fx.Db.ChangeTracker.Clear();
+
+        var suppressor = new MutateBeforeReviewUpdateInterceptor(cs, "SuppressNoOp", review.Id, 0, ownerId);
+        await using var db2 = new ApplicationDbContext(
+            new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(cs).AddInterceptors(suppressor).Options);
+        // Caller-tracked copy carrying an unsaved stale edit.
+        var tracked = await db2.Reviews.SingleAsync(row => row.Id == review.Id);
+        tracked.RatingScore = 1;
+        var service = new global::hotjob.Services.Company.CompanyService(
+            new CompanyRepository(db2), db2, TimeProvider.System,
+            NullLogger<global::hotjob.Services.Company.CompanyService>.Instance);
+
+        var result = await service.UpdateMyReviewAsync(
+            ownerId, review.Id, new CreateReviewRequest { RatingScore = 3, ReviewText = "Okay" });
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(EntityState.Unchanged, db2.Entry(tracked).State);
+        Assert.Equal(3, tracked.RatingScore);
+        await db2.SaveChangesAsync();
+        Assert.Equal(3, (await fx.Db.Reviews.AsNoTracking().SingleAsync(row => row.Id == review.Id)).RatingScore);
+    }
+
     [Fact]
     public async Task UpdateMyReview_CandidateReassignedBeforeWrite_OwnershipScopeBlocksUpdate()
     {

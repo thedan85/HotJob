@@ -443,6 +443,34 @@ public sealed class CompanyService(
                 .SetProperty(row => row.DeletionReason, (string?)null),
                 cancellationToken)
             .ConfigureAwait(false);
+        if (affected == 0 && !review.IsDeleted)
+        {
+            // MySQL reports 0 *changed* rows for a no-op visible edit (same rating/text,
+            // deletion fields already null) even though the row matched. SQLite counts
+            // matched rows, masking this. One folded re-read decides no-op success: every
+            // condition (still visible, requested rating/text, owned, no pending report)
+            // is evaluated in that single statement, so a report landing after it cannot
+            // slip between separate checks and a false Ok.
+            var isNoOpSuccess = await dbContext.Reviews
+                .AsNoTracking()
+                .AnyAsync(row => row.Id == reviewId
+                    && row.CandidateId == candidate.Id
+                    && !row.IsDeleted
+                    && row.RatingScore == request.RatingScore
+                    && row.ReviewText == reviewText
+                    && !dbContext.ReviewReports.Any(
+                        report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending),
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (isNoOpSuccess)
+            {
+                logger.LogInformation("Candidate {CandidateId} edited review {ReviewId} (no changes).", candidate.Id, reviewId);
+                await ReloadTrackedReviewAsync(reviewId, cancellationToken).ConfigureAwait(false);
+                return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
+                    reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
+            }
+        }
+
         if (affected == 0)
         {
             var hasPendingReport = await dbContext.ReviewReports
@@ -451,28 +479,6 @@ public sealed class CompanyService(
                     report => report.ReviewId == reviewId && report.Status == ReviewReportStatus.Pending,
                     cancellationToken)
                 .ConfigureAwait(false);
-
-            // MySQL reports 0 *changed* rows for a no-op visible edit (same rating/text,
-            // deletion fields already null) even though the row matched. SQLite counts
-            // matched rows, masking this. Re-read: if the row is still exactly the
-            // requested visible state with no pending report, the edit is a no-op success.
-            if (!review.IsDeleted && !hasPendingReport)
-            {
-                var current = await dbContext.Reviews
-                    .AsNoTracking()
-                    .Where(row => row.Id == reviewId && row.CandidateId == candidate.Id)
-                    .Select(row => new { row.IsDeleted, row.RatingScore, row.ReviewText })
-                    .FirstOrDefaultAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                if (current is { IsDeleted: false }
-                    && current.RatingScore == request.RatingScore
-                    && current.ReviewText == reviewText)
-                {
-                    logger.LogInformation("Candidate {CandidateId} edited review {ReviewId} (no changes).", candidate.Id, reviewId);
-                    return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
-                        reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
-                }
-            }
 
             if (review.IsDeleted)
             {
@@ -494,14 +500,19 @@ public sealed class CompanyService(
 
         // ExecuteUpdate bypasses tracking: refresh a caller-tracked copy, if any, so a
         // later SaveChanges on this context cannot replay stale values.
-        var tracked = dbContext.ChangeTracker.Entries<Review>()
-            .FirstOrDefault(entry => entry.Entity.Id == reviewId);
-        if (tracked is not null)
-            await tracked.ReloadAsync(cancellationToken).ConfigureAwait(false);
+        await ReloadTrackedReviewAsync(reviewId, cancellationToken).ConfigureAwait(false);
 
         logger.LogInformation("Candidate {CandidateId} edited review {ReviewId}.", candidate.Id, reviewId);
         return ServiceResult<CompanyReviewDto>.Ok(new CompanyReviewDto(
             reviewId, request.RatingScore, reviewText, candidate.FullName, review.CreatedAt));
+    }
+
+    private async Task ReloadTrackedReviewAsync(int reviewId, CancellationToken cancellationToken)
+    {
+        var tracked = dbContext.ChangeTracker.Entries<Review>()
+            .FirstOrDefault(entry => entry.Entity.Id == reviewId);
+        if (tracked is not null)
+            await tracked.ReloadAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ServiceResult> DeleteMyReviewAsync(
