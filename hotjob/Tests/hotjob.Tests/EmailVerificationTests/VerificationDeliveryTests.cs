@@ -2,8 +2,10 @@ using hotjob.Services.Account.EmailVerification;
 using hotjob.Services.Account;
 using hotjob.DTOs.Authentication;
 using hotjob.Services.Account.PasswordRecovery;
+using hotjob.Services.Common;
 using hotjob.Tests.PasswordRecoveryTests;
 using hotjob.Tests.Support;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -36,6 +38,42 @@ public sealed class VerificationDeliveryTests
         Assert.False((await fx.UserManager.FindByIdAsync(result.Data!.UserId))!.EmailConfirmed);
         Assert.True(result.Data.VerificationEmailSent);
         Assert.Single(sender.Messages);
+    }
+
+    [Fact]
+    public async Task DuplicateRegistrationReturnsValidationErrorAndSendsNoEmail()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var sender = new FakeEmailSender();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["App:BaseUrl"] = "https://example.test/" }).Build();
+        var delivery = new RegistrationVerificationDelivery(fx.UserManager, sender, PublicBaseUrlTests.Create(config["App:BaseUrl"]),
+            Options.Create(new PasswordResetOptions()), NullLogger<RegistrationVerificationDelivery>.Instance);
+        var service = new AccountService(fx.UserManager, fx.RoleManager, fx.Db, fx.AuthService,
+            NullLogger<AccountService>.Instance, delivery);
+
+        var first = await service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "dup-mail@example.test", Password = "Str0ng!Pass1", FullName = "First Person",
+            AccountType = AccountType.Candidate
+        });
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+        Assert.Single(sender.Messages);
+        sender.Messages.Clear();
+
+        var duplicate = await service.RegisterAsync(new RegisterAccountRequest
+        {
+            Email = "dup-mail@example.test", Password = "Str0ng!Pass1", FullName = "Second Person",
+            AccountType = AccountType.Candidate
+        });
+
+        Assert.False(duplicate.Success);
+        Assert.Equal(ServiceErrorType.Validation, duplicate.ErrorType);
+        Assert.Equal(["This email is already in use."], duplicate.Errors);
+        Assert.Null(duplicate.Data);
+        Assert.Empty(sender.Messages);
+        Assert.Equal(1, await fx.Db.Users.CountAsync());
+        Assert.Equal("First Person", (await fx.Db.Candidates.SingleAsync()).FullName);
     }
 
     [Fact]

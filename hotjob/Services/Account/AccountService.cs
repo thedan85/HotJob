@@ -8,7 +8,6 @@ using hotjob.Services.Admin;
 using hotjob.Services.Authentication;
 using hotjob.Services.Common;
 using hotjob.Services.Account.EmailVerification;
-using hotjob.Services.Email;
 using hotjob.Services.Job;
 using hotjob.Services.Notifications;
 using Microsoft.AspNetCore.Identity;
@@ -24,7 +23,6 @@ public sealed class AccountService(
     IAuthService authService,
     ILogger<AccountService> logger,
     RegistrationVerificationDelivery? verificationDelivery = null,
-    IEmailSender? emailSender = null,
     TimeProvider? timeProvider = null,
     INotificationBroadcaster? broadcaster = null) : IAccountService
 {
@@ -38,11 +36,9 @@ public sealed class AccountService(
             return ServiceResult<RegisteredAccountResponse>.Fail(ServiceErrorType.Validation, validationErrors);
         }
 
-        if (await userManager.FindByEmailAsync(request.Email.Trim()) is { } existingUser)
+        if (await userManager.FindByEmailAsync(request.Email.Trim()) is not null)
         {
-            // Generic accepted response: no enumeration oracle. The existing
-            // address gets a sign-in notice instead.
-            return await ExistingAccountResponseAsync(existingUser, request, cancellationToken);
+            return DuplicateEmailFailure();
         }
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -60,10 +56,9 @@ public sealed class AccountService(
             if (!createResult.Succeeded)
             {
                 await transaction.RollbackAsync(CancellationToken.None);
-                if (createResult.Errors.Any(error => error.Code is "DuplicateUserName" or "DuplicateEmail")
-                    && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
+                if (createResult.Errors.Any(error => error.Code is "DuplicateUserName" or "DuplicateEmail"))
                 {
-                    return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
+                    return DuplicateEmailFailure();
                 }
                 return IdentityFailure(createResult);
             }
@@ -109,10 +104,8 @@ public sealed class AccountService(
 
             var sent = verificationDelivery is not null &&
                 await verificationDelivery.SendAsync(user.Id, CancellationToken.None);
-            // CompanyProfileId is suppressed on both paths: a fresh registration
-            // returns null exactly like the duplicate path, so the field
-            // cannot distinguish registered from unregistered emails. Callers
-            // get the real id from the profile after sign-in.
+            // CompanyProfileId is suppressed: callers get the real id from the
+            // profile after sign-in.
             return ServiceResult<RegisteredAccountResponse>.Ok(
                 ToResponse(user, request.AccountType == AccountType.Employer, null)
                     with { VerificationEmailSent = sent });
@@ -122,12 +115,11 @@ public sealed class AccountService(
             await transaction.RollbackAsync(cancellationToken);
             logger.LogWarning(exception, "Registration database conflict for {Email}.", request.Email);
             // A concurrent registration of this email may have committed while
-            // this transaction ran: answer exactly like the sequential duplicate
-            // path, or the Conflict below leaks that the email exists.
+            // this transaction ran: answer like the sequential duplicate path.
             if (IsUniqueConstraintViolation(exception)
-                && await userManager.FindByEmailAsync(request.Email.Trim()) is { } racedUser)
+                && await userManager.FindByEmailAsync(request.Email.Trim()) is not null)
             {
-                return await ExistingAccountResponseAsync(racedUser, request, cancellationToken);
+                return DuplicateEmailFailure();
             }
 
             return ServiceResult<RegisteredAccountResponse>.Fail(
@@ -144,45 +136,10 @@ public sealed class AccountService(
         }
     }
 
-    private async Task<ServiceResult<RegisteredAccountResponse>> ExistingAccountResponseAsync(
-        ApplicationUser existingUser, RegisterAccountRequest request, CancellationToken cancellationToken)
-    {
-        // One dummy PBKDF2 hash, matching the fresh CreateAsync cost, so the
-        // duplicate path is timing-indistinguishable from a fresh registration.
-        (userManager.PasswordHasher ?? new PasswordHasher<ApplicationUser>())
-            .HashPassword(new ApplicationUser(), request.Password);
-        var sent = false;
-        if (emailSender is not null && !string.IsNullOrWhiteSpace(existingUser.Email))
-        {
-            try
-            {
-                await emailSender.SendAsync(existingUser.Email,
-                    "Your HotJob account",
-                    "<p>An account with this email address already exists. "
-                    + "Sign in, or reset your password if you have forgotten it.</p>", cancellationToken);
-                sent = true;
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception exception)
-            {
-                logger.LogWarning("Existing-account notice delivery failed ({FailureType}).", exception.GetType().Name);
-            }
-        }
+    private const string DuplicateEmailMessage = "This email is already in use.";
 
-        // Built from the request only: never expose the existing account's id,
-        // profile type or company to an unauthenticated caller. The UserId is a
-        // fresh random Guid so it is format-indistinguishable from a real one.
-        var response = new RegisteredAccountResponse(
-            Guid.NewGuid().ToString(),
-            request.Email.Trim(),
-            request.AccountType == AccountType.Candidate,
-            request.AccountType == AccountType.Employer,
-            null)
-        {
-            VerificationEmailSent = sent
-        };
-        return ServiceResult<RegisteredAccountResponse>.Ok(response);
-    }
+    private static ServiceResult<RegisteredAccountResponse> DuplicateEmailFailure() =>
+        ServiceResult<RegisteredAccountResponse>.Fail(ServiceErrorType.Validation, DuplicateEmailMessage);
 
     public async Task<ServiceResult<ProfileResponse>> GetProfileAsync(
         string userId,
