@@ -990,10 +990,13 @@ public sealed class ApplicationServiceTests
         var applicationId = await SeedApplicationAsync(
             fx, job.JobId, resumeId, candidateId, ApplicationStatus.Withdrawn);
         // Future-dated prior-cycle interview (completed early, dated after
-        // the revival): cycle scope is the stamped Cycle, not the date or
-        // unrelated identity sequences.
+        // the revival) with an explicit Id far above any history Id this
+        // fixture will assign: unrelated identity sequences are skewed, so
+        // Cycle equality is the only reason it is excluded below (the old
+        // Interview.Id vs history.Id comparison would include it).
         var priorCompleted = new Interview
         {
+            Id = 999_999,
             ApplicationId = applicationId,
             Round = 1,
             InterviewDate = Start.UtcDateTime.AddDays(20),
@@ -1023,6 +1026,12 @@ public sealed class ApplicationServiceTests
         var revived = await NewService(fx, clock).ApplyAsync(userId, job.JobId, resumeId, "again");
         Assert.True(revived.Success, string.Join("; ", revived.Errors));
         Assert.Equal(applicationId, revived.Data!.ApplicationId);
+        Assert.Equal(999_999, priorCompletedId);
+        var resubmitHistoryId = await fx.Db.ApplicationStatusHistories.AsNoTracking()
+            .Where(row => row.ApplicationId == applicationId && row.Notes == "Application resubmitted")
+            .Select(row => row.Id).SingleAsync();
+        Assert.True(priorCompletedId > resubmitHistoryId,
+            "Prior interview Id must exceed the revival history Id for this test to discriminate Cycle scoping.");
 
         Assert.Equal(2, (await fx.Db.Applications.AsNoTracking()
             .SingleAsync(row => row.Id == applicationId)).Cycle);
