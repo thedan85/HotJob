@@ -551,17 +551,22 @@ public sealed class EmployerJobCrudTests
         Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
     }
 
-    // shortcut: shared-cache SQLite serializes writers at database level rather than row
-    // level, so this proves committed-closer visibility but not MySQL row-lock waits;
-    // upgrade to a two-connection MySQL race test when MySQL test infrastructure exists.
+    // shortcut: file-backed SQLite serializes writers at database level rather than row
+    // level (readers pass under RESERVED, the lock touch busy-waits), so this proves
+    // committed-closer visibility but not MySQL row-lock waits; upgrade to a
+    // two-connection MySQL race test when MySQL test infrastructure exists.
     [Theory]
     [InlineData("skills")]
     [InlineData("categories")]
     public async Task Assign_WhenRealCloseCommitsWhileWaitingForJobLock_RejectsAndKeepsClosed(string kind)
     {
-        var connectionString =
-            $"Data Source=assign-race-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
-        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hotjob-assign-race-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+        var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        // WAL lets Assign's pre-transaction reads pass under the closer's write lock
+        // (snapshot reads, one busy-waiting writer) so the lock-touch signal below is
+        // reached; rollback-journal SQLite would block the reads themselves.
+        await fx.Db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
         var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
         var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
         var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
@@ -592,12 +597,14 @@ public sealed class EmployerJobCrudTests
         var closeTask = Task.Run(() => closerSvc.DeleteOrCloseAsync(userId, jobId));
         await closeGate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Assign on a second connection; the signal fires when its first JobPostings
-        // read is attempted (shared-cache blocks the read itself under the closer's
-        // lock), not on a timer.
-        var attempt = new SignalOnJobReadAttemptInterceptor();
+        // Assign on a second connection; the signal fires at its transaction start:
+        // EF SQLite begins IMMEDIATE, so BEGIN is the first lock acquisition attempt
+        // and blocks there on the closer's lock before the LockJobRow touch UPDATE
+        // executes. Not a timer and not its pre-transaction reads (already passed).
+        var attempt = new SignalOnAssignTransactionStartingInterceptor();
+        var touchExecuted = new JobLockTouchExecutedRecorder();
         var assignOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString).AddInterceptors(attempt).Options;
+            .UseSqlite(connectionString).AddInterceptors(attempt, touchExecuted).Options;
         await using var assignDb = new ApplicationDbContext(assignOptions);
         var assignSvc = new JobService(
             assignDb,
@@ -621,6 +628,7 @@ public sealed class EmployerJobCrudTests
         Assert.False(result.Success);
         Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
         Assert.Contains(JobStatus.Closed.ToString(), string.Join("; ", result.Errors));
+        Assert.True(touchExecuted.Executed, "Assign never reached its LockJobRow touch; the Validation came from the pre-check, not the in-transaction recheck.");
 
         // The closer committed independently: the assign rollback must not undo it.
         fx.Db.ChangeTracker.Clear();
@@ -630,6 +638,9 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(JobStatus.Closed, stored.Status);
         Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
         Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
+
+        await fx.DisposeAsync();
+        try { File.Delete(dbPath); } catch (IOException) { }
     }
 
 [Fact]
@@ -822,19 +833,35 @@ public sealed class EmployerJobCrudTests
         }
     }
 
-    private sealed class SignalOnJobReadAttemptInterceptor : DbCommandInterceptor
+    private sealed class SignalOnAssignTransactionStartingInterceptor : DbTransactionInterceptor
     {
         public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
+        public override ValueTask<InterceptionResult<System.Data.Common.DbTransaction>> TransactionStartingAsync(
+            System.Data.Common.DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<System.Data.Common.DbTransaction> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase))
+            Attempted.TrySetResult();
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class JobLockTouchExecutedRecorder : DbCommandInterceptor
+    {
+        public bool Executed { get; private set; }
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("ExpiryDate", StringComparison.OrdinalIgnoreCase))
             {
-                Attempted.TrySetResult();
+                Executed = true;
             }
             return ValueTask.FromResult(result);
         }

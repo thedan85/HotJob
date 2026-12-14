@@ -156,15 +156,19 @@ public sealed class AdminCompanyClosureCascadeTests
     }
 
     // shortcut: SQLite has no REPEATABLE READ read view to go stale, so this proves the
-    // admin-first ordering and outcome on shared-cache SQLite only; upgrade to a
-    // two-connection MySQL test (real RR snapshot at the READ COMMITTED recheck) when
-    // MySQL test infrastructure exists.
+    // admin-first ordering and outcome on file-backed SQLite only (readers pass under
+    // RESERVED, writers busy-wait); upgrade to a two-connection MySQL test (real RR
+    // snapshot vs the READ COMMITTED recheck) when MySQL test infrastructure exists.
     [Fact]
     public async Task DeactivateCompany_CommittedWhileApplyWaits_ApplyFailsAndInsertsNothing()
     {
-        var connectionString =
-            $"Data Source=company-adminfirst-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
-        await using var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hotjob-company-adminfirst-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath}";
+        var fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+        // WAL lets ApplyAsync's pre-transaction reads pass under the admin writer lock
+        // (snapshot reads, one busy-waiting writer) so the candidate-touch signal below
+        // is reached; rollback-journal SQLite would block the reads themselves.
+        await fx.Db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;");
         var adminId = await SignInAdminAsync(fx);
         var company = await MatchTestData.CreateCompanyAsync(fx);
         var job = await MatchTestData.CreateJobAsync(fx, company.Id, [], title: "Backend dev");
@@ -185,11 +189,14 @@ public sealed class AdminCompanyClosureCascadeTests
         var companyTask = Task.Run(() => companySvc.DeactivateAsync(company.Id, adminId, "Fraud reports."));
         await adminGate.Locked.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Real ApplyAsync on a second connection, synchronized at its first JobPostings
-        // read attempt (shared-cache blocks the read under the admin locks), not a timer.
-        var attempt = new SignalOnJobReadAttemptInterceptor();
+        // Real ApplyAsync on a second connection, synchronized at its transaction
+        // start: EF SQLite begins IMMEDIATE, so BEGIN itself is the first lock
+        // acquisition attempt and blocks on the admin locks before any touch UPDATE
+        // executes. Not a timer and not its pre-transaction reads (already passed).
+        var attempt = new SignalOnApplyTransactionStartingInterceptor();
+        var touchExecuted = new CandidateTouchExecutedRecorder();
         var applyOptions = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseSqlite(connectionString).AddInterceptors(attempt).Options;
+            .UseSqlite(connectionString).AddInterceptors(attempt, touchExecuted).Options;
         await using var applyDb = new ApplicationDbContext(applyOptions);
         var applySvc = new ApplicationService(applyDb, TimeProvider.System, NullLogger<ApplicationService>.Instance);
         var applyTask = Task.Run(() => applySvc.ApplyAsync(candidate.UserId, job.Id, resume.Id, null));
@@ -202,25 +209,45 @@ public sealed class AdminCompanyClosureCascadeTests
         Assert.False(applyResult.Success);
         Assert.Equal(ServiceErrorType.Conflict, applyResult.ErrorType);
         Assert.Contains("not accepting applications", string.Join("; ", applyResult.Errors));
+        Assert.True(touchExecuted.Executed, "Apply never reached its candidate touch lock; the failure did not come from the post-lock recheck.");
 
         fx.Db.ChangeTracker.Clear();
         Assert.False(await fx.Db.Applications.AnyAsync(application => application.JobPostingId == job.Id));
         Assert.False((await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).IsActive);
+
+        await fx.DisposeAsync();
+        try { File.Delete(dbPath); } catch (IOException) { }
     }
 
-    private sealed class SignalOnJobReadAttemptInterceptor : DbCommandInterceptor
+    private sealed class SignalOnApplyTransactionStartingInterceptor : DbTransactionInterceptor
     {
         public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
-            DbCommand command,
-            CommandEventData eventData,
-            InterceptionResult<DbDataReader> result,
+        public override ValueTask<InterceptionResult<System.Data.Common.DbTransaction>> TransactionStartingAsync(
+            System.Data.Common.DbConnection connection,
+            TransactionStartingEventData eventData,
+            InterceptionResult<System.Data.Common.DbTransaction> result,
             CancellationToken cancellationToken = default)
         {
-            if (command.CommandText.Contains("JobPostings", StringComparison.OrdinalIgnoreCase))
+            Attempted.TrySetResult();
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class CandidateTouchExecutedRecorder : DbCommandInterceptor
+    {
+        public bool Executed { get; private set; }
+
+        public override ValueTask<int> NonQueryExecutedAsync(
+            DbCommand command,
+            CommandExecutedEventData eventData,
+            int result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("Candidates", StringComparison.OrdinalIgnoreCase)
+                && command.CommandText.Contains("FullName", StringComparison.OrdinalIgnoreCase))
             {
-                Attempted.TrySetResult();
+                Executed = true;
             }
             return ValueTask.FromResult(result);
         }
