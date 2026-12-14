@@ -250,7 +250,8 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         int companyProfileId,
         int applicationId,
         ApplicationStatus expectedStatus,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null)
     {
         // The caller must already be inside its transaction: on both providers
         // the lock taken here is held until that transaction ends, which is
@@ -266,7 +267,15 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
             // conditional UPDATE cannot verify the match here: MySQL reports
             // rows *changed* (unless CLIENT_FOUND_ROWS), so a matched but
             // unchanged update can report 0 affected rows.
-            var statuses = await db.Database.SqlQueryRaw<ApplicationStatus>(
+            // expectedAppliedAt is the cycle marker: a revival refreshes
+            // AppliedAt, so a stale pre-withdrawal read loses this lock even
+            // when the status alone matches again (Pending after re-apply).
+            var statuses = expectedAppliedAt.HasValue
+                ? await db.Database.SqlQueryRaw<ApplicationStatus>(
+                        "SELECT CurrentStatus FROM Applications WHERE Id = @p0 AND AppliedAt = @p2 AND EXISTS (SELECT 1 FROM JobPostings AS j WHERE j.Id = Applications.JobPostingId AND j.CompanyProfileId = @p1) FOR UPDATE",
+                        applicationId, companyProfileId, expectedAppliedAt.Value)
+                    .ToListAsync(cancellationToken)
+                : await db.Database.SqlQueryRaw<ApplicationStatus>(
                     "SELECT CurrentStatus FROM Applications WHERE Id = @p0 AND EXISTS (SELECT 1 FROM JobPostings AS j WHERE j.Id = Applications.JobPostingId AND j.CompanyProfileId = @p1) FOR UPDATE",
                     applicationId, companyProfileId)
                 .ToListAsync(cancellationToken);
@@ -279,10 +288,13 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         // winner's committed row). SQLite counts rows matched by an UPDATE
         // even when the assigned value is unchanged, so the affected count is
         // authoritative here — unlike MySQL above.
-        var affected = await db.Applications
+        var lockQuery = db.Applications
             .Where(application => application.Id == applicationId
                 && application.JobPosting.CompanyProfileId == companyProfileId
-                && application.CurrentStatus == expectedStatus)
+                && application.CurrentStatus == expectedStatus);
+        if (expectedAppliedAt.HasValue)
+            lockQuery = lockQuery.Where(application => application.AppliedAt == expectedAppliedAt.Value);
+        var affected = await lockQuery
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(application => application.CurrentStatus, expectedStatus),
                 cancellationToken);
@@ -322,12 +334,20 @@ public sealed class ApplicantRepository(ApplicationDbContext db) : IApplicantRep
         int applicationId,
         ApplicationStatus expectedStatus,
         ApplicationStatus targetStatus,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null)
     {
-        var affected = await db.Applications
+        // expectedAppliedAt scopes the CAS to the cycle the caller read:
+        // a revival (Withdrawn/Rejected row revived to Pending) refreshes
+        // AppliedAt, so a stale employer CAS from the prior cycle loses
+        // even though the status matches again.
+        var casQuery = db.Applications
             .Where(application => application.Id == applicationId
                 && application.JobPosting.CompanyProfileId == companyProfileId
-                && application.CurrentStatus == expectedStatus)
+                && application.CurrentStatus == expectedStatus);
+        if (expectedAppliedAt.HasValue)
+            casQuery = casQuery.Where(application => application.AppliedAt == expectedAppliedAt.Value);
+        var affected = await casQuery
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(application => application.CurrentStatus, targetStatus),
                 cancellationToken);

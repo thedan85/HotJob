@@ -187,6 +187,7 @@ public sealed class ApplicationService(
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         Application? application = null;
         ApplicationStatusHistory? history = null;
+        var revivalCancelledInterviews = new List<Interview>();
         var addedNotifications = new List<Notification>();
         var committed = false;
 
@@ -200,6 +201,9 @@ public sealed class ApplicationService(
             foreach (var notification in addedNotifications)
                 if (dbContext.Entry(notification).State != EntityState.Detached)
                     dbContext.Entry(notification).State = EntityState.Detached;
+            foreach (var interview in revivalCancelledInterviews)
+                if (dbContext.Entry(interview).State != EntityState.Detached)
+                    dbContext.Entry(interview).State = EntityState.Detached;
         }
 
         try
@@ -326,6 +330,21 @@ public sealed class ApplicationService(
                 existingApplication.AppliedAt = now;
                 existingApplication.IsSynthetic = false;
                 application = existingApplication;
+
+                // Cancel orphaned Scheduled interviews from the prior cycle so
+                // they cannot be completed/rescheduled under the fresh
+                // application; Completed rows stay as prior-cycle history and
+                // are excluded from current-cycle interview checks by their
+                // InterviewDate predating the refreshed AppliedAt marker.
+                revivalCancelledInterviews = await dbContext.Interviews
+                    .Where(row => row.ApplicationId == existingApplication.Id
+                        && row.Status == InterviewStatus.Scheduled)
+                    .ToListAsync(cancellationToken);
+                foreach (var interview in revivalCancelledInterviews)
+                {
+                    interview.Status = InterviewStatus.Cancelled;
+                    interview.Revision++;
+                }
             }
             else
             {

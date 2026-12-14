@@ -96,7 +96,8 @@ public interface IApplicantRepository
         int companyProfileId,
         int applicationId,
         ApplicationStatus expectedStatus,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null);
 
     Task<bool> IsApplicationOwnedAsync(
         int companyProfileId,
@@ -120,7 +121,8 @@ public interface IApplicantRepository
         int applicationId,
         ApplicationStatus expectedStatus,
         ApplicationStatus targetStatus,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        DateTime? expectedAppliedAt = null);
 
     /// <summary>
     /// Restores a Modified tracked application's status property (current +
