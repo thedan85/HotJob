@@ -145,7 +145,7 @@ public sealed class JobSkillMatchTests
     }
 
     [Fact]
-    public async Task GetJobsMatchingResumeAsync_SortsByMatchedCountThenScore()
+    public async Task GetJobsMatchingResumeAsync_SortsByCoverageThenMatchedCount()
     {
         await using var fx = await TestFixture.CreateAsync();
         var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#", "SQL");
@@ -157,7 +157,35 @@ public sealed class JobSkillMatchTests
             userId, resumeId, null, null, 1, 1, 20);
 
         Assert.True(result.Success);
-        Assert.Equal(new[] { "B", "A", "C" }, result.Data!.Items.Select(item => item.Title));
+        // Coverage ranks first: C is unscored but its recomputed coverage is 100% (1 of 1 skills),
+        // ahead of B (90%) and A (50%) even though both match more skills.
+        Assert.Equal(new[] { "C", "B", "A" }, result.Data!.Items.Select(item => item.Title));
+    }
+
+    [Fact]
+    public async Task GetJobsMatchingResumeAsync_CoverageOutranksMatchedCount_AndCountBreaksTies()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, resumeId) = await SeedCandidateWithSkillsAsync(fx, "C#", "SQL");
+        await SeedJobAsync(fx, "Two matches 40", ["C#", "SQL"], resumeId: resumeId, score: 40);
+        await SeedJobAsync(fx, "One match 90", ["C#"], resumeId: resumeId, score: 90);
+
+        var result = await CreateService(fx).GetJobsMatchingResumeAsync(
+            userId, resumeId, null, null, 1, 1, 20);
+
+        Assert.True(result.Success);
+        Assert.Equal(new[] { "One match 90", "Two matches 40" }, result.Data!.Items.Select(item => item.Title));
+
+        await using var fx2 = await TestFixture.CreateAsync();
+        var (userId2, resumeId2) = await SeedCandidateWithSkillsAsync(fx2, "C#", "SQL");
+        await SeedJobAsync(fx2, "One match 50", ["C#"], resumeId: resumeId2, score: 50);
+        await SeedJobAsync(fx2, "Two matches 50", ["C#", "SQL"], resumeId: resumeId2, score: 50);
+
+        var tied = await CreateService(fx2).GetJobsMatchingResumeAsync(
+            userId2, resumeId2, null, null, 1, 1, 20);
+
+        Assert.True(tied.Success);
+        Assert.Equal(new[] { "Two matches 50", "One match 50" }, tied.Data!.Items.Select(item => item.Title));
     }
 
     [Fact]

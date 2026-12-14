@@ -34,6 +34,9 @@ public static class NotificationKinds
     /// <summary>An administrator approved or rejected one of the recipient company's job postings.</summary>
     public const string JobReview = "JobReview";
 
+    /// <summary>One of the recipient company's job postings expired past its deadline.</summary>
+    public const string JobExpired = "JobExpired";
+
     /// <summary>An administrator announcement sent to a group of users.</summary>
     public const string Broadcast = "Broadcast";
 }

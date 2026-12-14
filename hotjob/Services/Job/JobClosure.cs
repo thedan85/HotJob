@@ -103,6 +103,68 @@ internal static class JobClosure
         return (rejected, candidateUserIds.Distinct().ToList());
     }
 
+    /// <summary>
+    /// Fresh-query variant for callers that do not already hold the job's applications
+    /// (job rejection, company rejection/deactivation, expiry): re-queries the job's open
+    /// applications inside the caller's transaction, reloads each one, then delegates to
+    /// the conditional-update admin path. Applications withdrawn or deleted since the
+    /// re-query are skipped. Changes are only staged apart from the conditional updates,
+    /// which run in the caller's transaction; the caller saves/commits.
+    /// </summary>
+    public static async Task<(int Rejected, List<string> CandidateUserIds)> RejectOpenApplicationsForJobAsync(
+        ApplicationDbContext dbContext,
+        JobPosting job,
+        string? actorUserId,
+        string historyNote,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var openStatuses = OpenStatuses.ToList();
+        var freshApplications = await dbContext.Applications
+            .Include(application => application.Candidate)
+            .Where(application => application.JobPostingId == job.Id
+                && openStatuses.Contains(application.CurrentStatus))
+            .ToListAsync(cancellationToken);
+        var toClose = new List<Application>();
+        foreach (var application in freshApplications)
+        {
+            try
+            {
+                await dbContext.Entry(application).ReloadAsync(cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                // Row deleted between the re-query and the reload: nothing left to close.
+                dbContext.Entry(application).State = EntityState.Detached;
+                continue;
+            }
+            if (OpenStatuses.Contains(application.CurrentStatus))
+                toClose.Add(application);
+        }
+
+        return await RejectOpenApplicationsForAdminAsync(
+            dbContext, job, toClose, actorUserId, historyNote, now, cancellationToken);
+    }
+
+    /// <summary>Applies <see cref="RejectOpenApplicationsForJobAsync"/> to each job; returns distinct candidate user ids notified.</summary>
+    public static async Task<List<string>> RejectOpenApplicationsForJobsAsync(
+        ApplicationDbContext dbContext,
+        IReadOnlyList<JobPosting> jobs,
+        string? actorUserId,
+        string historyNote,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var candidateUserIds = new List<string>();
+        foreach (var job in jobs)
+        {
+            var result = await RejectOpenApplicationsForJobAsync(
+                dbContext, job, actorUserId, historyNote, now, cancellationToken);
+            candidateUserIds.AddRange(result.CandidateUserIds);
+        }
+        return candidateUserIds.Distinct(StringComparer.Ordinal).ToList();
+    }
+
     private static async Task<(int Rejected, List<string> CandidateUserIds)> RejectOpenApplicationsCoreAsync(
         ApplicationDbContext dbContext,
         JobPosting job,

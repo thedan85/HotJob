@@ -3,9 +3,11 @@ using hotjob.DTOs.Admin;
 using hotjob.DTOs.Common;
 using hotjob.Models;
 using hotjob.Models.Admin;
+using hotjob.Models.Application;
 using hotjob.Models.Users;
 using hotjob.Services.Billing;
 using hotjob.Services.Common;
+using hotjob.Services.Job;
 using hotjob.Services.Notifications;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -288,7 +290,9 @@ public sealed class CompanyAdminService(
             NotificationKinds.CompanyRejected,
             NotificationText.Title($"Company '{name}' rejected"),
             NotificationText.Content($"Company '{name}' was rejected. Reason: {trimmed}"),
-            cancellationToken);
+            cancellationToken,
+            closureHistoryNote: ApplicationHistoryNotes.CompanyRejectedByAdmin,
+            closureActorUserId: adminUserId);
 
         // The reason is private: it stays in the audit entry and the recipient message.
         if (result.Success)
@@ -337,7 +341,9 @@ public sealed class CompanyAdminService(
             NotificationText.Content(trimmed is null
                 ? $"Company '{name}' was suspended."
                 : $"Company '{name}' was suspended. Reason: {trimmed}"),
-            cancellationToken);
+            cancellationToken,
+            closureHistoryNote: ApplicationHistoryNotes.CompanyDeactivatedByAdmin,
+            closureActorUserId: adminUserId);
 
         if (result.Success)
             logger.LogInformation("Admin {AdminId} deactivated company {CompanyId}.", adminUserId, companyId);
@@ -391,7 +397,9 @@ public sealed class CompanyAdminService(
         string kind,
         string title,
         string content,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? closureHistoryNote = null,
+        string? closureActorUserId = null)
     {
         // Resolve the audience before the write: suspension and rejection must not
         // filter out the very members the decision affects. Dedupe by ordinal id.
@@ -406,6 +414,7 @@ public sealed class CompanyAdminService(
             .Distinct(StringComparer.Ordinal)
             .ToList();
 
+        var candidateIds = new List<string>();
         var lostRace = false;
         try
         {
@@ -426,6 +435,18 @@ public sealed class CompanyAdminService(
                     .FirstOrDefault(entry => entry.Entity.Id == original.Id);
                 if (trackedCompany is not null)
                     await trackedCompany.ReloadAsync(cancellationToken);
+
+                if (closureHistoryNote is not null)
+                {
+                    // Rejecting/suspending the company takes its jobs off the market: close
+                    // their open applications (and scheduled interviews) in this transaction.
+                    var jobs = await dbContext.JobPostings
+                        .AsNoTracking()
+                        .Where(job => job.CompanyProfileId == original.Id)
+                        .ToListAsync(cancellationToken);
+                    candidateIds = await JobClosure.RejectOpenApplicationsForJobsAsync(
+                        dbContext, jobs, closureActorUserId, closureHistoryNote, now, cancellationToken);
+                }
 
                 foreach (var userId in recipients)
                 {
@@ -458,6 +479,8 @@ public sealed class CompanyAdminService(
         {
             foreach (var userId in recipients)
                 await broadcaster.NotifyAsync(userId, title, cancellationToken);
+            foreach (var userId in candidateIds)
+                await broadcaster.NotifyAsync(userId, "Application closed", cancellationToken);
         }
 
         return ServiceResult.Ok();

@@ -432,6 +432,76 @@ public sealed class EmployerJobCrudTests
         Assert.Equal(candidate.UserId, Assert.Single(broadcaster.UserIds));
     }
 
+    [Theory]
+    [InlineData(JobStatus.Closed)]
+    [InlineData(JobStatus.Rejected)]
+    [InlineData(JobStatus.Expired)]
+    public async Task AssignSkillsAndCategories_OnTerminalJob_AreValidationErrors(JobStatus status)
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, status));
+        fx.Db.ChangeTracker.Clear();
+
+        var skills = await svc.AssignSkillsAsync(userId, jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+        var categories = await svc.AssignCategoriesAsync(userId, jobId,
+            new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] });
+
+        foreach (var result in new[] { skills, categories })
+        {
+            Assert.False(result.Success);
+            Assert.Equal(ServiceErrorType.Validation, result.ErrorType);
+            Assert.Contains(status.ToString(), string.Join("; ", result.Errors));
+        }
+        fx.Db.ChangeTracker.Clear();
+        var stored = await fx.Db.JobPostings.AsNoTracking()
+            .Include(job => job.JobSkills).Include(job => job.CategoryMappings)
+            .SingleAsync(job => job.Id == jobId);
+        Assert.Equal([skillId], stored.JobSkills.Select(skill => skill.SkillId).ToArray());
+        Assert.Equal([categoryId], stored.CategoryMappings.Select(mapping => mapping.JobCategoryId).ToArray());
+    }
+
+    [Fact]
+    public async Task AssignSkillsAndCategories_OnPublishedJob_RemainEditable()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        var (userId, skillId, categoryId) = await SeedEmployerAsync(fx);
+        var otherSkill = new Skill { Name = $"SQL {Guid.NewGuid():N}", Category = "Backend" };
+        var otherCategory = new JobCategory { Name = $"Data {Guid.NewGuid():N}" };
+        fx.Db.Skills.Add(otherSkill);
+        fx.Db.JobCategories.Add(otherCategory);
+        await fx.Db.SaveChangesAsync();
+        var svc = CreateService(fx);
+        var created = await svc.CreateAsync(userId, NewRequest(skillId, categoryId));
+        Assert.True(created.Success, string.Join("; ", created.Errors));
+        var jobId = created.Data!.Id;
+        await fx.Db.JobPostings.Where(job => job.Id == jobId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, JobStatus.Published));
+        fx.Db.ChangeTracker.Clear();
+
+        var skills = await svc.AssignSkillsAsync(userId, jobId,
+            new AssignSkillsRequest { Skills = [new JobSkillInput { SkillId = otherSkill.Id, ImportanceWeight = 7 }] });
+        var categories = await svc.AssignCategoriesAsync(userId, jobId,
+            new AssignCategoriesRequest { CategoryIds = [otherCategory.Id] });
+
+        Assert.True(skills.Success, string.Join("; ", skills.Errors));
+        Assert.True(categories.Success, string.Join("; ", categories.Errors));
+        Assert.Equal(JobStatus.Published, skills.Data!.Status);
+        Assert.Contains(otherSkill.Id, skills.Data.Skills.Select(skill => skill.SkillId));
+        Assert.Contains(otherCategory.Id, categories.Data!.Categories.Select(category => category.Id));
+    }
+
     [Fact]
     public async Task AssignSkills_WhenScoreInvalidationFails_RollsBackSkillChange()
     {

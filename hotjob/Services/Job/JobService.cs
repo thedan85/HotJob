@@ -245,7 +245,7 @@ public sealed class JobService(
             // mirroring CreateAsync.
             var submittingForApproval = requestedStatus == JobStatus.Published
                 && job.Status is not (JobStatus.Approved or JobStatus.Published);
-            // The approval covers the text and pay the admin read. Changing them on an approved or live job
+            // The approval covers the text, pay and job type the admin read. Changing them on an approved or live job
             // sends it back for review (hidden until approved again) so a vetted posting cannot be swapped
             // for different content; skills, categories and the deadline come from fixed inputs and do not.
             var editedAfterReview = job.Status is JobStatus.Approved or JobStatus.Published
@@ -673,6 +673,10 @@ public sealed class JobService(
         {
             return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
+        if (job.Status is JobStatus.Closed or JobStatus.Rejected or JobStatus.Expired)
+        {
+            return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, $"Categories cannot be changed on a {job.Status} job.");
+        }
 
         await using var tx = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         try
@@ -724,6 +728,10 @@ public sealed class JobService(
         if (job is null)
         {
             return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
+        }
+        if (job.Status is JobStatus.Closed or JobStatus.Rejected or JobStatus.Expired)
+        {
+            return ServiceResult<JobDetailResponse>.Fail(ServiceErrorType.Validation, $"Skills cannot be changed on a {job.Status} job.");
         }
 
         // Skills, score invalidation and the detail read commit together or not at all.
@@ -1158,12 +1166,13 @@ public sealed class JobService(
     private static List<JobSkillInput> DistinctSkills(List<JobSkillInput> skills) =>
         skills.GroupBy(skill => skill.SkillId).Select(group => group.Last()).ToList();
 
-    /// <summary>Free text and pay are what an admin vets; any change to them needs a new review.</summary>
+    /// <summary>Free text, pay and job type are what an admin vets; any change to them needs a new review.</summary>
     private static bool ReviewedContentChanged(JobPosting job, CreateJobRequest request) =>
         !string.Equals(job.Title, request.Title.Trim(), StringComparison.Ordinal)
         || !string.Equals(job.Description, request.Description.Trim(), StringComparison.Ordinal)
         || job.SalaryMin != request.SalaryMin
-        || job.SalaryMax != request.SalaryMax;
+        || job.SalaryMax != request.SalaryMax
+        || job.JobType != request.JobType;
 
     private async Task<List<string>> ValidateAsync(CreateJobRequest request, CancellationToken cancellationToken)
     {
@@ -1535,13 +1544,14 @@ public sealed class JobService(
         }
 
         var rows = await projected
-            .OrderByDescending(row => row.MatchedSkillCount)
-            // Unscored jobs rank by weighted coverage computed in the projection (the same
+            // Coverage percentage ranks first (as on the Jobs list badge); matched count only breaks ties.
+            // Unscored jobs fall back to weighted coverage computed in this projection (the same
             // weights ScoreAsync uses), so ranking matches the Jobs list without ensuring
             // a row for every matching job before paging.
-            .ThenByDescending(row => row.MatchPercentage ?? (row.TotalWeight > 0
+            .OrderByDescending(row => row.MatchPercentage ?? (row.TotalWeight > 0
                 ? 100d * row.MatchedWeight / row.TotalWeight
                 : row.TotalSkillCount > 0 ? 100d * row.MatchedSkillCount / row.TotalSkillCount : 0d))
+            .ThenByDescending(row => row.MatchedSkillCount)
             .ThenByDescending(row => row.CreatedAt)
             .ThenByDescending(row => row.Id)
             .Skip((int)offset)
