@@ -332,6 +332,7 @@
     private bool featureGrant;
     private int featureDays = 7;
     private string? featureReason;
+    private string featureIdempotencyKey = Guid.NewGuid().ToString("N");
     private string? featureError;
     private string? removalReason;
     private string? removeError;
@@ -409,6 +410,7 @@
         featureDays = 7;
         featureReason = null;
         featureError = null;
+        featureIdempotencyKey = Guid.NewGuid().ToString("N");
     }
 
     private void CancelFeature()
@@ -434,7 +436,7 @@
             async () =>
             {
                 var result = grant
-                    ? await BillingService.GrantFeaturedAsync(jobId, days, reason)
+                    ? await BillingService.GrantFeaturedAsync(jobId, days, reason, idempotencyKey: featureIdempotencyKey)
                     : await BillingService.RevokeFeaturedAsync(jobId, reason);
                 until = result.Data?.ExpiresAt;
                 return result;

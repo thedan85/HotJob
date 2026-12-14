@@ -19,5 +19,8 @@ public enum PaymentStatus
     Refunded,
 
     /// <summary>Refund claimed locally and awaiting the VNPay answer; no second refund may start.</summary>
-    Refunding
+    Refunding,
+
+    /// <summary>Manual admin grant whose entitlement was taken back by an admin (never paid through VNPay).</summary>
+    Revoked
 }

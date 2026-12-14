@@ -226,6 +226,9 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
                 "OR (Purpose = 1 AND CompanyProfileId IS NOT NULL AND CandidateId IS NULL AND PlanId IS NULL) " +
                 "OR (Purpose = 2 AND CandidateId IS NOT NULL AND PlanId IS NOT NULL AND CompanyProfileId IS NULL AND JobPostingId IS NULL)"));
             payment.HasIndex(x => x.VnpTxnRef).IsUnique();
+            // Nulls stay distinct (VNPay rows and keyless manual grants may repeat); a supplied
+            // manual-grant idempotency key can only ever be recorded once.
+            payment.HasIndex(x => x.ManualGrantIdempotencyKey).IsUnique();
             payment.HasIndex(x => new { x.Status, x.PaidAt });
             payment.HasIndex(x => x.CompanyProfileId);
             payment.HasIndex(x => x.CandidateId);

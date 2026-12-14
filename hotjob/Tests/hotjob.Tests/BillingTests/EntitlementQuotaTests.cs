@@ -171,6 +171,73 @@ public sealed class EntitlementQuotaTests
     }
 
     [Fact]
+    public async Task PaidPlanQuota_SnapshotTiedToGrantingPayment_RenewalRefundRevokeFallbacks()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+        var (userId, _, _, company) = await SeedEmployerAsync(fx);
+        var starter = await fx.Db.Plans.SingleAsync(p => p.Code == Plan.StarterCode);
+        starter.JobQuota = 3;
+        var t0 = DateTime.UtcNow;
+        company.PlanId = starter.Id;
+        company.PlanStartedAt = t0;
+        company.PlanExpiresAt = t0.AddDays(60);
+        await fx.Db.SaveChangesAsync();
+
+        Payment NewPaidPayment(string txnRef, DateTime paidAt, int snapshot) => new()
+        {
+            PayerUserId = userId,
+            CompanyProfileId = company.Id,
+            PlanId = starter.Id,
+            Purpose = PaymentPurpose.EmployerPlan,
+            Amount = 500_000,
+            DurationDaysSnapshot = 30,
+            JobQuotaSnapshot = snapshot,
+            Status = PaymentStatus.Paid,
+            CreatedAt = paidAt,
+            PaidAt = paidAt,
+            VnpTxnRef = txnRef
+        };
+
+        fx.Db.Payments.AddRange(
+            NewPaidPayment("HJQUOTA001", t0, 5),
+            NewPaidPayment("HJQUOTA002", t0.AddDays(1), 2));
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        async Task<int> QuotaAsync() => (await Entitlements(fx).GetForUserAsync(userId))!.JobQuota;
+
+        // A stacked future renewal (snapshot 2) must not change the current period's quota (5),
+        // and neither must the live catalogue quota (3).
+        Assert.Equal(5, await QuotaAsync());
+
+        // Granting payment refunded -> live fallback (3); the renewal snapshot stays ignored.
+        var granting = await fx.Db.Payments.SingleAsync(p => p.VnpTxnRef == "HJQUOTA001");
+        granting.Status = PaymentStatus.Refunded;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(3, await QuotaAsync());
+
+        // Granting payment paid again, renewal manual grant revoked -> granting snapshot applies.
+        granting = await fx.Db.Payments.SingleAsync(p => p.VnpTxnRef == "HJQUOTA001");
+        granting.Status = PaymentStatus.Paid;
+        var renewal = await fx.Db.Payments.SingleAsync(p => p.VnpTxnRef == "HJQUOTA002");
+        renewal.Status = PaymentStatus.Revoked;
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(5, await QuotaAsync());
+
+        // A new period starting at the renewal payment takes that payment's snapshot (2).
+        renewal = await fx.Db.Payments.SingleAsync(p => p.VnpTxnRef == "HJQUOTA002");
+        renewal.Status = PaymentStatus.Paid;
+        company = await fx.Db.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        company.PlanStartedAt = t0.AddDays(1);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+        Assert.Equal(2, await QuotaAsync());
+    }
+
+    [Fact]
     public async Task ReopeningAJob_IsBlockedWhenQuotaIsFull()
     {
         await using var fx = await TestFixture.CreateAsync();

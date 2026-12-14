@@ -8,7 +8,7 @@ namespace hotjob.Services.Billing;
 
 /// <summary>
 /// Resolves the effective plan: a paid plan while it has not expired, otherwise FREE.
-/// Usage counts Draft and Published jobs only, so closing a job frees a slot (contract D7).
+/// Usage counts Draft, PendingApproval, Approved and Published jobs, so closing a job frees a slot (contract D7).
 /// </summary>
 public sealed class EntitlementService(ApplicationDbContext dbContext, TimeProvider timeProvider)
     : IEntitlementService
@@ -66,6 +66,33 @@ public sealed class EntitlementService(ApplicationDbContext dbContext, TimeProvi
         // scratch database has not been seeded yet.
         plan ??= new Plan { Code = Plan.FreeCode, Name = "Free", JobQuota = 1, DurationDays = 0 };
 
+        // Quota bought is the quota kept for the period it granted: only the still-Paid payment
+        // whose PaidAt is the current period's PlanStartedAt supplies the snapshot, so a stacked
+        // future renewal (or a later catalogue edit) cannot change this period's quota mid-flight.
+        // Legacy rows have no snapshot and fall back to the live quota; a refunded/revoked granting
+        // payment likewise falls back (its stacked successors never held this period's quota).
+        var jobQuota = plan.JobQuota;
+        if (paidPlanActive && plan.Code != Plan.FreeCode
+            && company.PlanId is { } paidPlanId
+            && company.PlanStartedAt is { } periodStartedAt)
+        {
+            var snapshot = await dbContext.Payments
+                .AsNoTracking()
+                .Where(payment => payment.CompanyProfileId == companyProfileId
+                    && payment.PlanId == paidPlanId
+                    && payment.Purpose == PaymentPurpose.EmployerPlan
+                    && payment.Status == PaymentStatus.Paid
+                    && payment.JobQuotaSnapshot != null
+                    && payment.PaidAt == periodStartedAt)
+                .OrderByDescending(payment => payment.Id)
+                .Select(payment => payment.JobQuotaSnapshot)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (snapshot is { } snapshottedQuota)
+            {
+                jobQuota = snapshottedQuota;
+            }
+        }
+
         // Every job that is live or on its way to going live holds a slot, so submitting many
         // postings for approval cannot bypass the plan quota. Rejected/Closed/Expired free it.
         var activeJobs = await dbContext.JobPostings
@@ -83,7 +110,7 @@ public sealed class EntitlementService(ApplicationDbContext dbContext, TimeProvi
             isOwner,
             plan.Code,
             plan.Name,
-            plan.JobQuota,
+            jobQuota,
             activeJobs,
             plan.Code == Plan.FreeCode ? null : company.PlanExpiresAt);
     }

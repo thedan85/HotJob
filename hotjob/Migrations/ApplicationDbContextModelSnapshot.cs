@@ -376,6 +376,13 @@ namespace hotjob.Migrations
                     b.Property<int?>("JobPostingId")
                         .HasColumnType("int");
 
+                    b.Property<int?>("JobQuotaSnapshot")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ManualGrantIdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("varchar(128)");
+
                     b.Property<string>("Note")
                         .HasMaxLength(500)
                         .HasColumnType("varchar(500)");
@@ -440,6 +447,9 @@ namespace hotjob.Migrations
                     b.HasIndex("CompanyProfileId");
 
                     b.HasIndex("JobPostingId");
+
+                    b.HasIndex("ManualGrantIdempotencyKey")
+                        .IsUnique();
 
                     b.HasIndex("PayerUserId");
 

@@ -84,6 +84,14 @@
                                             confirms it.</p>
                                         </div>
                                     </div>
+                                    @if (!entitlement.IsFree && entitlement.PlanExpiresAt is { } currentExpiry)
+                                    {
+                                        <div class="workspace-alert" role="alert">
+                                            Switching to a different plan starts the new plan immediately and forfeits your
+                                            remaining paid time (your current plan runs until @currentExpiry.ToString("dd MMM yyyy")).
+                                            Renewing your current plan extends it from that date instead.
+                                        </div>
+                                    }
                                     @if (plans.Count == 0)
                                     {
                                         <div class="workspace-empty">

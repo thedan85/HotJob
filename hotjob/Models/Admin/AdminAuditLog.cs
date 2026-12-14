@@ -31,7 +31,9 @@ public static class AuditActions
     public const string BillingGrantPlan = "Billing.GrantPlan";
     public const string BillingGrantFeatured = "Billing.GrantFeatured";
     public const string BillingRevokeFeatured = "Billing.RevokeFeatured";
+    public const string BillingRevokePlan = "Billing.RevokePlan";
     public const string BillingGrantPremium = "Billing.GrantPremium";
+    public const string BillingRevokePremium = "Billing.RevokePremium";
     public const string BillingRefund = "Billing.Refund";
     public const string CategoryCreate = "Category.Create";
     public const string CategoryUpdate = "Category.Update";
@@ -70,7 +72,9 @@ public static class AuditActions
         BillingGrantPlan,
         BillingGrantFeatured,
         BillingRevokeFeatured,
+        BillingRevokePlan,
         BillingGrantPremium,
+        BillingRevokePremium,
         BillingRefund,
         CategoryCreate,
         CategoryUpdate,

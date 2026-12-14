@@ -335,6 +335,26 @@ public sealed class PaymentDataModelTests
     }
 
     [Fact]
+    public async Task Payment_DuplicateManualGrantIdempotencyKey_IsRejected()
+    {
+        await using var fx = await TestFixture.CreateAsync();
+        await SeedPlansAsync(fx);
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var (userId, company) = await SeedCompanyAsync(fx);
+
+        var first = NewPayment(userId, "TXN-K1", company.Id, planId: starter.Id);
+        first.ManualGrantIdempotencyKey = "grant-key-1";
+        fx.Db.Payments.Add(first);
+        await fx.Db.SaveChangesAsync();
+
+        var second = NewPayment(userId, "TXN-K2", company.Id, planId: starter.Id);
+        second.ManualGrantIdempotencyKey = "grant-key-1";
+        fx.Db.Payments.Add(second);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => fx.Db.SaveChangesAsync());
+    }
+
+    [Fact]
     public async Task Payment_ConcurrentPendingToPaidClaim_OnlyFirstWriterWins()
     {
         await using var fx = await TestFixture.CreateAsync();

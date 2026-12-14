@@ -1,3 +1,4 @@
+using System.Data.Common;
 using hotjob.Data;
 using hotjob.DTOs.Admin;
 using hotjob.Models.Admin;
@@ -9,6 +10,7 @@ using hotjob.Services.Billing;
 using hotjob.Services.Common;
 using hotjob.Tests.Support;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
@@ -472,6 +474,331 @@ public sealed class AdminBillingTests
         Assert.Null((await h.Fx.Db.Candidates.AsNoTracking()
             .SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
         Assert.Empty(await h.Fx.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task ManualGrants_SameIdempotencyKey_DoNotStack()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, company.Id, []);
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+
+        var planFirst = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "grant-plan-1");
+        var planRetry = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "grant-plan-1");
+        Assert.True(planFirst.Success, string.Join("; ", planFirst.Errors));
+        Assert.Equal(planFirst.Data!.PaymentId, planRetry.Data!.PaymentId);
+        Assert.Equal(NowUtc.AddDays(30), planRetry.Data.ExpiresAt);
+        Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.EmployerPlan));
+
+        var premiumFirst = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize", idempotencyKey: "grant-premium-1");
+        var premiumRetry = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize", idempotencyKey: "grant-premium-1");
+        Assert.True(premiumFirst.Success, string.Join("; ", premiumFirst.Errors));
+        Assert.Equal(premiumFirst.Data!.PaymentId, premiumRetry.Data!.PaymentId);
+        Assert.Equal(NowUtc.AddDays(30), premiumRetry.Data.ExpiresAt);
+        Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.CandidatePremium));
+
+        var featuredFirst = await h.Service.GrantFeaturedAsync(job.Id, 5, "Launch", idempotencyKey: "grant-featured-1");
+        var featuredRetry = await h.Service.GrantFeaturedAsync(job.Id, 5, "Launch", idempotencyKey: "grant-featured-1");
+        Assert.True(featuredFirst.Success, string.Join("; ", featuredFirst.Errors));
+        Assert.Equal(featuredFirst.Data!.PaymentId, featuredRetry.Data!.PaymentId);
+        Assert.Equal(NowUtc.AddDays(5), featuredRetry.Data.ExpiresAt);
+        Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.EmployerFeatured));
+
+        var featuredOtherDays = await h.Service.GrantFeaturedAsync(job.Id, 7, "Launch", idempotencyKey: "grant-featured-1");
+        Assert.Equal(ServiceErrorType.Conflict, featuredOtherDays.ErrorType);
+        Assert.Equal(1, await fx.Db.Payments.CountAsync(p => p.Purpose == PaymentPurpose.EmployerFeatured));
+
+        var payments = await fx.Db.Payments.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
+        Assert.Equal(["grant-plan-1", "grant-premium-1", "grant-featured-1"],
+            payments.Select(p => p.ManualGrantIdempotencyKey!).ToArray());
+    }
+
+    [Fact]
+    public async Task RevokeCompanyPlan_ShortensByStoredDuration_ThenClearsAndMarksRevoked()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var starter = await PlanAsync(fx, Plan.StarterCode);
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+        company.PlanId = starter.Id;
+        company.PlanStartedAt = NowUtc.AddDays(-20);
+        company.PlanExpiresAt = NowUtc.AddDays(10);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var granted = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+        Assert.Equal(NowUtc.AddDays(40), granted.Data!.ExpiresAt);
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCompanyPlanAsync(company.Id, "Granted by mistake");
+        Assert.True(revoked.Success, string.Join("; ", revoked.Errors));
+        Assert.Equal(NowUtc.AddDays(10), revoked.Data!.ExpiresAt);
+        Assert.Equal(NowUtc.AddDays(10),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Equal(PaymentStatus.Revoked,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data.PaymentId)).Status);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.RevokeCompanyPlanAsync(company.Id, "Again")).ErrorType);
+
+        fx.Db.ChangeTracker.Clear();
+        var growthGrant = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.GrowthCode, "Upgrade");
+        Assert.True(growthGrant.Success, string.Join("; ", growthGrant.Errors));
+        Assert.Equal(NowUtc.AddDays(30), growthGrant.Data!.ExpiresAt);
+        fx.Db.ChangeTracker.Clear();
+
+        var cleared = await h.Service.RevokeCompanyPlanAsync(company.Id, "Take it back");
+        Assert.True(cleared.Success, string.Join("; ", cleared.Errors));
+        Assert.Equal(NowUtc, cleared.Data!.ExpiresAt);
+        Assert.Equal(NowUtc,
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+
+        Assert.Equal(
+            [AuditActions.BillingGrantPlan, AuditActions.BillingRevokePlan, AuditActions.BillingGrantPlan, AuditActions.BillingRevokePlan],
+            await fx.Db.AdminAuditLogs.AsNoTracking().OrderBy(l => l.Id).Select(l => l.Action).ToArrayAsync());
+    }
+
+    [Fact]
+    public async Task RevokeCandidatePremium_ShortensByStoredDurationAndMarksRevoked()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+        candidate.PremiumUntil = NowUtc.AddDays(5);
+        candidate.PremiumStartedAt = NowUtc.AddDays(-25);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var granted = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+        Assert.Equal(NowUtc.AddDays(35), granted.Data!.ExpiresAt);
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCandidatePremiumAsync(candidate.UserId, "Granted by mistake");
+        Assert.True(revoked.Success, string.Join("; ", revoked.Errors));
+        Assert.Equal(NowUtc.AddDays(5), revoked.Data!.ExpiresAt);
+
+        var reloaded = await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id);
+        Assert.Equal(NowUtc.AddDays(5), reloaded.PremiumUntil);
+        Assert.Equal(NowUtc.AddDays(5), reloaded.BoostUntil);
+        Assert.Equal(PaymentStatus.Revoked,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data.PaymentId)).Status);
+        Assert.Equal(ServiceErrorType.Conflict, (await h.Service.RevokeCandidatePremiumAsync(candidate.UserId, "Again")).ErrorType);
+
+        var log = await fx.Db.AdminAuditLogs.AsNoTracking().OrderBy(l => l.Id).Select(l => l.Action).ToArrayAsync();
+        Assert.Equal([AuditActions.BillingGrantPremium, AuditActions.BillingRevokePremium], log);
+    }
+
+    [Fact]
+    public async Task ManualGrant_StaleConcurrentRetryWithSameKey_ReturnsWinnerNotConflict()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(h.Fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        var secondService = new AdminBillingService(
+            secondContext,
+            new AdminAuditService(secondContext, h.Fx.HttpContextAccessor, h.Fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            new VnPayService(Options.Create(new VnPayOptions())),
+            NullLogger<AdminBillingService>.Instance,
+            h.Clock);
+
+        var first = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "race-key-1");
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+
+        var retry = await secondService.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "race-key-1");
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(first.Data!.PaymentId, retry.Data!.PaymentId);
+        Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+        Assert.Equal(NowUtc.AddDays(30),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task ManualGrant_IdempotencyKeyReusedForDifferentTargetOrPurpose_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var companyA = await MatchTestData.CreateCompanyAsync(fx);
+        var companyB = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, companyA.Id, []);
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+
+        var granted = await h.Service.GrantCompanyPlanAsync(companyA.Id, Plan.StarterCode, "Promo", idempotencyKey: "shared-key");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCompanyPlanAsync(companyB.Id, Plan.StarterCode, "Promo", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Null((await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == companyB.Id)).PlanId);
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCompanyPlanAsync(companyA.Id, Plan.GrowthCode, "Promo", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Equal(NowUtc.AddDays(30),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == companyA.Id)).PlanExpiresAt);
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantFeaturedAsync(job.Id, 5, "Launch", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize", idempotencyKey: "shared-key")).ErrorType);
+
+        Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task RevokeCompanyPlan_ManualGrantFromLapsedPeriod_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+
+        var granted = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        // Simulate a later purchase starting a new period after the manual period lapsed.
+        var row = await fx.Db.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        row.PlanStartedAt = NowUtc.AddDays(40);
+        row.PlanExpiresAt = NowUtc.AddDays(70);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCompanyPlanAsync(company.Id, "Too late");
+
+        Assert.Equal(ServiceErrorType.Conflict, revoked.ErrorType);
+        Assert.Equal(NowUtc.AddDays(70),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Equal(PaymentStatus.Paid,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
+    }
+
+    [Fact]
+    public async Task RevokeCandidatePremium_ManualGrantFromLapsedPeriod_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+
+        var granted = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        var row = await fx.Db.Candidates.SingleAsync(c => c.Id == candidate.Id);
+        row.PremiumStartedAt = NowUtc.AddDays(40);
+        row.PremiumUntil = NowUtc.AddDays(70);
+        row.BoostUntil = NowUtc.AddDays(70);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCandidatePremiumAsync(candidate.UserId, "Too late");
+
+        Assert.Equal(ServiceErrorType.Conflict, revoked.ErrorType);
+        Assert.Equal(NowUtc.AddDays(70),
+            (await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
+        Assert.Equal(PaymentStatus.Paid,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
+    }
+
+    // Rendezvous both parallel grant attempts right after their idempotency pre-check queries,
+    // so the overlap is forced instead of depending on thread scheduling.
+    private sealed class PreCheckBarrierInterceptor(System.Threading.Barrier barrier)
+        : DbCommandInterceptor
+    {
+        private int _arrivals;
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("ManualGrantIdempotencyKey", StringComparison.Ordinal)
+                && command.CommandText.Contains("SELECT", StringComparison.OrdinalIgnoreCase)
+                && System.Threading.Interlocked.Increment(ref _arrivals) <= 2)
+            {
+                await Task.Run(() => barrier.SignalAndWait(TimeSpan.FromSeconds(30))); 
+            }
+
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task ManualGrant_TrueParallelSameKey_BothReturnWinnerOnce()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hj-grant-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath};Default Timeout=30";
+        TestFixture? fx = null;
+        try
+        {
+            fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+            var admin = await fx.SeedUserAsync(AdminEmail, role: AppRoles.Admin);
+            fx.SignInAdminOnCircuit(admin.Id, AdminEmail);
+            var company = await MatchTestData.CreateCompanyAsync(fx);
+            fx.Db.ChangeTracker.Clear();
+
+            var clock = new FakeTimeProvider(Now);
+            var barrier = new System.Threading.Barrier(2);
+            var interceptor = new PreCheckBarrierInterceptor(barrier);
+            var options1 = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(connectionString).AddInterceptors(interceptor).Options;
+            await using var firstContext = new ApplicationDbContext(options1);
+            var service1 = new AdminBillingService(
+                firstContext,
+                new AdminAuditService(firstContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+                Options.Create(new BillingOptions { FeaturedDays = 7 }),
+                new VnPayService(Options.Create(new VnPayOptions())),
+                NullLogger<AdminBillingService>.Instance,
+                clock);
+            var options2 = new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseSqlite(connectionString).AddInterceptors(interceptor).Options;
+            await using var secondContext = new ApplicationDbContext(options2);
+            var service2 = new AdminBillingService(
+                secondContext,
+                new AdminAuditService(secondContext, fx.HttpContextAccessor, fx.AuthStateProvider),
+                Options.Create(new BillingOptions { FeaturedDays = 7 }),
+                new VnPayService(Options.Create(new VnPayOptions())),
+                NullLogger<AdminBillingService>.Instance,
+                clock);
+
+            var results = await Task.WhenAll(
+                service1.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "parallel-key-1"),
+                service2.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "parallel-key-1"));
+
+            Assert.All(results, result => Assert.True(result.Success, string.Join("; ", result.Errors)));
+            Assert.Equal(results[0].Data!.PaymentId, results[1].Data!.PaymentId);
+            Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+            Assert.Equal(NowUtc.AddDays(30),
+                (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        }
+        finally
+        {
+            if (fx is not null)
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearPool(fx.Connection);
+                await fx.DisposeAsync();
+            }
+
+            try
+            {
+                foreach (var suffix in new[] { "", "-wal", "-shm" })
+                {
+                    var file = dbPath + suffix;
+                    if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // Pooled connections can linger briefly; a leftover temp file is harmless.
+            }
+        }
     }
 
     [Fact]
