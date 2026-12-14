@@ -84,7 +84,7 @@ public sealed class BillingServiceTests
         long amountInCents,
         string responseCode = "00",
         string transactionStatus = "00",
-        string currCode = "VND",
+        string? currCode = "VND",
         string tmnCode = "TESTCODE")
     {
         var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
@@ -309,6 +309,19 @@ public sealed class BillingServiceTests
 
         Assert.False(result.Granted);
         Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
+    }
+
+    [Fact]
+    public async Task MissingCurrencyCallback_AcceptsTheVndDefault()
+    {
+        await using var h = await CreateHarnessAsync();
+        var checkout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        var result = await h.Billing.ProcessCallbackAsync(
+            Callback(checkout.Data!.TxnRef, 50_000_000, currCode: null));
+
+        Assert.True(result.Granted);
+        Assert.Equal(PaymentStatus.Paid, (await PaymentAsync(h, checkout.Data!.TxnRef)).Status);
     }
 
     [Fact]
