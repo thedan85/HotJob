@@ -44,7 +44,7 @@ Ví dụ:
 
 Ví dụ: spammer bị lock lúc trưa. Login và refresh fail ngay; tab đang mở bị đăng xuất trong vòng một phút.
 
-**Duyệt tin:** Approve hoặc Reject gửi notification (Kind `JobReview`) cho các employer Active của công ty; Reject kèm lý do. Approve không tự publish, employer tự bấm Publish. Khi employer sửa tiêu đề, mô tả hoặc mức lương của tin đã Approved/Published, tin quay về `PendingApproval` (bị ẩn) và cần được duyệt lại. Sửa kỹ năng, category, kinh nghiệm hay hạn nộp không cần duyệt lại.
+**Duyệt tin:** Approve hoặc Reject gửi notification (Kind `JobReview`) cho các employer Active của công ty; Reject kèm lý do. Approve không tự publish, employer tự bấm Publish. Khi employer sửa tiêu đề, mô tả, mức lương hoặc loại hình công việc (job type) của tin đã Approved/Published, tin quay về `PendingApproval` (bị ẩn) và cần được duyệt lại. Sửa kỹ năng, category, kinh nghiệm hay hạn nộp không cần duyệt lại.
 
 **Gỡ tin (Remove):** Admin nhập lý do (bắt buộc, ≤ 500 ký tự). Job chuyển `Closed`, lưu `ModeratedAt`, `ModeratedByAdminId`, `ModerationReason`. Application đang mở (Pending/Viewed/Shortlisted/Interviewing) chuyển Rejected với history note `Job removed by admin`, lịch phỏng vấn `Scheduled` của các đơn đó chuyển `Cancelled`, và candidate nhận notification "Application closed" (nói rõ nếu có lịch phỏng vấn bị huỷ). Application Offered/Rejected/Withdrawn giữ nguyên. Featured đang chạy kết thúc ngay, không hoàn tiền. Employer Active nhận notification (Kind `JobModeration`) kèm lý do, thấy lý do trên trang My jobs, và không sửa hay mở lại job đó được. Gỡ lần hai trả Conflict. API: `POST /api/admin/jobs/{id}/remove`.
 
