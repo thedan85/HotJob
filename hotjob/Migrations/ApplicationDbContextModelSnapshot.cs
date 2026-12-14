@@ -227,6 +227,11 @@ namespace hotjob.Migrations
                     b.Property<int>("CurrentStatus")
                         .HasColumnType("int");
 
+                    b.Property<int>("Cycle")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
+
                     b.Property<bool>("IsSynthetic")
                         .HasColumnType("tinyint(1)");
 
@@ -310,6 +315,11 @@ namespace hotjob.Migrations
 
                     b.Property<int>("ApplicationId")
                         .HasColumnType("int");
+
+                    b.Property<int>("Cycle")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int")
+                        .HasDefaultValue(1);
 
                     b.Property<string>("InternalNotes")
                         .HasMaxLength(2000)

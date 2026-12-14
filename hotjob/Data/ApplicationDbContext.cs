@@ -122,6 +122,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Application>().HasOne(x => x.Resume).WithMany(x => x.Applications).HasForeignKey(x => x.ResumeId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Application>().HasOne(x => x.Candidate).WithMany(x => x.Applications).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<Application>().HasIndex(x => new { x.JobPostingId, x.CandidateId }).IsUnique();
+        // Existing rows predate cycle tracking and belong to the first cycle.
+        modelBuilder.Entity<Application>().Property(x => x.Cycle).HasDefaultValue(1);
 
         modelBuilder.Entity<ApplicationStatusHistory>().HasOne(x => x.Application).WithMany(x => x.StatusHistory).HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<ApplicationStatusHistory>().HasOne(x => x.ChangedBy).WithMany().HasForeignKey(x => x.ChangedByUserId).OnDelete(DeleteBehavior.SetNull);
@@ -129,6 +131,8 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
         modelBuilder.Entity<Interview>().HasOne(x => x.Application).WithMany(x => x.Interviews).HasForeignKey(x => x.ApplicationId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Interview>().Property(x => x.Round).HasDefaultValue(1);
         modelBuilder.Entity<Interview>().Property(x => x.Revision).HasDefaultValue(0L);
+        // Existing interviews predate cycle tracking and belong to the first cycle.
+        modelBuilder.Entity<Interview>().Property(x => x.Cycle).HasDefaultValue(1);
 
         modelBuilder.Entity<Review>().HasOne(x => x.Company).WithMany(x => x.Reviews).HasForeignKey(x => x.CompanyProfileId).OnDelete(DeleteBehavior.Cascade);
         modelBuilder.Entity<Review>().HasOne(x => x.Candidate).WithMany(x => x.Reviews).HasForeignKey(x => x.CandidateId).OnDelete(DeleteBehavior.Cascade);
