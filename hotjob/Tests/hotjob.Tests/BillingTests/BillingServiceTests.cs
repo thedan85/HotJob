@@ -490,6 +490,7 @@ public sealed class BillingServiceTests
         var result = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
 
         Assert.False(result.Granted);
+        Assert.Equal("97", result.RspCode);
         var payment = await PaymentAsync(h, checkout.Data!.TxnRef);
         Assert.Equal(PaymentStatus.Paid, payment.Status);
         Assert.Equal("Refund required: job deleted", payment.Note);
@@ -821,6 +822,7 @@ public sealed class BillingServiceTests
         var first = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 50_000_000));
 
         Assert.False(first.Granted);
+        Assert.Equal("97", first.RspCode);
         var refused = await PaymentAsync(h, checkout.Data.TxnRef);
         Assert.Equal(PaymentStatus.Paid, refused.Status);
         Assert.Equal("Refund required: plan could not be granted", refused.Note);
@@ -971,6 +973,217 @@ public sealed class BillingServiceTests
         Assert.False(second.Granted);
         Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, secondCheckout.Data.TxnRef)).Status);
         Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == suspendedJob.Id)).FeaturedUntil);
+    }
+
+    [Fact]
+    public async Task CandidatePremiumNewCheckout_SupersedesDifferingPending_OldCallbackRefunds()
+    {
+        await using var h = await CreateHarnessAsync();
+        var user = await h.Fixture.SeedUserAsync("candidate@example.com", "Str0ng!Pass1", AppRoles.Candidate);
+        var candidate = new Candidate { UserId = user.Id, FullName = "Candidate" };
+        h.Fixture.Db.Candidates.Add(candidate);
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var first = await h.Billing.CreateCandidatePremiumCheckoutAsync(user.Id, Plan.PremiumMonthlyCode, "127.0.0.1");
+        var plan = await h.Fixture.Db.Plans.SingleAsync(p => p.Code == Plan.PremiumMonthlyCode);
+        plan.Price = 120_000;
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var second = await h.Billing.CreateCandidatePremiumCheckoutAsync(user.Id, Plan.PremiumMonthlyCode, "127.0.0.1");
+        Assert.Equal(120_000, second.Data!.Amount);
+
+        var superseded = await PaymentAsync(h, first.Data.TxnRef);
+        Assert.Equal(PaymentStatus.Expired, superseded.Status);
+        Assert.Equal("Superseded by a newer checkout", superseded.Note);
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var oldCallback = await billing.ProcessCallbackAsync(Callback(first.Data.TxnRef, 9_900_000));
+
+        Assert.False(oldCallback.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, first.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
+
+        var newCallback = await billing.ProcessCallbackAsync(Callback(second.Data.TxnRef, 12_000_000));
+
+        Assert.True(newCallback.Granted);
+        Assert.Equal(Start.UtcDateTime.AddDays(30),
+            (await h.Fixture.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
+    }
+
+    [Fact]
+    public async Task FeaturedNewCheckoutForDifferentJob_SupersedesOldPending()
+    {
+        await using var h = await CreateHarnessAsync();
+        var firstJob = await SeedJobAsync(h);
+        var secondJob = await SeedJobAsync(h);
+
+        var first = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, firstJob.Id, "127.0.0.1");
+        var second = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, secondJob.Id, "127.0.0.1");
+
+        var superseded = await PaymentAsync(h, first.Data!.TxnRef);
+        Assert.Equal(PaymentStatus.Expired, superseded.Status);
+        Assert.Equal("Superseded by a newer checkout", superseded.Note);
+        Assert.Equal(PaymentStatus.Pending, (await PaymentAsync(h, second.Data!.TxnRef)).Status);
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var oldCallback = await billing.ProcessCallbackAsync(Callback(first.Data.TxnRef, 20_000_000));
+
+        Assert.False(oldCallback.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, first.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == firstJob.Id)).FeaturedUntil);
+
+        var newCallback = await billing.ProcessCallbackAsync(Callback(second.Data.TxnRef, 20_000_000));
+
+        Assert.True(newCallback.Granted);
+        Assert.Equal(Start.UtcDateTime.AddDays(7),
+            (await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == secondJob.Id)).FeaturedUntil);
+    }
+
+    [Fact]
+    public async Task ConcurrentDifferingCheckouts_OnlyOnePendingRemains()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"hj-checkout-{Guid.NewGuid():N}.db");
+        var connectionString = $"Data Source={dbPath};Default Timeout=30";
+        TestFixture? fx = null;
+        try
+        {
+            fx = await TestFixture.CreateAsync(sqliteConnectionString: connectionString);
+            await DatabaseSeeder.SeedAsync(fx.Db, NullLogger.Instance);
+            var user = await fx.SeedUserAsync("owner@example.com", "Str0ng!Pass1", AppRoles.Employer);
+            var company = new CompanyProfile
+            {
+                CompanyName = $"Co {Guid.NewGuid():N}",
+                Status = CompanyStatus.Approved
+            };
+            fx.Db.CompanyProfiles.Add(company);
+            await fx.Db.SaveChangesAsync();
+            fx.Db.Employers.Add(new Employer
+            {
+                UserId = user.Id,
+                CompanyProfileId = company.Id,
+                FullName = "Owner",
+                IsOwner = true,
+                MembershipStatus = MembershipStatus.Active
+            });
+            await fx.Db.SaveChangesAsync();
+            fx.Db.ChangeTracker.Clear();
+
+            var clock = new FakeTimeProvider(Start);
+            var vnPay = NewVnPay();
+            var billing1 = NewBilling(fx, clock, vnPay);
+            var options2 = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(connectionString).Options;
+            await using var secondContext = new ApplicationDbContext(options2);
+            var billing2 = new BillingService(
+                secondContext, vnPay,
+                Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+                clock, NullLogger<BillingService>.Instance);
+
+            var results = await Task.WhenAll(
+                billing1.CreateEmployerPlanCheckoutAsync(user.Id, Plan.StarterCode, "127.0.0.1"),
+                billing2.CreateEmployerPlanCheckoutAsync(user.Id, Plan.GrowthCode, "127.0.0.1"));
+
+            Assert.All(results, result => Assert.True(result.Success, string.Join("; ", result.Errors)));
+            Assert.NotEqual(results[0].Data!.TxnRef, results[1].Data!.TxnRef);
+
+            var payments = await fx.Db.Payments.AsNoTracking().ToListAsync();
+            Assert.Equal(2, payments.Count);
+            Assert.Single(payments, payment => payment.Status == PaymentStatus.Pending);
+            var loser = Assert.Single(payments, payment => payment.Status == PaymentStatus.Expired);
+            Assert.Equal("Superseded by a newer checkout", loser.Note);
+        }
+        finally
+        {
+            if (fx is not null)
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearPool(fx.Connection);
+                await fx.DisposeAsync();
+            }
+            try
+            {
+                foreach (var suffix in new[] { "", "-wal", "-shm" })
+                {
+                    var file = dbPath + suffix;
+                    if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // Pooled connections can linger briefly; a leftover temp file is harmless.
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SupersededCallback_StaleContextConflictReload_RefundsInsteadOfGranting()
+    {
+        await using var h = await CreateHarnessAsync();
+        var starterCheckout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.StarterCode, "127.0.0.1");
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseSqlite(h.Fixture.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.Payments.Include(row => row.Plan)
+            .SingleAsync(p => p.VnpTxnRef == starterCheckout.Data!.TxnRef);
+
+        var growthCheckout = await h.Billing.CreateEmployerPlanCheckoutAsync(h.UserId, Plan.GrowthCode, "127.0.0.1");
+        Assert.Equal(PaymentStatus.Expired, (await PaymentAsync(h, starterCheckout.Data.TxnRef)).Status);
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing2 = new BillingService(
+            secondContext, fake,
+            Options.Create(new BillingOptions { FeaturedPrice = 200_000, FeaturedDays = 7 }),
+            h.Clock, NullLogger<BillingService>.Instance);
+        var result = await billing2.ProcessCallbackAsync(Callback(starterCheckout.Data.TxnRef, 50_000_000));
+
+        Assert.False(result.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, starterCheckout.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id)).PlanId);
+
+        var growthResult = await h.Billing.ProcessCallbackAsync(Callback(growthCheckout.Data!.TxnRef, 150_000_000));
+
+        Assert.True(growthResult.Granted);
+        var growth = await h.Fixture.Db.Plans.AsNoTracking().SingleAsync(p => p.Code == Plan.GrowthCode);
+        Assert.Equal(growth.Id, (await h.Fixture.Db.CompanyProfiles.AsNoTracking()
+            .SingleAsync(c => c.Id == h.Company.Id)).PlanId);
+    }
+
+    [Fact]
+    public async Task FeaturedPastExpiryDate_RejectedAtCheckoutAndRefundedAtGrant()
+    {
+        await using var h = await CreateHarnessAsync();
+        var pastDueJob = await SeedJobAsync(h);
+        pastDueJob.ExpiryDate = Start.UtcDateTime.AddDays(-1);
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var rejected = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, pastDueJob.Id, "127.0.0.1");
+
+        Assert.False(rejected.Success);
+        Assert.Equal(hotjob.Services.Common.ServiceErrorType.Validation, rejected.ErrorType);
+        Assert.Empty(await h.Fixture.Db.Payments.AsNoTracking().ToListAsync());
+
+        var job = await SeedJobAsync(h);
+        var checkout = await h.Billing.CreateFeaturedCheckoutAsync(h.UserId, job.Id, "127.0.0.1");
+        Assert.True(checkout.Success, string.Join("; ", checkout.Errors));
+        job.ExpiryDate = Start.UtcDateTime.AddDays(-1);
+        await h.Fixture.Db.SaveChangesAsync();
+        h.Fixture.Db.ChangeTracker.Clear();
+
+        var fake = new ScriptedVnPay(h.VnPay);
+        var billing = BillingWith(h.Fixture, fake, h.Clock);
+        var result = await billing.ProcessCallbackAsync(Callback(checkout.Data!.TxnRef, 20_000_000));
+
+        Assert.False(result.Granted);
+        Assert.Equal(PaymentStatus.Refunded, (await PaymentAsync(h, checkout.Data.TxnRef)).Status);
+        Assert.Null((await h.Fixture.Db.JobPostings.AsNoTracking().SingleAsync(j => j.Id == job.Id)).FeaturedUntil);
     }
 
     [Fact]

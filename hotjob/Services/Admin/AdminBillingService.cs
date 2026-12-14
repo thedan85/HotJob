@@ -234,8 +234,8 @@ public sealed class AdminBillingService(
         var trimmedKey = TrimIdempotencyKey(idempotencyKey);
         if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
-        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
-            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
+        if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerPlan, companyId, null, null, planCode, cancellationToken) is { } replay)
+            return replay;
 
         var company = await dbContext.CompanyProfiles.FirstOrDefaultAsync(row => row.Id == companyId, cancellationToken);
         if (company is null)
@@ -292,13 +292,17 @@ public sealed class AdminBillingService(
         }
         catch (DbUpdateConcurrencyException)
         {
+            // A concurrent same-key double-submit loses the entitlement gate first; its winner
+            // grant (already committed) is still the correct replay, not a Conflict.
+            if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerPlan, companyId, null, null, planCode, cancellationToken) is { } racedReplay)
+                return racedReplay;
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company was just changed. Please try again.");
         }
         catch (DbUpdateException) when (trimmedKey is not null)
         {
             // The unique key lost a concurrent double-submit: the winner's grant is the result.
-            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
-                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            if (await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerPlan, companyId, null, null, planCode, cancellationToken) is { } racedReplay)
+                return racedReplay;
             throw;
         }
 
@@ -321,8 +325,8 @@ public sealed class AdminBillingService(
         var trimmedKey = TrimIdempotencyKey(idempotencyKey);
         if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
-        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
-            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
+        if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerFeatured, null, null, jobId, null, cancellationToken) is { } replay)
+            return replay;
 
         var job = await dbContext.JobPostings.Include(row => row.Company).FirstOrDefaultAsync(row => row.Id == jobId, cancellationToken);
         if (job is null)
@@ -369,13 +373,15 @@ public sealed class AdminBillingService(
         }
         catch (DbUpdateConcurrencyException)
         {
+            if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerFeatured, null, null, jobId, null, cancellationToken) is { } racedReplay)
+                return racedReplay;
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This job was just changed. Please try again.");
         }
         catch (DbUpdateException) when (trimmedKey is not null)
         {
             // The unique key lost a concurrent double-submit: the winner's grant is the result.
-            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
-                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            if (await FindGrantReplayAsync(trimmedKey, PaymentPurpose.EmployerFeatured, null, null, jobId, null, cancellationToken) is { } racedReplay)
+                return racedReplay;
             throw;
         }
 
@@ -443,8 +449,8 @@ public sealed class AdminBillingService(
         var trimmedKey = TrimIdempotencyKey(idempotencyKey);
         if (trimmedKey is { Length: > MaxIdempotencyKeyLength })
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Validation, $"The idempotency key must be at most {MaxIdempotencyKeyLength} characters.");
-        if (trimmedKey is not null && await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } existingGrant)
-            return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existingGrant, cancellationToken));
+        if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.CandidatePremium, null, userId, null, planCode, cancellationToken) is { } replay)
+            return replay;
 
         var candidate = await dbContext.Candidates.Include(row => row.User)
             .FirstOrDefaultAsync(row => row.UserId == userId, cancellationToken);
@@ -530,13 +536,15 @@ public sealed class AdminBillingService(
         }
         catch (DbUpdateConcurrencyException)
         {
+            if (trimmedKey is not null && await FindGrantReplayAsync(trimmedKey, PaymentPurpose.CandidatePremium, null, userId, null, planCode, cancellationToken) is { } racedReplay)
+                return racedReplay;
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate was just changed. Please try again.");
         }
         catch (DbUpdateException) when (trimmedKey is not null)
         {
             // The unique key lost a concurrent double-submit: the winner's grant is the result.
-            if (await FindManualGrantByKeyAsync(trimmedKey, cancellationToken) is { } racedGrant)
-                return ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(racedGrant, cancellationToken));
+            if (await FindGrantReplayAsync(trimmedKey, PaymentPurpose.CandidatePremium, null, userId, null, planCode, cancellationToken) is { } racedReplay)
+                return racedReplay;
             throw;
         }
 
@@ -566,6 +574,13 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "No manual plan grant to revoke for this company.");
         if (company.PlanId != manual.PlanId)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This company is no longer on the manually granted plan.");
+
+        // The grant must have contributed to the current period: one from a lapsed period
+        // resurrecting here would otherwise shorten a later purchase's period.
+        if (manual.PaidAt is not { } manualPaidAt
+            || company.PlanStartedAt is not { } periodStartedAt
+            || manualPaidAt < periodStartedAt)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This manual grant did not contribute to the company's current plan period.");
 
         var plan = manual.PlanId is { } planId
             ? await dbContext.Plans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == planId, cancellationToken)
@@ -633,6 +648,12 @@ public sealed class AdminBillingService(
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "No manual Premium grant to revoke for this candidate.");
         if (candidate.PremiumPlanId != manual.PlanId)
             return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This candidate is no longer on the manually granted Premium plan.");
+
+        // Same contribution guard as plan revoke: no resurrecting a lapsed manual period.
+        if (manual.PaidAt is not { } manualPaidAt
+            || candidate.PremiumStartedAt is not { } periodStartedAt
+            || manualPaidAt < periodStartedAt)
+            return ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This manual grant did not contribute to the candidate's current Premium period.");
 
         var plan = manual.PlanId is { } planId
             ? await dbContext.Plans.AsNoTracking().FirstOrDefaultAsync(row => row.Id == planId, cancellationToken)
@@ -1007,6 +1028,52 @@ public sealed class AdminBillingService(
     private Task<Payment?> FindManualGrantByKeyAsync(string idempotencyKey, CancellationToken cancellationToken) =>
         dbContext.Payments.AsNoTracking()
             .FirstOrDefaultAsync(payment => payment.ManualGrantIdempotencyKey == idempotencyKey, cancellationToken);
+
+    /// <summary>
+    /// Replay for a supplied idempotency key, or null when the key is unused. A stored grant only
+    /// replays when it matches this request's purpose, target and plan and is still Paid; a key
+    /// reused across operations or targets is a Conflict, never another grant's result.
+    /// </summary>
+    private async Task<ServiceResult<AdminGrantResultDto>?> FindGrantReplayAsync(
+        string key,
+        PaymentPurpose purpose,
+        int? companyId,
+        string? candidateUserId,
+        int? jobId,
+        string? planCode,
+        CancellationToken cancellationToken)
+    {
+        var existing = await FindManualGrantByKeyAsync(key, cancellationToken);
+        if (existing is null)
+        {
+            return null;
+        }
+
+        int? resolvedPlanId = planCode is null
+            ? null
+            : await dbContext.Plans.AsNoTracking()
+                .Where(row => row.Code == planCode).Select(row => (int?)row.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        int? resolvedCandidateId = purpose == PaymentPurpose.CandidatePremium && candidateUserId is not null
+            ? await dbContext.Candidates.AsNoTracking()
+                .Where(row => row.UserId == candidateUserId).Select(row => (int?)row.Id)
+                .FirstOrDefaultAsync(cancellationToken)
+            : null;
+
+        var matches = existing.Status == PaymentStatus.Paid
+            && existing.Purpose == purpose
+            && purpose switch
+            {
+                PaymentPurpose.EmployerPlan => existing.CompanyProfileId == companyId && existing.PlanId == resolvedPlanId,
+                PaymentPurpose.CandidatePremium => existing.CandidateId == resolvedCandidateId && existing.PlanId == resolvedPlanId,
+                PaymentPurpose.EmployerFeatured => existing.JobPostingId == jobId,
+                _ => false
+            };
+
+        return matches
+            ? ServiceResult<AdminGrantResultDto>.Ok(await ExistingGrantResultAsync(existing, cancellationToken))
+            : ServiceResult<AdminGrantResultDto>.Fail(ServiceErrorType.Conflict, "This idempotency key was already used for a different grant.");
+    }
 
     /// <summary>Result replayed for an idempotent retry: the winner payment and the entitlement's current expiry.</summary>
     private async Task<AdminGrantResultDto> ExistingGrantResultAsync(Payment existing, CancellationToken cancellationToken)

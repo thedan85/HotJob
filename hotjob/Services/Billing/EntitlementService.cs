@@ -66,11 +66,15 @@ public sealed class EntitlementService(ApplicationDbContext dbContext, TimeProvi
         // scratch database has not been seeded yet.
         plan ??= new Plan { Code = Plan.FreeCode, Name = "Free", JobQuota = 1, DurationDays = 0 };
 
-        // Quota bought is the quota kept: the latest still-Paid purchase/manual grant for this
-        // plan carries the snapshot taken at checkout, so a later catalogue edit cannot shrink
-        // an already-paid period. Legacy rows have no snapshot and fall back to the live quota.
+        // Quota bought is the quota kept for the period it granted: only the still-Paid payment
+        // whose PaidAt is the current period's PlanStartedAt supplies the snapshot, so a stacked
+        // future renewal (or a later catalogue edit) cannot change this period's quota mid-flight.
+        // Legacy rows have no snapshot and fall back to the live quota; a refunded/revoked granting
+        // payment likewise falls back (its stacked successors never held this period's quota).
         var jobQuota = plan.JobQuota;
-        if (paidPlanActive && plan.Code != Plan.FreeCode && company.PlanId is { } paidPlanId)
+        if (paidPlanActive && plan.Code != Plan.FreeCode
+            && company.PlanId is { } paidPlanId
+            && company.PlanStartedAt is { } periodStartedAt)
         {
             var snapshot = await dbContext.Payments
                 .AsNoTracking()
@@ -78,9 +82,9 @@ public sealed class EntitlementService(ApplicationDbContext dbContext, TimeProvi
                     && payment.PlanId == paidPlanId
                     && payment.Purpose == PaymentPurpose.EmployerPlan
                     && payment.Status == PaymentStatus.Paid
-                    && payment.JobQuotaSnapshot != null)
-                .OrderByDescending(payment => payment.PaidAt ?? payment.CreatedAt)
-                .ThenByDescending(payment => payment.Id)
+                    && payment.JobQuotaSnapshot != null
+                    && payment.PaidAt == periodStartedAt)
+                .OrderByDescending(payment => payment.Id)
                 .Select(payment => payment.JobQuotaSnapshot)
                 .FirstOrDefaultAsync(cancellationToken);
             if (snapshot is { } snapshottedQuota)

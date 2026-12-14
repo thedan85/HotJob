@@ -119,7 +119,8 @@ public sealed class BillingService(
             return ServiceResult<CheckoutResponse>.Fail(ServiceErrorType.NotFound, "Job not found.");
         }
 
-        if (job.Status != JobStatus.Published)
+        if (job.Status != JobStatus.Published
+            || (job.ExpiryDate is { } jobExpiry && jobExpiry <= timeProvider.GetUtcNow().UtcDateTime))
         {
             return ServiceResult<CheckoutResponse>.Fail(
                 ServiceErrorType.Validation, "Only published jobs can be featured.");
@@ -327,13 +328,13 @@ public sealed class BillingService(
                 "02", "Transaction already confirmed", Granted: false, purpose, amount, payment.VnpTxnRef);
         }
 
-        // A checkout superseded by a newer one must never grant over it, even if the buyer
-        // paid the old URL: claim Paid with the refund-required note and refund below.
-        var superseded = payment.Status == PaymentStatus.Expired
-            && payment.Note == SupersededCheckoutNote;
-
         for (var attempt = 0; ; attempt++)
         {
+            // Recomputed per attempt: a conflict reload can surface an Expired + superseded
+            // row that must never grant over the newer checkout (even if the buyer paid its URL).
+            var superseded = payment.Status == PaymentStatus.Expired
+                && payment.Note == SupersededCheckoutNote;
+
             GrantOutcome outcome;
             Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? transaction = null;
             try
@@ -438,8 +439,8 @@ public sealed class BillingService(
     {
         var now = timeProvider.GetUtcNow();
         var planId = plan?.Id;
-        var windowStart = now.UtcDateTime.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
-        Expression<Func<Payment, bool>> samePendingCheckout = row =>
+
+        Expression<Func<Payment, bool>> SamePending(DateTime windowFrom, DateTime windowTo) => row =>
             row.Status == PaymentStatus.Pending
             && row.PayerUserId == userId
             && row.CompanyProfileId == companyProfileId
@@ -448,10 +449,12 @@ public sealed class BillingService(
             && row.PlanId == planId
             && row.JobPostingId == jobId
             && row.Amount == amount
-            && row.CreatedAt > windowStart
-            && row.CreatedAt <= now.UtcDateTime;
+            && row.CreatedAt > windowFrom
+            && row.CreatedAt <= windowTo;
+
+        var windowStart = now.UtcDateTime.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
         var existing = await dbContext.Payments.AsNoTracking()
-            .FirstOrDefaultAsync(samePendingCheckout, cancellationToken);
+            .FirstOrDefaultAsync(SamePending(windowStart, now.UtcDateTime), cancellationToken);
         if (existing is not null)
         {
             var existingUrl = vnPay.CreatePaymentUrl(
@@ -462,6 +465,60 @@ public sealed class BillingService(
                 existing.Amount,
                 existing.Purpose.ToString(),
                 existingUrl));
+        }
+
+        var payment = new Payment
+        {
+            PayerUserId = userId,
+            CompanyProfileId = companyProfileId,
+            CandidateId = candidateId,
+            Purpose = purpose,
+            PlanId = plan?.Id,
+            JobPostingId = jobId,
+            Amount = amount,
+            DurationDaysSnapshot = durationDaysSnapshot,
+            JobQuotaSnapshot = purpose == PaymentPurpose.EmployerPlan ? plan?.JobQuota : null,
+            Status = PaymentStatus.Pending,
+            CreatedAt = now.UtcDateTime,
+            VnpTxnRef = NewTxnRef(now)
+        };
+
+        // Build the URL before persisting so a gateway configuration failure leaves no orphan row.
+        var paymentUrl = vnPay.CreatePaymentUrl(payment, clientIp, now);
+
+        // Serialize checkout creation per purchaser: the anchor-row lock (same touch-lock
+        // pattern as candidate grants) is held until commit, so recheck + supersede + insert
+        // below is atomic against a concurrent differing checkout for the same company/candidate.
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
+        if (companyProfileId is { } lockCompanyId)
+        {
+            await dbContext.CompanyProfiles
+                .Where(row => row.Id == lockCompanyId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.CompanyName, row => row.CompanyName), cancellationToken);
+        }
+        else if (candidateId is { } lockCandidateId)
+        {
+            await dbContext.Candidates
+                .Where(row => row.Id == lockCandidateId)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.FullName, row => row.FullName), cancellationToken);
+        }
+
+        // Recheck under the lock with a fresh window: a concurrent identical checkout may
+        // have committed since the fast-path check above.
+        var recheckNow = timeProvider.GetUtcNow().UtcDateTime;
+        var recheckWindowStart = recheckNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
+        var racedExisting = await dbContext.Payments.AsNoTracking()
+            .FirstOrDefaultAsync(SamePending(recheckWindowStart, recheckNow), cancellationToken);
+        if (racedExisting is not null)
+        {
+            var racedUrl = vnPay.CreatePaymentUrl(
+                racedExisting, clientIp, new DateTimeOffset(racedExisting.CreatedAt, TimeSpan.Zero));
+            return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
+                racedExisting.Id,
+                racedExisting.VnpTxnRef,
+                racedExisting.Amount,
+                racedExisting.Purpose.ToString(),
+                racedUrl));
         }
 
         // A newer checkout supersedes this purchaser's still-open differing checkouts
@@ -488,24 +545,6 @@ public sealed class BillingService(
             await dbContext.SaveChangesAsync(cancellationToken);
         }
 
-        var payment = new Payment
-        {
-            PayerUserId = userId,
-            CompanyProfileId = companyProfileId,
-            CandidateId = candidateId,
-            Purpose = purpose,
-            PlanId = plan?.Id,
-            JobPostingId = jobId,
-            Amount = amount,
-            DurationDaysSnapshot = durationDaysSnapshot,
-            JobQuotaSnapshot = purpose == PaymentPurpose.EmployerPlan ? plan?.JobQuota : null,
-            Status = PaymentStatus.Pending,
-            CreatedAt = now.UtcDateTime,
-            VnpTxnRef = NewTxnRef(now)
-        };
-
-        // Build the URL before persisting so a gateway configuration failure leaves no orphan row.
-        var paymentUrl = vnPay.CreatePaymentUrl(payment, clientIp, now);
         dbContext.Payments.Add(payment);
         try
         {
@@ -518,19 +557,8 @@ public sealed class BillingService(
             dbContext.ChangeTracker.Clear();
             var reloadNow = timeProvider.GetUtcNow().UtcDateTime;
             var reloadWindowStart = reloadNow.AddMinutes(-billingOptions.Value.PaymentWindowMinutes);
-            Expression<Func<Payment, bool>> winnerPredicate = row =>
-                row.Status == PaymentStatus.Pending
-                && row.PayerUserId == userId
-                && row.CompanyProfileId == companyProfileId
-                && row.CandidateId == candidateId
-                && row.Purpose == purpose
-                && row.PlanId == planId
-                && row.JobPostingId == jobId
-                && row.Amount == amount
-                && row.CreatedAt > reloadWindowStart
-                && row.CreatedAt <= reloadNow;
             var winner = await dbContext.Payments.AsNoTracking()
-                .FirstOrDefaultAsync(winnerPredicate, cancellationToken);
+                .FirstOrDefaultAsync(SamePending(reloadWindowStart, reloadNow), cancellationToken);
             if (winner is null)
             {
                 throw;
@@ -546,6 +574,8 @@ public sealed class BillingService(
                 winnerUrl));
         }
 
+        await transaction.CommitAsync(cancellationToken);
+
         return ServiceResult<CheckoutResponse>.Ok(new CheckoutResponse(
             payment.Id,
             payment.VnpTxnRef,
@@ -553,7 +583,6 @@ public sealed class BillingService(
             payment.Purpose.ToString(),
             paymentUrl));
     }
-
     // A company (or owner) suspended by an admin cannot use what it would pay for, so it cannot pay.
     private async Task<Models.Users.Employer?> GetOwnerEmployerAsync(string userId, CancellationToken cancellationToken) =>
         await dbContext.Employers
@@ -618,9 +647,9 @@ public sealed class BillingService(
     // Claim Paid -> Refunding and persist the
     // RequestId BEFORE calling the gateway, mirroring the admin refund path; an existing
     // Refunding row (recovery replay) resumes under a short-lived lease with the same RequestId.
-    // Returns false only when this caller lost the claim/lease (or the resume RequestId save):
-    // the winner owns the refund and may yet crash, so the caller must reply 97, not 00, and
-    // let the gateway redeliver. Every other exit was handled by this caller and replies 00.
+    // Returns true only when this caller persisted Refunded. Every other exit (lost claim or
+    // lease, gateway exception, refusal, unverifiable answer, record failure) returns false so
+    // the caller replies 97 and VNPay redelivers, resuming from the Paid/Refunding recovery note.
     private async Task<bool> TryRefundUngrantedAsync(Payment payment, DateTimeOffset now, CancellationToken cancellationToken)
     {
         DateTime? refundLeaseExpiry = null;
@@ -668,7 +697,7 @@ public sealed class BillingService(
         }
         else
         {
-            return true;
+            return payment.Status == PaymentStatus.Refunded;
         }
 
         try
@@ -682,7 +711,7 @@ public sealed class BillingService(
             {
                 // Ambiguous: stay Refunding with the recovery note; a replayed callback resumes it.
                 logger.LogError(ex, "Automatic refund for payment {TxnRef} failed before a usable answer; stays Refunding.", payment.VnpTxnRef);
-                return true;
+                return false;
             }
 
             if (!gateway.IsSuccess)
@@ -707,7 +736,7 @@ public sealed class BillingService(
                         payment.VnpTxnRef);
                 }
 
-                return true;
+                return false;
             }
 
             payment.Status = PaymentStatus.Refunded;
@@ -719,7 +748,7 @@ public sealed class BillingService(
                 logger.LogError(
                     "Could not record the system refund for {TxnRef}; a replay will reconcile it.",
                     payment.VnpTxnRef);
-                return true;
+                return false;
             }
 
             logger.LogInformation(
@@ -850,11 +879,12 @@ public sealed class BillingService(
         // keeps ticking and is not paused or extended; upgrade only if paid featured time must
         // be paused while the job is invisible.
         if (job.Status != JobStatus.Published
+            || (job.ExpiryDate is { } expiry && expiry <= now)
             || job.Company.Status != CompanyStatus.Approved
             || !job.Company.IsActive)
         {
             logger.LogWarning(
-                "Payment {TxnRef} cannot feature job {JobId}: job is {JobStatus} or its company is not approved and active.",
+                "Payment {TxnRef} cannot feature job {JobId}: job is {JobStatus}, past its expiry date, or its company is not approved and active.",
                 payment.VnpTxnRef, jobId, job.Status);
             return GrantOutcome.NotFound;
         }

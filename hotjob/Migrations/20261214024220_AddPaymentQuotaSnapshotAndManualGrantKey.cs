@@ -34,6 +34,10 @@ namespace hotjob.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Status 6 (Revoked) did not exist before this migration's enum: map those rows
+            // back to Paid (1) so the rolled-back model can still interpret every row.
+            migrationBuilder.Sql("UPDATE `Payments` SET `Status` = 1 WHERE `Status` = 6;");
+
             migrationBuilder.DropIndex(
                 name: "IX_Payments_ManualGrantIdempotencyKey",
                 table: "Payments");

@@ -585,6 +585,118 @@ public sealed class AdminBillingTests
     }
 
     [Fact]
+    public async Task ManualGrant_StaleConcurrentRetryWithSameKey_ReturnsWinnerNotConflict()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>().UseSqlite(h.Fx.Connection).Options;
+        await using var secondContext = new ApplicationDbContext(options);
+        _ = await secondContext.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        var secondService = new AdminBillingService(
+            secondContext,
+            new AdminAuditService(secondContext, h.Fx.HttpContextAccessor, h.Fx.AuthStateProvider),
+            Options.Create(new BillingOptions { FeaturedDays = 7 }),
+            new VnPayService(Options.Create(new VnPayOptions())),
+            NullLogger<AdminBillingService>.Instance,
+            h.Clock);
+
+        var first = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "race-key-1");
+        Assert.True(first.Success, string.Join("; ", first.Errors));
+
+        var retry = await secondService.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo", idempotencyKey: "race-key-1");
+
+        Assert.True(retry.Success, string.Join("; ", retry.Errors));
+        Assert.Equal(first.Data!.PaymentId, retry.Data!.PaymentId);
+        Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+        Assert.Equal(NowUtc.AddDays(30),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+    }
+
+    [Fact]
+    public async Task ManualGrant_IdempotencyKeyReusedForDifferentTargetOrPurpose_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var companyA = await MatchTestData.CreateCompanyAsync(fx);
+        var companyB = await MatchTestData.CreateCompanyAsync(fx);
+        var job = await MatchTestData.CreateJobAsync(fx, companyA.Id, []);
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+
+        var granted = await h.Service.GrantCompanyPlanAsync(companyA.Id, Plan.StarterCode, "Promo", idempotencyKey: "shared-key");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCompanyPlanAsync(companyB.Id, Plan.StarterCode, "Promo", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Null((await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == companyB.Id)).PlanId);
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCompanyPlanAsync(companyA.Id, Plan.GrowthCode, "Promo", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Equal(NowUtc.AddDays(30),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == companyA.Id)).PlanExpiresAt);
+
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantFeaturedAsync(job.Id, 5, "Launch", idempotencyKey: "shared-key")).ErrorType);
+        Assert.Equal(ServiceErrorType.Conflict,
+            (await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize", idempotencyKey: "shared-key")).ErrorType);
+
+        Assert.Single(await fx.Db.Payments.AsNoTracking().ToListAsync());
+    }
+
+    [Fact]
+    public async Task RevokeCompanyPlan_ManualGrantFromLapsedPeriod_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var company = await MatchTestData.CreateCompanyAsync(fx);
+
+        var granted = await h.Service.GrantCompanyPlanAsync(company.Id, Plan.StarterCode, "Promo");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        // Simulate a later purchase starting a new period after the manual period lapsed.
+        var row = await fx.Db.CompanyProfiles.SingleAsync(c => c.Id == company.Id);
+        row.PlanStartedAt = NowUtc.AddDays(40);
+        row.PlanExpiresAt = NowUtc.AddDays(70);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCompanyPlanAsync(company.Id, "Too late");
+
+        Assert.Equal(ServiceErrorType.Conflict, revoked.ErrorType);
+        Assert.Equal(NowUtc.AddDays(70),
+            (await fx.Db.CompanyProfiles.AsNoTracking().SingleAsync(c => c.Id == company.Id)).PlanExpiresAt);
+        Assert.Equal(PaymentStatus.Paid,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
+    }
+
+    [Fact]
+    public async Task RevokeCandidatePremium_ManualGrantFromLapsedPeriod_Conflicts()
+    {
+        await using var h = await CreateAsync();
+        var fx = h.Fx;
+        var (candidate, _) = await MatchTestData.CreateCandidateAsync(fx, "cand@example.com");
+
+        var granted = await h.Service.GrantCandidatePremiumAsync(candidate.UserId, Plan.PremiumMonthlyCode, "Prize");
+        Assert.True(granted.Success, string.Join("; ", granted.Errors));
+
+        var row = await fx.Db.Candidates.SingleAsync(c => c.Id == candidate.Id);
+        row.PremiumStartedAt = NowUtc.AddDays(40);
+        row.PremiumUntil = NowUtc.AddDays(70);
+        row.BoostUntil = NowUtc.AddDays(70);
+        await fx.Db.SaveChangesAsync();
+        fx.Db.ChangeTracker.Clear();
+
+        var revoked = await h.Service.RevokeCandidatePremiumAsync(candidate.UserId, "Too late");
+
+        Assert.Equal(ServiceErrorType.Conflict, revoked.ErrorType);
+        Assert.Equal(NowUtc.AddDays(70),
+            (await fx.Db.Candidates.AsNoTracking().SingleAsync(c => c.Id == candidate.Id)).PremiumUntil);
+        Assert.Equal(PaymentStatus.Paid,
+            (await fx.Db.Payments.AsNoTracking().SingleAsync(p => p.Id == granted.Data!.PaymentId)).Status);
+    }
+
+    [Fact]
     public async Task ConcurrentManualGrants_StaleSecondReturnsConflictAndPersistsOnce()
     {
         await using var h = await CreateAsync();
