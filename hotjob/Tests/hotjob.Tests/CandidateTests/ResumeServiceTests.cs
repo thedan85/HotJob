@@ -24,14 +24,15 @@ namespace hotjob.Tests.CandidateTests;
 /// </summary>
 public sealed partial class ResumeServiceTests
 {
-    private static ResumeService NewService(TestFixture fx, string? root = null) =>
+    private static ResumeService NewService(TestFixture fx, string? root = null, IResumeParserService? parser = null) =>
         new(
             fx.Db,
             new CvFileStorage(
                 root ?? Path.Combine(Path.GetTempPath(), "hotjob-resume-tests", Guid.NewGuid().ToString("N")),
                 NullLogger<CvFileStorage>.Instance),
             TimeProvider.System,
-            NullLogger<ResumeService>.Instance);
+            NullLogger<ResumeService>.Instance,
+            parser);
 
     private static async Task<(string UserId, int CandidateId)> SeedCandidateAsync(
         TestFixture fx, string email)

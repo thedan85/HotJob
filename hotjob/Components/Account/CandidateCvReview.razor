@@ -287,6 +287,25 @@
                 <span>Also attach the original file to this resume</span>
             </label>
         }
+        @if (ExistingResumes.Count > 0)
+        {
+            <div class="cv-review-save-target">
+                <label class="cv-review-field">
+                    <span class="cv-review-label-line">Save CV as</span>
+                    <select @bind="updateResumeId" disabled="@(Busy || Created)" aria-label="Save CV as">
+                        <option value="0" disabled="@AtResumeCap">@(AtResumeCap ? "Create new resume (limit reached)" : "Create new resume")</option>
+                        @foreach (var resume in ExistingResumes)
+                        {
+                            <option value="@resume.Id">Update existing resume: @resume.Title</option>
+                        }
+                    </select>
+                </label>
+                @if (AtResumeCap)
+                {
+                    <p class="cv-form-hint" role="status">You already have @ExistingResumes.Count resumes. Updating an existing resume in place is the way to save a fresh CV here; deleting is only possible for a resume you have not used to apply.</p>
+                }
+            </div>
+        }
         <div class="cv-review-footer-actions">
             <button class="profile-btn profile-btn-secondary" type="button"
                     @onclick="CancelAsync" disabled="@isSaving">Cancel</button>

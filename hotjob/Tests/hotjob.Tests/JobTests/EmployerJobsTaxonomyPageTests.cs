@@ -404,6 +404,9 @@ public sealed class EmployerJobsTaxonomyPageTests
         public Task<ServiceResult<ResumeDetailDto>> UploadFileAsync(
             string? userId, int resumeId, string? fileName, long length, Stream content,
             CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<ServiceResult<ResumeDetailDto>> ReplaceFileAsync(
+            string? userId, int resumeId, string? fileName, long length, Stream content,
+            CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<ServiceResult<ResumeDetailDto>> RemoveResumeFileAsync(
             string? userId, int resumeId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }

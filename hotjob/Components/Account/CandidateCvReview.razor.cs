@@ -25,6 +25,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
     [Inject] private CircuitDbGate Gate { get; set; } = default!;
 
     [Parameter] public IReadOnlyList<SkillOptionDto> SkillOptions { get; set; } = [];
+    [Parameter] public IReadOnlyList<ResumeListItemDto> ExistingResumes { get; set; } = [];
     [Parameter] public EventCallback<CvReviewSaveResult> OnSaved { get; set; }
     [Parameter] public EventCallback<bool> OnBusyChanged { get; set; }
     [Parameter] public EventCallback OnCancel { get; set; }
@@ -33,6 +34,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
     private EditContext? editContext;
     private IBrowserFile? sourceFile;
     private int? createdResumeId;
+    private int updateResumeId;
     private bool isParsing;
     private bool isSaving;
     private bool attachOriginal = true;
@@ -52,6 +54,9 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
 
     /// <summary>Once a resume exists, this child never parses, resets or creates again.</summary>
     private bool Created => createdResumeId is not null;
+
+    private bool AtResumeCap =>
+        ExistingResumes.Count >= global::hotjob.Services.Candidate.ResumeService.MaxResumes;
 
     private async Task NotifyBusyAsync()
     {
@@ -244,6 +249,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
         var snapshot = draft.ToInput();
         var file = sourceFile;
         var attach = attachOriginal && file is not null;
+        var updateId = updateResumeId;
         try
         {
             var userId = await GetCandidateIdAsync();
@@ -254,21 +260,40 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
                 return;
             }
 
-            var created = await Gate.RunAsync(() => ResumeService.CreateAsync(userId, snapshot, CancellationToken.None));
-            if (disposed) return;
-            if (!created.Success || created.Data is null)
+            if (updateId != 0 && ExistingResumes.All(resume => resume.Id != updateId))
             {
-                clientErrors.AddRange(created.Errors.Count == 0
-                    ? ["We could not save your resume."]
-                    : created.Errors.Where(error => !string.IsNullOrWhiteSpace(error)));
+                clientErrors.Add("Choose a resume to update, or create a new resume.");
+                return;
+            }
+            if (updateId == 0 && AtResumeCap)
+            {
+                clientErrors.Add(
+                    $"You already have {ExistingResumes.Count} resumes (the limit). Choose a resume to update in place below, or delete a resume you have not used to apply.");
                 return;
             }
 
-            // Latch the created ID immediately so no later event can create a second row.
-            createdResumeId = created.Data.Id;
+            // Default is create; choosing an existing resume updates it in
+            // place, so the resume cap is never a dead end for a fresh CV.
+            var updating = updateId > 0;
+            var saved = updating
+                ? await Gate.RunAsync(() => ResumeService.UpdateAsync(userId, updateId, snapshot, CancellationToken.None))
+                : await Gate.RunAsync(() => ResumeService.CreateAsync(userId, snapshot, CancellationToken.None));
+            if (disposed) return;
+            if (!saved.Success || saved.Data is null)
+            {
+                clientErrors.AddRange(saved.Errors.Count == 0
+                    ? ["We could not save your resume."]
+                    : saved.Errors.Where(error => !string.IsNullOrWhiteSpace(error)));
+                if (!updating && ExistingResumes.Count > 0)
+                    clientErrors.Add("Tip: choose \u201cUpdate existing resume\u201d below to save this CV into an existing resume instead of adding a new one.");
+                return;
+            }
+
+            // Latch the saved ID immediately so no later event can create or update a second row.
+            createdResumeId = saved.Data.Id;
             if (!attach)
             {
-                statusMessage = "Resume saved.";
+                statusMessage = updating ? "Resume updated." : "Resume saved.";
                 if (await SignalSavedAsync(new CvReviewSaveResult(statusMessage, false)))
                 {
                     ResetReview();
@@ -291,7 +316,9 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
                     return;
                 }
 
-                statusMessage = "Resume saved and the original file was attached.";
+                statusMessage = updating
+                    ? "Resume updated and the original file was attached."
+                    : "Resume saved and the original file was attached.";
                 // Keep the whole draft and latch until the parent refresh actually succeeds.
                 if (await SignalSavedAsync(new CvReviewSaveResult(statusMessage, false)))
                 {
@@ -417,6 +444,7 @@ public sealed partial class CandidateCvReview : ComponentBase, IDisposable
         draft = null;
         editContext = null;
         manualEntry = false;
+        updateResumeId = 0;
         // createdResumeId is a lifetime latch: never clear it from a reset path.
         confirmReplace = false;
         replaceConfirmed = false;

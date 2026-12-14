@@ -42,8 +42,17 @@ public interface IResumeService
         int resumeId,
         CancellationToken cancellationToken = default);
 
-    /// <summary>Stores a PDF/DOC/DOCX CV file (max 5 MB) and points the resume at it.</summary>
+    /// <summary>Attaches a PDF/DOCX file (max 5 MB) the caller already parsed and reviewed; does not re-parse.</summary>
     Task<ServiceResult<ResumeDetailDto>> UploadFileAsync(
+        string? userId,
+        int resumeId,
+        string? fileName,
+        long length,
+        Stream content,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces a resume's file and re-parses it, updating summary, education, experience and skills atomically. Parse/validation failure leaves the existing resume and file unchanged.</summary>
+    Task<ServiceResult<ResumeDetailDto>> ReplaceFileAsync(
         string? userId,
         int resumeId,
         string? fileName,

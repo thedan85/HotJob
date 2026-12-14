@@ -61,7 +61,7 @@ internal sealed class ParsedResumeNormalizer
                 continue;
             }
             if (skills.Count < 100) skills.TryAdd(resolved.Skill.Id,
-                new(new() { SkillId = resolved.Skill.Id }, resolved.Skill.Name, Confidence(row.Confidence)));
+                new(new() { SkillId = resolved.Skill.Id, YearsOfExperience = Math.Clamp(row.Value.YearsOfExperience, 0, 50) }, resolved.Skill.Name, Confidence(row.Confidence)));
         }
         if (draft.Educations.Count > 20 || draft.WorkExperiences.Count > 20 || draft.Skills.Count > 100 || unknown.Count > 100)
             warnings.Add("Some suggestions were omitted because item limits were reached.");
