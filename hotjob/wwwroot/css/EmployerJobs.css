@@ -88,6 +88,10 @@
 }
 
 .ej-form .workspace-fieldset legend {
+    /* Legend is the fieldset's first grid item; without this it claims column 1
+       of row 1 and the first field lands beside it, leaving a hole under the
+       heading. Span the full row so every field sits below its heading. */
+    grid-column: 1 / -1;
     color: var(--hj-accent-text);
     font-family: var(--hj-font-mono);
     font-size: 10px;
@@ -733,3 +737,154 @@
         width: 100%;
     }
 }
+
+/* ---------- Create / edit job dialog ---------- */
+
+.ej-dialog {
+    width: min(760px, calc(100vw - 32px));
+    max-width: none;
+    max-height: 88vh;
+    padding: 0;
+    border: 0;
+    border-radius: var(--hj-radius-lg);
+    background: var(--hj-surface);
+    color: var(--hj-ink);
+    box-shadow: var(--hj-shadow-lg);
+}
+
+.ej-dialog::backdrop {
+    background: rgba(21, 23, 26, .45);
+}
+
+.ej-dialog-shell {
+    display: flex;
+    flex-direction: column;
+    max-height: 88vh;
+}
+
+.ej-dialog-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 22px 24px 16px;
+    border-bottom: 1px solid var(--hj-border);
+}
+
+.ej-dialog-head h2 {
+    margin: 0 0 4px;
+    font-size: clamp(1.05rem, 2vw, 1.3rem);
+    letter-spacing: -.02em;
+}
+
+.ej-dialog-head .workspace-sub {
+    margin: 0;
+    max-width: 62ch;
+}
+
+.ej-dialog form,
+.ej-dialog .ej-form {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.ej-dialog-body {
+    display: grid;
+    flex: 1;
+    min-height: 0;
+    gap: 16px;
+    padding: 20px 24px 24px;
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+
+.ej-dialog-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 14px 24px;
+    border-top: 1px solid var(--hj-border);
+    background: var(--hj-surface);
+}
+
+.ej-dialog-error {
+    margin: 16px 24px 0;
+    padding: 10px 14px;
+    border-radius: var(--hj-radius-md);
+    background: var(--hj-danger-bg);
+    color: var(--hj-danger);
+    font-size: 13px;
+}
+
+.ej-dialog-discard {
+    margin: 0 auto 0 0;
+    color: var(--hj-ink-soft);
+    font-size: 13.5px;
+}
+
+.ej-dialog-discard-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+body:has(dialog.ej-dialog[open]) {
+    overflow: hidden;
+}
+
+@media (max-width: 640px) {
+    .ej-dialog {
+        width: 100vw;
+        max-width: 100vw;
+        height: 100dvh;
+        max-height: none;
+        border-radius: 0;
+    }
+
+    .ej-dialog-shell {
+        height: 100dvh;
+        max-height: 100dvh;
+    }
+
+    .ej-dialog-head {
+        padding: 16px 18px 12px;
+    }
+
+    .ej-dialog-body {
+        padding: 16px 18px 20px;
+    }
+
+    .ej-dialog-foot {
+        flex-direction: column-reverse;
+        align-items: stretch;
+        padding: 12px 18px;
+    }
+
+    .ej-dialog-foot .workspace-btn {
+        width: 100%;
+    }
+
+    .ej-dialog-error {
+        margin: 12px 18px 0;
+    }
+
+    .ej-dialog-discard {
+        margin: 0;
+        text-align: center;
+    }
+
+    .ej-dialog-discard-actions {
+        flex-direction: column-reverse;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ej-dialog[open] {
+        animation: none;
+    }
+}
+

@@ -12,6 +12,7 @@
 @using hotjob.Services.Common
 @using hotjob.Services.Job
 @inject IJobService JobService
+@inject IServiceProvider Services
 @inject IResumeService ResumeService
 @inject CircuitDbGate CircuitDbGate
 @inject AuthenticationStateProvider AuthenticationStateProvider
@@ -177,181 +178,200 @@
 
                 @if (showForm)
                 {
-                    <section class="workspace-card ej-form" aria-label="@(editingId is null ? "Post a new job" : "Edit job")">
-                        <div class="workspace-section-head">
-                            <div>
-                                <h2>@(editingId is null ? "Post a new job" : $"Edit job #{editingId}")</h2>
-                                <p class="workspace-sub">Save as Draft, or choose Published to submit it for admin approval (approved jobs go live straight away). Close a role from the table.</p>
-                            </div>
-                            <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" @onclick="CloseForm">Close</button>
-                        </div>
-                        <EditForm Model="jobForm" OnValidSubmit="SaveAsync">
-                            <DataAnnotationsValidator />
-                            <ValidationSummary />
-                            <fieldset class="workspace-fieldset">
-                                <legend>Role basics</legend>
-                                <label class="workspace-field workspace-wide">
-                                    <span>Title</span>
-                                    <InputText @bind-Value="jobForm.Title" placeholder="e.g. Senior .NET Developer" />
-                                </label>
-                                <label class="workspace-field workspace-wide">
-                                    <span>Description</span>
-                                    <InputTextArea @bind-Value="jobForm.Description" rows="5" placeholder="What the role owns, the team, and the outcomes you expect." />
-                                </label>
-                            </fieldset>
-                            <fieldset class="workspace-fieldset">
-                                <legend>Compensation &amp; requirements</legend>
-                                <label class="workspace-field">
-                                    <span>Salary min</span>
-                                    <InputNumber @bind-Value="jobForm.SalaryMin" />
-                                </label>
-                                <label class="workspace-field">
-                                    <span>Salary max</span>
-                                    <InputNumber @bind-Value="jobForm.SalaryMax" />
-                                </label>
-                                <label class="workspace-field">
-                                    <span>Experience required (years)</span>
-                                    <InputNumber @bind-Value="jobForm.ExperienceRequired" />
-                                </label>
-                                <label class="workspace-field">
-                                    <span>Job type</span>
-                                    <InputSelect @bind-Value="jobForm.JobType">
-                                        @foreach (var t in Enum.GetValues<JobType>())
-                                        {
-                                            <option value="@t">@t</option>
-                                        }
-                                    </InputSelect>
-                                </label>
-                            </fieldset>
-                            <fieldset class="workspace-fieldset">
-                                <legend>Timeline &amp; visibility</legend>
-                                <label class="workspace-field">
-                                    <span>Expiry date</span>
-                                    <InputDate @bind-Value="jobForm.ExpiryDate" />
-                                </label>
-                                <label class="workspace-field">
-                                    <span>Status</span>
-                                    <InputSelect @bind-Value="jobForm.Status">
-                                        <option value="@JobStatus.Draft">Draft</option>
-                                        <option value="@JobStatus.Published">Published (submit for approval if needed)</option>
-                                    </InputSelect>
-                                    @if (editingId is not null)
-                                    {
-                                        <span class="workspace-hint">Saving an in-review posting will send it for admin review again.</span>
-                                    }
-                                </label>
-                            </fieldset>
-                            <fieldset class="workspace-fieldset ej-taxonomy">
-                                <legend>Matching taxonomy</legend>
-                                <div class="workspace-field workspace-wide ej-taxonomy-block">
-                                    <span id="ej-category-label">Categories</span>
-                                    <label class="ej-taxonomy-search">
-                                        <span>Search categories</span>
-                                        <input type="text" @bind="categorySearch" @bind:event="oninput" placeholder="Search by category name" aria-describedby="ej-category-hint" />
-                                    </label>
-                                    @if (!string.IsNullOrWhiteSpace(catalogueError))
-                                    {
-                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Categories cannot be changed until the lists load; selections already made are kept.</p>
-                                    }
-                                    else if (categoryOptions.Count == 0)
-                                    {
-                                        <p class="workspace-hint" role="status">No categories are available yet.</p>
-                                    }
-                                    else if (!FilteredCategories.Any())
-                                    {
-                                        <p class="workspace-hint" role="status">No categories match “@categorySearch”. Clear the search to see every category.</p>
-                                    }
-                                    else
-                                    {
-                                        <div class="ej-category-list" role="group" aria-labelledby="ej-category-label" aria-describedby="ej-category-hint">
-                                            @foreach (var category in FilteredCategories)
-                                            {
-                                                <label class="ej-category-option" @key="category.Id">
-                                                    <input type="checkbox" checked="@jobForm.CategoryIds.Contains(category.Id)" @onchange="args => ToggleCategory(category.Id, args)" />
-                                                    <span>@category.Name</span>
-                                                </label>
-                                            }
-                                        </div>
-                                    }
-                                    <span class="workspace-hint" id="ej-category-hint">
-                                        Tick any categories that describe this role — none is fine. @jobForm.CategoryIds.Count selected.
-                                    </span>
+                    <dialog id="@DialogId" class="ej-dialog" aria-labelledby="ej-job-dialog-title" @onclose="OnDialogClosed">
+                        <div class="ej-dialog-shell">
+                            <div class="ej-dialog-head">
+                                <div>
+                                    <h2 id="ej-job-dialog-title">@(editingId is null ? "Post a new job" : $"Edit job #{editingId}")</h2>
+                                    <p class="workspace-sub">Save as Draft, or choose Published to submit it for admin approval (approved jobs go live straight away). Close a role from the table.</p>
                                 </div>
-                                <div class="workspace-field workspace-wide ej-taxonomy-block">
-                                    <span id="ej-skills-label">Required skills</span>
-                                    <label class="ej-taxonomy-search">
-                                        <span>Search skills</span>
-                                        <input type="text" @bind="skillSearch" @bind:event="oninput" placeholder="Search by skill name" aria-describedby="ej-skills-hint" />
+                                <button class="workspace-btn workspace-btn-ghost workspace-btn-small" type="button" @onclick="RequestCloseAsync">Close</button>
+                            </div>
+                            <EditForm Model="jobForm" OnValidSubmit="SaveAsync" class="ej-form" aria-busy="@isSaving">
+                                <DataAnnotationsValidator />
+                                <ValidationSummary />
+                                @if (!string.IsNullOrWhiteSpace(actionError))
+                                {
+                                    <p class="ej-dialog-error" role="alert">@actionError</p>
+                                }
+                                <div class="ej-dialog-body">
+                                <fieldset class="workspace-fieldset">
+                                    <legend>Role basics</legend>
+                                    <label class="workspace-field workspace-wide">
+                                        <span>Title</span>
+                                        <InputText @bind-Value="jobForm.Title" placeholder="e.g. Senior .NET Developer" autofocus />
                                     </label>
-                                    <span class="workspace-hint" id="ej-skills-hint">
-                                        Add each required skill once. Importance is 0–10 (higher means more important for matching). Minimum years is 0–50; 0 means the skill is enough on its own, with no years required.
-                                    </span>
-                                    @if (!string.IsNullOrWhiteSpace(catalogueError))
-                                    {
-                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Skills already on this job are kept, but new skills cannot be added until the lists load.</p>
-                                    }
-                                    else if (skillOptions.Count == 0)
-                                    {
-                                        <p class="workspace-hint" role="status">No skills are available yet. You can still post the job and add skills later once the list is populated.</p>
-                                    }
-                                    else
-                                    {
-                                        @for (var index = 0; index < jobForm.Skills.Count; index++)
+                                    <label class="workspace-field workspace-wide">
+                                        <span>Description</span>
+                                        <InputTextArea @bind-Value="jobForm.Description" rows="5" placeholder="What the role owns, the team, and the outcomes you expect." />
+                                    </label>
+                                </fieldset>
+                                <fieldset class="workspace-fieldset">
+                                    <legend>Compensation &amp; requirements</legend>
+                                    <label class="workspace-field">
+                                        <span>Salary min</span>
+                                        <InputNumber @bind-Value="jobForm.SalaryMin" />
+                                    </label>
+                                    <label class="workspace-field">
+                                        <span>Salary max</span>
+                                        <InputNumber @bind-Value="jobForm.SalaryMax" />
+                                    </label>
+                                    <label class="workspace-field">
+                                        <span>Experience required (years)</span>
+                                        <InputNumber @bind-Value="jobForm.ExperienceRequired" />
+                                    </label>
+                                    <label class="workspace-field">
+                                        <span>Job type</span>
+                                        <InputSelect @bind-Value="jobForm.JobType">
+                                            @foreach (var t in Enum.GetValues<JobType>())
+                                            {
+                                                <option value="@t">@t</option>
+                                            }
+                                        </InputSelect>
+                                    </label>
+                                </fieldset>
+                                <fieldset class="workspace-fieldset">
+                                    <legend>Timeline &amp; visibility</legend>
+                                    <label class="workspace-field">
+                                        <span>Expiry date</span>
+                                        <InputDate @bind-Value="jobForm.ExpiryDate" />
+                                    </label>
+                                    <label class="workspace-field">
+                                        <span>Status</span>
+                                        <InputSelect @bind-Value="jobForm.Status">
+                                            <option value="@JobStatus.Draft">Draft</option>
+                                            <option value="@JobStatus.Published">Published (submit for approval if needed)</option>
+                                        </InputSelect>
+                                        @if (editingId is not null)
                                         {
-                                            var rowIndex = index;
-                                            <div class="ej-skill-row" @key="jobForm.Skills[rowIndex]">
-                                                <label class="workspace-field ej-skill-name-field">
-                                                    <span>Skill @(rowIndex + 1) name</span>
-                                                    <InputSelect TValue="int" @bind-Value="jobForm.Skills[rowIndex].SkillId" aria-label="@($"Skill {rowIndex + 1} name")">
-                                                        <option value="0">Choose a skill</option>
-                                                        @foreach (var skill in AvailableSkillsForRow(rowIndex))
-                                                        {
-                                                            <option value="@skill.Id">@SkillDisplayName(skill)</option>
-                                                        }
-                                                    </InputSelect>
-                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].SkillId" />
-                                                </label>
-                                                <label class="workspace-field">
-                                                    <span>Importance (0–10)</span>
-                                                    <InputNumber @bind-Value="jobForm.Skills[rowIndex].ImportanceWeight" min="0" max="10" step="0.5" aria-label="@($"Importance for skill {rowIndex + 1}, from 0 to 10")" />
-                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].ImportanceWeight" />
-                                                </label>
-                                                <label class="workspace-field">
-                                                    <span>Minimum years (0–50)</span>
-                                                    <InputNumber @bind-Value="jobForm.Skills[rowIndex].MinYears" min="0" max="50" step="1" aria-label="@($"Minimum years for skill {rowIndex + 1}, from 0 to 50")" />
-                                                    <ValidationMessage For="() => jobForm.Skills[rowIndex].MinYears" />
-                                                </label>
-                                                <button class="workspace-btn workspace-btn-danger workspace-btn-small ej-skill-remove" type="button"
-                                                        aria-label="@RemoveSkillLabel(rowIndex)"
-                                                        @onclick="() => RemoveSkill(rowIndex)">
-                                                    Remove
-                                                </button>
+                                            <span class="workspace-hint">Saving an in-review posting will send it for admin review again.</span>
+                                        }
+                                    </label>
+                                </fieldset>
+                                <fieldset class="workspace-fieldset ej-taxonomy">
+                                    <legend>Matching taxonomy</legend>
+                                    <div class="workspace-field workspace-wide ej-taxonomy-block">
+                                        <span id="ej-category-label">Categories</span>
+                                        <label class="ej-taxonomy-search">
+                                            <span>Search categories</span>
+                                            <input type="text" @bind="categorySearch" @bind:event="oninput" placeholder="Search by category name" aria-describedby="ej-category-hint" />
+                                        </label>
+                                        @if (!string.IsNullOrWhiteSpace(catalogueError))
+                                        {
+                                            <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Categories cannot be changed until the lists load; selections already made are kept.</p>
+                                        }
+                                        else if (categoryOptions.Count == 0)
+                                        {
+                                            <p class="workspace-hint" role="status">No categories are available yet.</p>
+                                        }
+                                        else if (!FilteredCategories.Any())
+                                        {
+                                            <p class="workspace-hint" role="status">No categories match “@categorySearch”. Clear the search to see every category.</p>
+                                        }
+                                        else
+                                        {
+                                            <div class="ej-category-list" role="group" aria-labelledby="ej-category-label" aria-describedby="ej-category-hint">
+                                                @foreach (var category in FilteredCategories)
+                                                {
+                                                    <label class="ej-category-option" @key="category.Id">
+                                                        <input type="checkbox" checked="@jobForm.CategoryIds.Contains(category.Id)" @onchange="args => ToggleCategory(category.Id, args)" />
+                                                        <span>@category.Name</span>
+                                                    </label>
+                                                }
                                             </div>
                                         }
-                                        @if (jobForm.Skills.Count == 0)
+                                        <span class="workspace-hint" id="ej-category-hint">
+                                            Tick any categories that describe this role — none is fine. @jobForm.CategoryIds.Count selected.
+                                        </span>
+                                    </div>
+                                    <div class="workspace-field workspace-wide ej-taxonomy-block">
+                                        <span id="ej-skills-label">Required skills</span>
+                                        <label class="ej-taxonomy-search">
+                                            <span>Search skills</span>
+                                            <input type="text" @bind="skillSearch" @bind:event="oninput" placeholder="Search by skill name" aria-describedby="ej-skills-hint" />
+                                        </label>
+                                        <span class="workspace-hint" id="ej-skills-hint">
+                                            Add each required skill once. Importance is 0–10 (higher means more important for matching). Minimum years is 0–50; 0 means the skill is enough on its own, with no years required.
+                                        </span>
+                                        @if (!string.IsNullOrWhiteSpace(catalogueError))
                                         {
-                                            <p class="workspace-hint" role="status">No required skills yet. Add one if this role needs specific skills, or leave this empty.</p>
+                                            <p class="workspace-hint ej-taxonomy-error" role="alert">@catalogueError Skills already on this job are kept, but new skills cannot be added until the lists load.</p>
                                         }
-                                        <div class="ej-skill-add-row">
-                                            <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@(!CanAddSkill)" @onclick="AddSkill">Add skill</button>
-                                            @if (!CanAddSkill)
+                                        else if (skillOptions.Count == 0)
+                                        {
+                                            <p class="workspace-hint" role="status">No skills are available yet. You can still post the job and add skills later once the list is populated.</p>
+                                        }
+                                        else
+                                        {
+                                            @for (var index = 0; index < jobForm.Skills.Count; index++)
                                             {
-                                                <span class="workspace-hint">Every available skill is already on this job.</span>
+                                                var rowIndex = index;
+                                                <div class="ej-skill-row" @key="jobForm.Skills[rowIndex]">
+                                                    <label class="workspace-field ej-skill-name-field">
+                                                        <span>Skill @(rowIndex + 1) name</span>
+                                                        <InputSelect TValue="int" @bind-Value="jobForm.Skills[rowIndex].SkillId" aria-label="@($"Skill {rowIndex + 1} name")">
+                                                            <option value="0">Choose a skill</option>
+                                                            @foreach (var skill in AvailableSkillsForRow(rowIndex))
+                                                            {
+                                                                <option value="@skill.Id">@SkillDisplayName(skill)</option>
+                                                            }
+                                                        </InputSelect>
+                                                        <ValidationMessage For="() => jobForm.Skills[rowIndex].SkillId" />
+                                                    </label>
+                                                    <label class="workspace-field">
+                                                        <span>Importance (0–10)</span>
+                                                        <InputNumber @bind-Value="jobForm.Skills[rowIndex].ImportanceWeight" min="0" max="10" step="0.5" aria-label="@($"Importance for skill {rowIndex + 1}, from 0 to 10")" />
+                                                        <ValidationMessage For="() => jobForm.Skills[rowIndex].ImportanceWeight" />
+                                                    </label>
+                                                    <label class="workspace-field">
+                                                        <span>Minimum years (0–50)</span>
+                                                        <InputNumber @bind-Value="jobForm.Skills[rowIndex].MinYears" min="0" max="50" step="1" aria-label="@($"Minimum years for skill {rowIndex + 1}, from 0 to 50")" />
+                                                        <ValidationMessage For="() => jobForm.Skills[rowIndex].MinYears" />
+                                                    </label>
+                                                    <button class="workspace-btn workspace-btn-danger workspace-btn-small ej-skill-remove" type="button"
+                                                            aria-label="@RemoveSkillLabel(rowIndex)"
+                                                            @onclick="() => RemoveSkill(rowIndex)">
+                                                        Remove
+                                                    </button>
+                                                </div>
                                             }
+                                            @if (jobForm.Skills.Count == 0)
+                                            {
+                                                <p class="workspace-hint" role="status">No required skills yet. Add one if this role needs specific skills, or leave this empty.</p>
+                                            }
+                                            <div class="ej-skill-add-row">
+                                                <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@(!CanAddSkill)" @onclick="AddSkill">Add skill</button>
+                                                @if (!CanAddSkill)
+                                                {
+                                                    <span class="workspace-hint">Every available skill is already on this job.</span>
+                                                }
+                                            </div>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(taxonomyError))
+                                        {
+                                            <p class="workspace-hint ej-taxonomy-error" role="alert">@taxonomyError</p>
+                                        }
+                                    </div>
+                                </fieldset>
+                                </div>
+                                <div class="ej-dialog-foot">
+                                    @if (pendingDiscard)
+                                    {
+                                        <p class="ej-dialog-discard" role="alert">Discard this job? Your changes won't be saved.</p>
+                                        <div class="ej-dialog-discard-actions">
+                                            <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="KeepEditingAsync" @ref="keepEditingButton">Keep editing</button>
+                                            <button class="workspace-btn workspace-btn-danger" type="button" @onclick="DiscardAsync">Discard</button>
                                         </div>
                                     }
-                                    @if (!string.IsNullOrWhiteSpace(taxonomyError))
+                                    else
                                     {
-                                        <p class="workspace-hint ej-taxonomy-error" role="alert">@taxonomyError</p>
+                                        <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isSaving">@(isSaving ? "Saving…" : editingId is null ? "Post job" : "Save changes")</button>
+                                        <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="RequestCloseAsync">Cancel</button>
                                     }
                                 </div>
-                            </fieldset>
-                            <div class="workspace-form-actions">
-                                <button class="workspace-btn workspace-btn-primary" type="submit" disabled="@isSaving">@(isSaving ? "Saving…" : editingId is null ? "Post job" : "Save changes")</button>
-                                <button class="workspace-btn workspace-btn-secondary" type="button" @onclick="CloseForm">Cancel</button>
-                            </div>
-                        </EditForm>
-                    </section>
+                            </EditForm>
+                        </div>
+                    </dialog>
                 }
 
                 <section class="workspace-card ej-table-card" aria-label="Job postings">
@@ -413,7 +433,7 @@
                                                 <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="() => ViewDetailAsync(job.Id)">View</button>
                                                 @if (job.ModerationReason is null)
                                                 {
-                                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" @onclick="() => OpenEditFormAsync(job.Id)">Edit</button>
+                                                    <button class="workspace-btn workspace-btn-secondary workspace-btn-small" type="button" disabled="@(editingLoadingId == job.Id)" @onclick="() => OpenEditFormAsync(job.Id)">@(editingLoadingId == job.Id ? "Loading…" : "Edit")</button>
                                                 }
                                                 @if (job.Status == JobStatus.Published
                                                     && entitlement?.IsOwner == true
@@ -529,7 +549,7 @@
                             <a class="workspace-btn workspace-btn-secondary" href="/employer/interviews?jobId=@selected.Id">View applicants</a>
                             @if (selected.ModerationReason is null)
                             {
-                                <button class="workspace-btn workspace-btn-ghost" type="button" @onclick="() => EditFromDetailAsync(selected.Id)">Edit job</button>
+                                <button class="workspace-btn workspace-btn-ghost" type="button" disabled="@(editingLoadingId == selected.Id)" @onclick="() => EditFromDetailAsync(selected.Id)">@(editingLoadingId == selected.Id ? "Loading…" : "Edit job")</button>
                             }
                         </div>
                     </section>
@@ -544,6 +564,8 @@
         <RedirectToLogin />
     </NotAuthorized>
 </AuthorizeView>
+
+<script type="module" src="@Assets["Components/Pages/Employer/Jobs.razor.js"]"></script>
 
 @code {
     private bool isLoading = true;
@@ -565,8 +587,21 @@
     private List<JobListItemResponse> jobs = new();
     private JobDetailResponse? selected;
     private bool showForm;
+    private bool dialogOpen;
+    private bool pendingDiscard;
+    private bool focusDiscardPrompt;
     private int? editingId;
+    private int? editingLoadingId;
+    private DotNetObjectReference<Jobs>? dialogRef;
+    private IJSRuntime? jsRuntime;
+
+    // Resolved lazily like ConfirmDialog: component test harnesses build a
+    // ServiceProvider without IJSRuntime, where a direct @inject would throw.
+    private IJSRuntime? JS => jsRuntime ??= Services.GetService<IJSRuntime>();
+    private ElementReference keepEditingButton;
     private (int Id, string Title, bool Deletes)? pendingDelete;
+
+    private const string DialogId = "ej-job-dialog";
 
     private bool IsDeleteOpen => pendingDelete is not null;
 
@@ -621,8 +656,11 @@
         }
     }
 
-    public void Dispose() =>
+    public void Dispose()
+    {
         AuthenticationStateProvider.AuthenticationStateChanged -= OnAuthenticationStateChanged;
+        dialogRef?.Dispose();
+    }
 
     private async Task<string> GetUserIdAsync()
     {
@@ -911,28 +949,38 @@
         categorySearch = skillSearch = string.Empty;
         taxonomyError = null;
         actionMessage = actionError = null;
+        pendingDiscard = false;
         showForm = true;
     }
 
     private async Task OpenEditFormAsync(int id)
     {
         actionMessage = actionError = null;
-        var userId = await GetUserIdAsync();
-        var result = await CircuitDbGate.RunAsync(() => JobService.GetAsync(userId, id));
-        if (!result.Success || result.Data is null)
+        editingLoadingId = id;
+        try
         {
-            actionError = result.Errors.FirstOrDefault() ?? "Could not load this job.";
-            return;
+            var userId = await GetUserIdAsync();
+            var result = await CircuitDbGate.RunAsync(() => JobService.GetAsync(userId, id));
+            if (!result.Success || result.Data is null)
+            {
+                actionError = result.Errors.FirstOrDefault() ?? "Could not load this job.";
+                return;
+            }
+            var d = result.Data;
+            editingId = d.Id;
+            jobForm = ToUpdateRequest(d);
+            // Bind straight to the models the selectors use, so the stored categories and
+            // skills (with their weights and minimum years) show up preselected.
+            jobForm.CategoryIds = jobForm.CategoryIds.Distinct().ToList();
+            categorySearch = skillSearch = string.Empty;
+            taxonomyError = null;
+            pendingDiscard = false;
+            showForm = true;
         }
-        var d = result.Data;
-        editingId = d.Id;
-        jobForm = ToUpdateRequest(d);
-        // Bind straight to the models the selectors use, so the stored categories and
-        // skills (with their weights and minimum years) show up preselected.
-        jobForm.CategoryIds = jobForm.CategoryIds.Distinct().ToList();
-        categorySearch = skillSearch = string.Empty;
-        taxonomyError = null;
-        showForm = true;
+        finally
+        {
+            editingLoadingId = null;
+        }
     }
 
     private static UpdateJobRequest ToUpdateRequest(JobDetailResponse d) =>
@@ -986,8 +1034,87 @@
         await LoadAsync();
     }
 
-    private void CloseForm()
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (showForm && !dialogOpen)
+        {
+            // The <dialog> only exists once showForm has rendered, so open it here and let
+            // the browser run showModal() for the backdrop, focus trap, Escape and focus return.
+            dialogRef ??= DotNetObjectReference.Create(this);
+            dialogOpen = true;
+            if (JS is not null)
+                await JS.InvokeVoidAsync("hotjobJobDialog.open", DialogId, dialogRef);
+        }
+
+        if (focusDiscardPrompt)
+        {
+            focusDiscardPrompt = false;
+            await keepEditingButton.FocusAsync();
+        }
+    }
+
+    // Native close event: Escape on a clean form, backdrop click, Discard, or the
+    // JS close after a successful save.
+    private void OnDialogClosed()
+    {
+        if (!dialogOpen) return;
+        ResetDialogState();
+    }
+
+    private async Task RequestCloseAsync()
+    {
+        if (!dialogOpen)
+        {
+            ResetDialogState();
+            return;
+        }
+
+        if (JS is null)
+        {
+            ResetDialogState();
+            return;
+        }
+
+        // JS decides: a clean form closes at once, a dirty one calls OnDiscardRequested.
+        await JS.InvokeVoidAsync("hotjobJobDialog.requestClose", DialogId);
+    }
+
+    private async Task CloseDialogAsync()
+    {
+        if (dialogOpen && JS is not null)
+        {
+            await JS.InvokeVoidAsync("hotjobJobDialog.close", DialogId);
+        }
+
+        ResetDialogState();
+    }
+
+    [JSInvokable]
+    public void OnDiscardRequested()
+    {
+        if (!showForm) return;
+        pendingDiscard = true;
+        focusDiscardPrompt = true;
+        StateHasChanged();
+    }
+
+    private async Task KeepEditingAsync()
+    {
+        pendingDiscard = false;
+        if (JS is not null)
+            await JS.InvokeVoidAsync("hotjobJobDialog.focusFirst", DialogId);
+    }
+
+    private async Task DiscardAsync()
+    {
+        pendingDiscard = false;
+        await CloseDialogAsync();
+    }
+
+    private void ResetDialogState()
+    {
+        dialogOpen = false;
+        pendingDiscard = false;
         showForm = false;
         editingId = null;
     }
@@ -1014,7 +1141,7 @@
                 actionError = created.Success ? null : created.Errors.FirstOrDefault() ?? "Could not post this job.";
                 if (created.Success)
                 {
-                    showForm = false;
+                    await CloseDialogAsync();
                     search = null;
                     statusFilter = null;
                     page = 1;
@@ -1029,7 +1156,7 @@
                         ? $"Job \"{updated.Data.Title}\" updated and sent for admin review. It stays hidden from candidates until it is approved."
                         : $"Job \"{updated.Data.Title}\" updated.";
                 actionError = updated.Success ? null : updated.Errors.FirstOrDefault() ?? "Could not update this job.";
-                if (updated.Success) showForm = false;
+                if (updated.Success) await CloseDialogAsync();
             }
         }
         catch (Exception exception)
